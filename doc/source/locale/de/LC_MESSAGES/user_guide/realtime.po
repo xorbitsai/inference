@@ -458,3 +458,12 @@ msgstr "In dieser Konfiguration unterstützt vLLM-Omni bis zu acht Sitzungen und
 
 msgid "Declare up to 16 functions with ``session_tools``. Validate each call and return ``tool.result`` with its ``call_id``. Keep streaming audio so the model can read the result on a later unit."
 msgstr "Deklarieren Sie bis zu 16 Funktionen mit ``session_tools``. Prüfen Sie jeden Aufruf und senden Sie ``tool.result`` mit der jeweiligen ``call_id`` zurück. Streamen Sie weiter Audio, damit das Modell das Ergebnis in einer späteren Einheit lesen kann."
+
+msgid "For W4A16 on the same two GPUs, set ``quantization=\"Int4\"`` and choose ``model_format=\"gptq\"`` (GPTQ), ``model_format=\"awq\"`` (AWQ) or ``model_format=\"pytorch\"`` (RTN). Only the routed experts are quantized. For legacy vision weights, vLLM-Omni needs about 4 GB of temporary disk space per replica until the model stops."
+msgstr "Für W4A16 auf denselben zwei GPUs setzen Sie ``quantization=\"Int4\"`` und wählen ``model_format=\"gptq\"`` (GPTQ), ``model_format=\"awq\"`` (AWQ) oder ``model_format=\"pytorch\"`` (RTN). Nur die per Routing ausgewählten Experten sind quantisiert. Für ältere Bildgewichte benötigt vLLM-Omni bis zum Stoppen des Modells pro Replik etwa 4 GB temporären Speicherplatz auf der Festplatte."
+
+msgid "The original RTN tokenizer lacks 24 duplex tokens. Xinference loads the processor and configuration from the official GPTQ repository on the same hub, keeping the RTN weights. For offline deployment, set ``processor_path`` to a local copy of that processor and configuration."
+msgstr "Dem ursprünglichen RTN-Tokenizer fehlen 24 Vollduplex-Token. Xinference lädt Prozessor und Konfiguration aus dem offiziellen GPTQ-Repository auf demselben Hub und verwendet die RTN-Gewichte. Für den Offline-Betrieb geben Sie mit ``processor_path`` den lokalen Pfad zu diesem Prozessor und seiner Konfiguration an."
+
+msgid "This GPTQ configuration ran a voice session on two RTX 3090 Ti GPUs with a 512 MiB Thinker KV cache. Test concurrency and call duration on your hardware."
+msgstr "Mit dieser GPTQ-Konfiguration und 512 MiB KV-Cache für den Thinker lief ein Sprachgespräch auf zwei RTX 3090 Ti. Testen Sie parallele Anrufe und die Gesprächsdauer auf Ihrer Hardware."

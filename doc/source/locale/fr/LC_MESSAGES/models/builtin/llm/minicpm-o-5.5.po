@@ -52,3 +52,39 @@ msgstr "Consultez :ref:`full_duplex` pour la configuration du worker et le proto
 
 msgid "**Engines**: vLLM-Omni, SGLang-Omni"
 msgstr "**Moteurs**: vLLM-Omni, SGLang-Omni"
+
+msgid "Model Spec 2 (gptq, 35 Billion)"
+msgstr "Spécification du modèle 2 (gptq, 35 milliards)"
+
+msgid "**Model Format:** gptq"
+msgstr "**Format du modèle:** gptq"
+
+msgid "**Quantizations:** Int4"
+msgstr "**Quantifications:** Int4"
+
+msgid "**Model ID:** openbmb/MiniCPM-o-5_5-GPTQ"
+msgstr "**ID du modèle:** openbmb/MiniCPM-o-5_5-GPTQ"
+
+msgid "**Model Hubs**:  `Hugging Face <https://huggingface.co/openbmb/MiniCPM-o-5_5-GPTQ>`__, `ModelScope <https://modelscope.cn/models/OpenBMB/MiniCPM-o-5_5-GPTQ>`__"
+msgstr "**Dépôts de modèles**:  `Hugging Face <https://huggingface.co/openbmb/MiniCPM-o-5_5-GPTQ>`__, `ModelScope <https://modelscope.cn/models/OpenBMB/MiniCPM-o-5_5-GPTQ>`__"
+
+msgid "Model Spec 3 (awq, 35 Billion)"
+msgstr "Spécification du modèle 3 (awq, 35 milliards)"
+
+msgid "**Model Format:** awq"
+msgstr "**Format du modèle:** awq"
+
+msgid "**Model ID:** openbmb/MiniCPM-o-5_5-AWQ"
+msgstr "**ID du modèle:** openbmb/MiniCPM-o-5_5-AWQ"
+
+msgid "**Model Hubs**:  `Hugging Face <https://huggingface.co/openbmb/MiniCPM-o-5_5-AWQ>`__, `ModelScope <https://modelscope.cn/models/OpenBMB/MiniCPM-o-5_5-AWQ>`__"
+msgstr "**Dépôts de modèles**:  `Hugging Face <https://huggingface.co/openbmb/MiniCPM-o-5_5-AWQ>`__, `ModelScope <https://modelscope.cn/models/OpenBMB/MiniCPM-o-5_5-AWQ>`__"
+
+msgid "Model Spec 4 (pytorch, 35 Billion)"
+msgstr "Spécification du modèle 4 (pytorch, 35 milliards)"
+
+msgid "**Model ID:** openbmb/MiniCPM-o-5_5-int4"
+msgstr "**ID du modèle:** openbmb/MiniCPM-o-5_5-int4"
+
+msgid "**Model Hubs**:  `Hugging Face <https://huggingface.co/openbmb/MiniCPM-o-5_5-int4>`__, `ModelScope <https://modelscope.cn/models/OpenBMB/MiniCPM-o-5_5-int4>`__"
+msgstr "**Dépôts de modèles**:  `Hugging Face <https://huggingface.co/openbmb/MiniCPM-o-5_5-int4>`__, `ModelScope <https://modelscope.cn/models/OpenBMB/MiniCPM-o-5_5-int4>`__"

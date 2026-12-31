@@ -52,3 +52,39 @@ msgstr "ワーカーの設定とリアルタイムプロトコルは :ref:`full_
 
 msgid "**Engines**: vLLM-Omni, SGLang-Omni"
 msgstr "**エンジン**: vLLM-Omni, SGLang-Omni"
+
+msgid "Model Spec 2 (gptq, 35 Billion)"
+msgstr "モデル仕様 2 (gptq, 350億パラメーター)"
+
+msgid "**Model Format:** gptq"
+msgstr "**モデル形式:** gptq"
+
+msgid "**Quantizations:** Int4"
+msgstr "**量子化:** Int4"
+
+msgid "**Model ID:** openbmb/MiniCPM-o-5_5-GPTQ"
+msgstr "**モデル ID:** openbmb/MiniCPM-o-5_5-GPTQ"
+
+msgid "**Model Hubs**:  `Hugging Face <https://huggingface.co/openbmb/MiniCPM-o-5_5-GPTQ>`__, `ModelScope <https://modelscope.cn/models/OpenBMB/MiniCPM-o-5_5-GPTQ>`__"
+msgstr "**モデルハブ**:  `Hugging Face <https://huggingface.co/openbmb/MiniCPM-o-5_5-GPTQ>`__, `ModelScope <https://modelscope.cn/models/OpenBMB/MiniCPM-o-5_5-GPTQ>`__"
+
+msgid "Model Spec 3 (awq, 35 Billion)"
+msgstr "モデル仕様 3 (awq, 350億パラメーター)"
+
+msgid "**Model Format:** awq"
+msgstr "**モデル形式:** awq"
+
+msgid "**Model ID:** openbmb/MiniCPM-o-5_5-AWQ"
+msgstr "**モデル ID:** openbmb/MiniCPM-o-5_5-AWQ"
+
+msgid "**Model Hubs**:  `Hugging Face <https://huggingface.co/openbmb/MiniCPM-o-5_5-AWQ>`__, `ModelScope <https://modelscope.cn/models/OpenBMB/MiniCPM-o-5_5-AWQ>`__"
+msgstr "**モデルハブ**:  `Hugging Face <https://huggingface.co/openbmb/MiniCPM-o-5_5-AWQ>`__, `ModelScope <https://modelscope.cn/models/OpenBMB/MiniCPM-o-5_5-AWQ>`__"
+
+msgid "Model Spec 4 (pytorch, 35 Billion)"
+msgstr "モデル仕様 4 (pytorch, 350億パラメーター)"
+
+msgid "**Model ID:** openbmb/MiniCPM-o-5_5-int4"
+msgstr "**モデル ID:** openbmb/MiniCPM-o-5_5-int4"
+
+msgid "**Model Hubs**:  `Hugging Face <https://huggingface.co/openbmb/MiniCPM-o-5_5-int4>`__, `ModelScope <https://modelscope.cn/models/OpenBMB/MiniCPM-o-5_5-int4>`__"
+msgstr "**モデルハブ**:  `Hugging Face <https://huggingface.co/openbmb/MiniCPM-o-5_5-int4>`__, `ModelScope <https://modelscope.cn/models/OpenBMB/MiniCPM-o-5_5-int4>`__"

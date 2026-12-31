@@ -52,3 +52,39 @@ msgstr "Worker-Einrichtung und Echtzeitprotokoll finden Sie unter :ref:`full_dup
 
 msgid "**Engines**: vLLM-Omni, SGLang-Omni"
 msgstr "**Engines**: vLLM-Omni, SGLang-Omni"
+
+msgid "Model Spec 2 (gptq, 35 Billion)"
+msgstr "Modellspezifikation 2 (gptq, 35 Milliarden)"
+
+msgid "**Model Format:** gptq"
+msgstr "**Modellformat:** gptq"
+
+msgid "**Quantizations:** Int4"
+msgstr "**Quantisierungen:** Int4"
+
+msgid "**Model ID:** openbmb/MiniCPM-o-5_5-GPTQ"
+msgstr "**Modell-ID:** openbmb/MiniCPM-o-5_5-GPTQ"
+
+msgid "**Model Hubs**:  `Hugging Face <https://huggingface.co/openbmb/MiniCPM-o-5_5-GPTQ>`__, `ModelScope <https://modelscope.cn/models/OpenBMB/MiniCPM-o-5_5-GPTQ>`__"
+msgstr "**Modellplattformen**:  `Hugging Face <https://huggingface.co/openbmb/MiniCPM-o-5_5-GPTQ>`__, `ModelScope <https://modelscope.cn/models/OpenBMB/MiniCPM-o-5_5-GPTQ>`__"
+
+msgid "Model Spec 3 (awq, 35 Billion)"
+msgstr "Modellspezifikation 3 (awq, 35 Milliarden)"
+
+msgid "**Model Format:** awq"
+msgstr "**Modellformat:** awq"
+
+msgid "**Model ID:** openbmb/MiniCPM-o-5_5-AWQ"
+msgstr "**Modell-ID:** openbmb/MiniCPM-o-5_5-AWQ"
+
+msgid "**Model Hubs**:  `Hugging Face <https://huggingface.co/openbmb/MiniCPM-o-5_5-AWQ>`__, `ModelScope <https://modelscope.cn/models/OpenBMB/MiniCPM-o-5_5-AWQ>`__"
+msgstr "**Modellplattformen**:  `Hugging Face <https://huggingface.co/openbmb/MiniCPM-o-5_5-AWQ>`__, `ModelScope <https://modelscope.cn/models/OpenBMB/MiniCPM-o-5_5-AWQ>`__"
+
+msgid "Model Spec 4 (pytorch, 35 Billion)"
+msgstr "Modellspezifikation 4 (pytorch, 35 Milliarden)"
+
+msgid "**Model ID:** openbmb/MiniCPM-o-5_5-int4"
+msgstr "**Modell-ID:** openbmb/MiniCPM-o-5_5-int4"
+
+msgid "**Model Hubs**:  `Hugging Face <https://huggingface.co/openbmb/MiniCPM-o-5_5-int4>`__, `ModelScope <https://modelscope.cn/models/OpenBMB/MiniCPM-o-5_5-int4>`__"
+msgstr "**Modellplattformen**:  `Hugging Face <https://huggingface.co/openbmb/MiniCPM-o-5_5-int4>`__, `ModelScope <https://modelscope.cn/models/OpenBMB/MiniCPM-o-5_5-int4>`__"

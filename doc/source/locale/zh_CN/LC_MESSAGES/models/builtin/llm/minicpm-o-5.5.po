@@ -52,3 +52,39 @@ msgstr "Worker 配置和实时协议请参阅 :ref:`full_duplex`。"
 
 msgid "**Engines**: vLLM-Omni, SGLang-Omni"
 msgstr "**引擎**: vLLM-Omni, SGLang-Omni"
+
+msgid "Model Spec 2 (gptq, 35 Billion)"
+msgstr "模型规格 2 (gptq, 350 亿参数)"
+
+msgid "**Model Format:** gptq"
+msgstr "**模型格式:** gptq"
+
+msgid "**Quantizations:** Int4"
+msgstr "**量化方式:** Int4"
+
+msgid "**Model ID:** openbmb/MiniCPM-o-5_5-GPTQ"
+msgstr "**模型 ID:** openbmb/MiniCPM-o-5_5-GPTQ"
+
+msgid "**Model Hubs**:  `Hugging Face <https://huggingface.co/openbmb/MiniCPM-o-5_5-GPTQ>`__, `ModelScope <https://modelscope.cn/models/OpenBMB/MiniCPM-o-5_5-GPTQ>`__"
+msgstr "**模型仓库**:  `Hugging Face <https://huggingface.co/openbmb/MiniCPM-o-5_5-GPTQ>`__, `ModelScope <https://modelscope.cn/models/OpenBMB/MiniCPM-o-5_5-GPTQ>`__"
+
+msgid "Model Spec 3 (awq, 35 Billion)"
+msgstr "模型规格 3 (awq, 350 亿参数)"
+
+msgid "**Model Format:** awq"
+msgstr "**模型格式:** awq"
+
+msgid "**Model ID:** openbmb/MiniCPM-o-5_5-AWQ"
+msgstr "**模型 ID:** openbmb/MiniCPM-o-5_5-AWQ"
+
+msgid "**Model Hubs**:  `Hugging Face <https://huggingface.co/openbmb/MiniCPM-o-5_5-AWQ>`__, `ModelScope <https://modelscope.cn/models/OpenBMB/MiniCPM-o-5_5-AWQ>`__"
+msgstr "**模型仓库**:  `Hugging Face <https://huggingface.co/openbmb/MiniCPM-o-5_5-AWQ>`__, `ModelScope <https://modelscope.cn/models/OpenBMB/MiniCPM-o-5_5-AWQ>`__"
+
+msgid "Model Spec 4 (pytorch, 35 Billion)"
+msgstr "模型规格 4 (pytorch, 350 亿参数)"
+
+msgid "**Model ID:** openbmb/MiniCPM-o-5_5-int4"
+msgstr "**模型 ID:** openbmb/MiniCPM-o-5_5-int4"
+
+msgid "**Model Hubs**:  `Hugging Face <https://huggingface.co/openbmb/MiniCPM-o-5_5-int4>`__, `ModelScope <https://modelscope.cn/models/OpenBMB/MiniCPM-o-5_5-int4>`__"
+msgstr "**模型仓库**:  `Hugging Face <https://huggingface.co/openbmb/MiniCPM-o-5_5-int4>`__, `ModelScope <https://modelscope.cn/models/OpenBMB/MiniCPM-o-5_5-int4>`__"

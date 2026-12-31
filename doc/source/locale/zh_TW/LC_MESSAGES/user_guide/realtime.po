@@ -400,3 +400,12 @@ msgstr "此設定下 vLLM-Omni 最多支援 8 個工作階段，啟動工作階�
 
 msgid "Declare up to 16 functions with ``session_tools``. Validate each call and return ``tool.result`` with its ``call_id``. Keep streaming audio so the model can read the result on a later unit."
 msgstr "透過 ``session_tools`` 最多可宣告 16 個函式。請驗證每次呼叫，並在回傳的 ``tool.result`` 中帶入原始 ``call_id``。持續傳送音訊，讓模型在後續單元讀取結果。"
+
+msgid "For W4A16 on the same two GPUs, set ``quantization=\"Int4\"`` and choose ``model_format=\"gptq\"`` (GPTQ), ``model_format=\"awq\"`` (AWQ) or ``model_format=\"pytorch\"`` (RTN). Only the routed experts are quantized. For legacy vision weights, vLLM-Omni needs about 4 GB of temporary disk space per replica until the model stops."
+msgstr "在相同的兩張 GPU 上使用 W4A16 時，設定 ``quantization=\"Int4\"``，並選擇 ``model_format=\"gptq\"``（GPTQ）、``model_format=\"awq\"``（AWQ）或 ``model_format=\"pytorch\"``（RTN）。只有路由專家經過量化。載入舊版視覺權重時，vLLM-Omni 每個副本需要約 4 GB 暫存磁碟空間，模型停止後釋放。"
+
+msgid "The original RTN tokenizer lacks 24 duplex tokens. Xinference loads the processor and configuration from the official GPTQ repository on the same hub, keeping the RTN weights. For offline deployment, set ``processor_path`` to a local copy of that processor and configuration."
+msgstr "早期 RTN 分詞器缺少 24 個全雙工標記。Xinference 從同一模型平台的官方 GPTQ 版本載入處理器和設定，保留 RTN 權重。離線部署時，將 ``processor_path`` 設為這套處理器和設定所在的本機目錄。"
+
+msgid "This GPTQ configuration ran a voice session on two RTX 3090 Ti GPUs with a 512 MiB Thinker KV cache. Test concurrency and call duration on your hardware."
+msgstr "這套 GPTQ 設定在兩張 RTX 3090 Ti 上完成了一次語音通話，Thinker 的 KV 快取為 512 MiB。請在目標硬體上測試並行通話數和通話時間。"

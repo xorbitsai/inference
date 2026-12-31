@@ -59,6 +59,144 @@
             }
           }
         }
+      },
+      {
+        "model_format": "gptq",
+        "model_size_in_billions": 35,
+        "activated_size_in_billions": 3,
+        "model_src": {
+          "huggingface": {
+            "quantizations": [
+              "Int4"
+            ],
+            "model_id": "openbmb/MiniCPM-o-5_5-GPTQ",
+            "model_revision": "464196aaa4baf49d33b5dd538f2595522d0123b6",
+            "model_metadata": {
+              "vocab_size": 248168,
+              "num_attention_heads": 16,
+              "num_key_value_heads": 2,
+              "head_dim": 256,
+              "hidden_size": 2048,
+              "num_hidden_layers": 40,
+              "intermediate_size": 512,
+              "config_source": "https://huggingface.co/openbmb/MiniCPM-o-5_5-GPTQ/resolve/464196aaa4baf49d33b5dd538f2595522d0123b6/config.json",
+              "config_sha256": "2c0f32056922e655a5af5922178a9ade73e39f4cbad7b06e9e4099ee17013caf",
+              "architecture_type": "hybrid_attention"
+            }
+          },
+          "modelscope": {
+            "quantizations": [
+              "Int4"
+            ],
+            "model_id": "OpenBMB/MiniCPM-o-5_5-GPTQ",
+            "model_revision": "master",
+            "model_metadata": {
+              "vocab_size": 248168,
+              "num_attention_heads": 16,
+              "num_key_value_heads": 2,
+              "head_dim": 256,
+              "hidden_size": 2048,
+              "num_hidden_layers": 40,
+              "intermediate_size": 512,
+              "config_source": "https://modelscope.cn/models/OpenBMB/MiniCPM-o-5_5-GPTQ/resolve/master/config.json",
+              "config_sha256": "2c0f32056922e655a5af5922178a9ade73e39f4cbad7b06e9e4099ee17013caf",
+              "architecture_type": "hybrid_attention"
+            }
+          }
+        },
+        "quantization_method": "compressed-tensors"
+      },
+      {
+        "model_format": "awq",
+        "model_size_in_billions": 35,
+        "activated_size_in_billions": 3,
+        "model_src": {
+          "huggingface": {
+            "quantizations": [
+              "Int4"
+            ],
+            "model_id": "openbmb/MiniCPM-o-5_5-AWQ",
+            "model_revision": "a1b37521fc2b1d51a04392cca903d697b2373fae",
+            "model_metadata": {
+              "vocab_size": 248168,
+              "num_attention_heads": 16,
+              "num_key_value_heads": 2,
+              "head_dim": 256,
+              "hidden_size": 2048,
+              "num_hidden_layers": 40,
+              "intermediate_size": 512,
+              "config_source": "https://huggingface.co/openbmb/MiniCPM-o-5_5-AWQ/resolve/a1b37521fc2b1d51a04392cca903d697b2373fae/config.json",
+              "config_sha256": "e36eea40f8e88cb6f5e337d8fabefc21ee0ed8c58dd692b03f07373ab6b7ee81",
+              "architecture_type": "hybrid_attention"
+            }
+          },
+          "modelscope": {
+            "quantizations": [
+              "Int4"
+            ],
+            "model_id": "OpenBMB/MiniCPM-o-5_5-AWQ",
+            "model_revision": "master",
+            "model_metadata": {
+              "vocab_size": 248168,
+              "num_attention_heads": 16,
+              "num_key_value_heads": 2,
+              "head_dim": 256,
+              "hidden_size": 2048,
+              "num_hidden_layers": 40,
+              "intermediate_size": 512,
+              "config_source": "https://modelscope.cn/models/OpenBMB/MiniCPM-o-5_5-AWQ/resolve/master/config.json",
+              "config_sha256": "e36eea40f8e88cb6f5e337d8fabefc21ee0ed8c58dd692b03f07373ab6b7ee81",
+              "architecture_type": "hybrid_attention"
+            }
+          }
+        },
+        "quantization_method": "compressed-tensors"
+      },
+      {
+        "model_format": "pytorch",
+        "model_size_in_billions": 35,
+        "activated_size_in_billions": 3,
+        "model_src": {
+          "huggingface": {
+            "quantizations": [
+              "Int4"
+            ],
+            "model_id": "openbmb/MiniCPM-o-5_5-int4",
+            "model_revision": "2835b068438b729bb594345f44416a01d0ab1f2f",
+            "model_metadata": {
+              "vocab_size": 248168,
+              "num_attention_heads": 16,
+              "num_key_value_heads": 2,
+              "head_dim": 256,
+              "hidden_size": 2048,
+              "num_hidden_layers": 40,
+              "intermediate_size": 512,
+              "config_source": "https://huggingface.co/openbmb/MiniCPM-o-5_5-int4/resolve/2835b068438b729bb594345f44416a01d0ab1f2f/config.json",
+              "config_sha256": "ccdc3924e861175ef62fb4c31441f1d04318eddbd1f8dcbf62eb62c39bbac5bd",
+              "architecture_type": "hybrid_attention"
+            }
+          },
+          "modelscope": {
+            "quantizations": [
+              "Int4"
+            ],
+            "model_id": "OpenBMB/MiniCPM-o-5_5-int4",
+            "model_revision": "master",
+            "model_metadata": {
+              "vocab_size": 248168,
+              "num_attention_heads": 16,
+              "num_key_value_heads": 2,
+              "head_dim": 256,
+              "hidden_size": 2048,
+              "num_hidden_layers": 40,
+              "intermediate_size": 512,
+              "config_source": "https://modelscope.cn/models/OpenBMB/MiniCPM-o-5_5-int4/resolve/master/config.json",
+              "config_sha256": "ccdc3924e861175ef62fb4c31441f1d04318eddbd1f8dcbf62eb62c39bbac5bd",
+              "architecture_type": "hybrid_attention"
+            }
+          }
+        },
+        "quantization_method": "compressed-tensors"
       }
     ],
     "architectures": [

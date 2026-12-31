@@ -415,3 +415,12 @@ msgstr "この構成で vLLM-Omni は最大 8 セッションに対応し、セ�
 
 msgid "Declare up to 16 functions with ``session_tools``. Validate each call and return ``tool.result`` with its ``call_id``. Keep streaming audio so the model can read the result on a later unit."
 msgstr "``session_tools`` で最大 16 個の関数を宣言します。各呼び出しを検証し、元の ``call_id`` を含めて ``tool.result`` を返してください。モデルが後続の単位で結果を読み取れるように音声の送信を続けます。"
+
+msgid "For W4A16 on the same two GPUs, set ``quantization=\"Int4\"`` and choose ``model_format=\"gptq\"`` (GPTQ), ``model_format=\"awq\"`` (AWQ) or ``model_format=\"pytorch\"`` (RTN). Only the routed experts are quantized. For legacy vision weights, vLLM-Omni needs about 4 GB of temporary disk space per replica until the model stops."
+msgstr "同じ 2 基の GPU で W4A16 を使うには、``quantization=\"Int4\"`` を設定し、``model_format=\"gptq\"``（GPTQ）、``model_format=\"awq\"``（AWQ）、``model_format=\"pytorch\"``（RTN）のいずれかを選択します。量子化されるのはルーティング対象のエキスパートのみです。旧形式の視覚重みを読み込む場合、vLLM-Omni はモデルが停止するまでレプリカごとに約 4 GB の一時ディスク領域を使用します。"
+
+msgid "The original RTN tokenizer lacks 24 duplex tokens. Xinference loads the processor and configuration from the official GPTQ repository on the same hub, keeping the RTN weights. For offline deployment, set ``processor_path`` to a local copy of that processor and configuration."
+msgstr "初期の RTN トークナイザーには全二重通信用のトークンが 24 個不足しています。Xinference は RTN の重みを維持し、同じハブの公式 GPTQ リポジトリからプロセッサーと設定を読み込みます。オフライン環境では ``processor_path`` にそのプロセッサーと設定のローカルパスを指定してください。"
+
+msgid "This GPTQ configuration ran a voice session on two RTX 3090 Ti GPUs with a 512 MiB Thinker KV cache. Test concurrency and call duration on your hardware."
+msgstr "この GPTQ 設定で Thinker の KV キャッシュを 512 MiB にし、2 基の RTX 3090 Ti で音声セッションを実行しました。同時通話数と通話時間はお使いの環境で確認してください。"

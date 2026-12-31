@@ -18,11 +18,14 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from importlib.resources import files
+from pathlib import Path
 from typing import AsyncIterator
 
 from ...utils import allow_trust_remote_code
 from .core import OmniModel, OmniSession
+from .minicpmo55 import MiniCPMO55Weights
 
 
 class VLLMMiniCPMO(OmniModel):
@@ -119,7 +122,7 @@ class VLLMMiniCPMO(OmniModel):
         return VLLMSession(self, config, runtime)
 
 
-class VLLMMiniCPMO55(VLLMMiniCPMO):
+class VLLMMiniCPMO55(MiniCPMO55Weights, VLLMMiniCPMO):
     family_name = "MiniCPM-o-5.5"
     native_module = "deploy/minicpmo_5_5_audio.yaml"
     capacity = 8
@@ -128,6 +131,54 @@ class VLLMMiniCPMO55(VLLMMiniCPMO):
     # TP2 Thinker with the Talker on GPU 0 and causal vocoder on GPU 1.
     _presets = {2: "minicpmo_5_5_audio.yaml"}
     _init_options = {"stage_init_timeout": 1800, "init_timeout": 1800}
+
+    @staticmethod
+    def _prepare_vision(source: Path, view: Path, index: dict) -> None:
+        # As in SGLang-Omni's image_encoder, use the final projection names
+        # and omit the obsolete second norm and MLP of the window merger.
+        weights = index["weight_map"]
+        unused = {
+            k
+            for k in weights
+            if k.startswith(("vit_merger.mlp.", "vit_merger.layer_norm2."))
+        }
+        renames = {}
+        for old, new in (("mlp.0", "linear_1"), ("mlp.2", "linear_2")):
+            for suffix in ("weight", "bias"):
+                key = f"resampler.mlp.0.{old}.{suffix}"
+                if key in weights:
+                    renames[key] = f"resampler.mlp.0.{new}.{suffix}"
+        if not (renames or unused):
+            return
+        from safetensors import safe_open
+        from safetensors.torch import save_file
+
+        shards = {weights[key] for key in renames.keys() | unused}
+        for key in unused:
+            del weights[key]
+        for old, new in renames.items():
+            if new in weights:
+                raise ValueError("Conflicting MiniCPM-o resampler weights")
+            weights[new] = weights.pop(old)
+
+        # Only materialize the shard containing the vision weights. The hub
+        # snapshot stays read-only and all expert shards stay in place.
+        for name in shards:
+            if Path(name).name != name or not name.endswith(".safetensors"):
+                raise ValueError("Invalid MiniCPM-o vision shard name")
+            with safe_open(str(source / name), framework="pt", device="cpu") as tensors:
+                save_file(
+                    {
+                        renames.get(k, k): tensors.get_tensor(k)
+                        for k in tensors.keys()
+                        if k not in unused
+                    },
+                    str(view / name),
+                    metadata=tensors.metadata(),
+                )
+        (view / "model.safetensors.index.json").write_text(
+            json.dumps(index), encoding="utf-8"
+        )
 
 
 class VLLMSession(OmniSession):

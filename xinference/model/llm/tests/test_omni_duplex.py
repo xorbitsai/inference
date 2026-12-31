@@ -15,8 +15,11 @@
 # CI: linux
 
 import asyncio
+import json
+import re
 import sys
 from itertools import cycle
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -28,7 +31,7 @@ from ....core.model import ModelActor
 from ....core.realtime.protocol import RealtimeError, RealtimeLimits
 from ....core.realtime.runtime import RealtimeRuntime
 from ....core.supervisor import ReplicaInfo, SupervisorActor
-from ...utils import get_engine_params_by_name_with_virtual_env
+from ...utils import ModelArtifactSource, get_engine_params_by_name_with_virtual_env
 from ..core import create_llm_model_instance
 from ..duplex import TASK
 from ..llm_family import check_engine_by_spec_parameters_with_virtual_env, match_llm
@@ -69,6 +72,8 @@ def test_omni_engine_discovery(monkeypatch):
             params = result.get(engine)
             if engine in engines:
                 formats = {"pytorch"}
+                if name == "MiniCPM-o-5.5":
+                    formats.update({"gptq", "awq"})
                 if engines[engine] is SGLangMiniCPMO:
                     formats.add("gptq")
                 assert {p["model_format"] for p in params} == formats
@@ -114,6 +119,186 @@ def test_omni_engine_discovery(monkeypatch):
     for invalid in (0, 17, True, 1.5):
         with pytest.raises(ValueError, match="max_sessions"):
             _gpu_model(VLLMMiniCPMO, max_sessions=invalid)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "fmt,suffix", [("pytorch", "int4"), ("awq", "AWQ"), ("gptq", "GPTQ")]
+)
+@pytest.mark.parametrize(
+    "engine,cls", [("vLLM-Omni", VLLMMiniCPMO55), ("SGLang-Omni", SGLangMiniCPMO55)]
+)
+async def test_minicpmo55_int4(monkeypatch, tmp_path, fmt, suffix, engine, cls):
+    monkeypatch.setattr(OmniModel, "_supported_runtime", staticmethod(lambda: True))
+    name = cls.family_name
+    assert (
+        check_engine_by_spec_parameters_with_virtual_env(engine, name, fmt, 35, "Int4")
+        is cls
+    )
+    for hub in ("huggingface", "modelscope"):
+        family = match_llm(name, fmt, 35, "Int4", download_hub=hub)
+        spec = family.model_specs[0]
+        assert spec.model_id.endswith(f"MiniCPM-o-5_5-{suffix}")
+        assert spec.model_hub == hub
+        assert spec.quantization_method == "compressed-tensors"
+    model = cls("live-0", family, str(tmp_path), {})
+    model.set_loop(asyncio.get_running_loop())
+    config = {
+        "quantization_config": {
+            "quant_method": "compressed-tensors",
+            "config_groups": {"g": {"weights": {"num_bits": 4}}},
+            "ignore": ["llm.model.layers.0.mlp.shared_expert.down_proj"],
+        }
+    }
+    (tmp_path / "config.json").write_text(json.dumps(config))
+    index = tmp_path / "model.safetensors.index.json"
+    shard = tmp_path / "model.safetensors"
+    shard.touch()
+    reference = tmp_path / "assets" / "HT_ref_audio.wav"
+    reference.parent.mkdir()
+    reference.touch()
+
+    def write_index(module):
+        index.write_text(
+            json.dumps(
+                {
+                    "weight_map": {
+                        f"llm.model.layers.0.mlp.{module}.down_proj.weight_packed": shard.name
+                    }
+                }
+            )
+        )
+
+    write_index("experts.0")
+
+    async def start():
+        model.engine = Path(model.model_path)
+
+    monkeypatch.setattr(model, "_start_engine", start)
+    monkeypatch.setattr(model, "_stop_engine", AsyncMock())
+    await asyncio.to_thread(model.load)
+    view = model.engine
+    try:
+        assert model.model_path == str(tmp_path)
+        assert (view / shard.name).samefile(shard)
+        assert (view / "assets" / "ref_audio_en.wav").samefile(reference)
+        assert not (tmp_path / "assets" / "ref_audio_en.wav").exists()
+        assert json.loads((tmp_path / "config.json").read_text()) == config
+        (ignore,) = json.loads((view / "config.json").read_text())[
+            "quantization_config"
+        ]["ignore"]
+        assert ignore.startswith("re:")
+        for prefix in ("model", "language_model.model"):
+            assert not re.match(ignore[3:], f"{prefix}.layers.0.mlp.experts")
+            assert re.match(
+                ignore[3:], f"{prefix}.layers.0.mlp.shared_expert.down_proj"
+            )
+    finally:
+        await asyncio.to_thread(model.stop)
+    assert not view.exists()
+    write_index("shared_expert")
+    with pytest.raises(ValueError, match="expert-only"):
+        await asyncio.to_thread(model.load)
+
+
+def test_minicpmo55_vllm_resampler(tmp_path):
+    torch = pytest.importorskip("torch")
+    safetensors = pytest.importorskip("safetensors.torch")
+    source = tmp_path / "snapshot"
+    source.mkdir()
+    config = {
+        "quantization_config": {
+            "quant_method": "compressed-tensors",
+            "config_groups": {"g": {"weights": {"num_bits": 4}}},
+        }
+    }
+    (source / "config.json").write_text(json.dumps(config))
+    old = "resampler.mlp.0.mlp.2.weight"
+    new = "resampler.mlp.0.linear_2.weight"
+    expert = "llm.model.layers.0.mlp.experts.0.down_proj.weight_packed"
+    tensor = torch.arange(6).reshape(2, 3)
+    shard = "model-2.safetensors"
+    index = "model.safetensors.index.json"
+    unused = "vit_merger.layer_norm2.weight"
+    names = {
+        old: shard,
+        expert: "model-1.safetensors",
+        "tts.keep": shard,
+        unused: shard,
+    }
+    (source / index).write_text(json.dumps({"weight_map": names}))
+    (source / names[expert]).touch()
+    safetensors.save_file(
+        {old: tensor, "tts.keep": tensor + 1, unused: tensor + 2}, str(source / shard)
+    )
+    for cls in (SGLangMiniCPMO55, VLLMMiniCPMO55):
+        view = tmp_path / cls.__name__
+        view.mkdir()
+        cls._prepare_checkpoint(source, view, "huggingface")
+        mapped = json.loads((view / index).read_text())["weight_map"]
+        assert (view / names[expert]).samefile(source / names[expert])
+        if cls is SGLangMiniCPMO55:
+            assert mapped == names and (view / shard).samefile(source / shard)
+            continue
+        tensors = safetensors.load_file(str(view / shard))
+        assert new in mapped and old not in mapped and unused not in mapped
+        assert set(tensors) == {new, "tts.keep"}
+        assert torch.equal(tensors[new], tensor)
+        assert torch.equal(tensors["tts.keep"], tensor + 1)
+        assert old in safetensors.load_file(str(source / shard))
+
+
+@pytest.mark.parametrize("hub", ["huggingface", "modelscope", "local"])
+def test_minicpmo55_legacy_rtn_metadata(tmp_path, monkeypatch, hub):
+    source = tmp_path / "rtn"
+    processor = tmp_path / "processor"
+    view = tmp_path / "view"
+    for folder in (source, processor, view):
+        folder.mkdir()
+    quant = {
+        "quant_method": "compressed-tensors",
+        "config_groups": {"g": {"weights": {"num_bits": 4}}},
+    }
+    config = {"version": "4.6", "vocab_size": 248168, "quantization_config": quant}
+    (source / "config.json").write_text(json.dumps(config))
+    (source / "tokenizer.json").write_text("legacy")
+    (source / "model.safetensors.index.json").write_text(
+        json.dumps(
+            {
+                "weight_map": {
+                    "llm.model.layers.0.mlp.experts.0.down_proj.weight_packed": "rtn.safetensors"
+                }
+            }
+        )
+    )
+    (source / "rtn.safetensors").touch()
+    (processor / "config.json").write_text(
+        json.dumps(
+            {"version": "5.5", "vocab_size": 248168, "duplex_slot_protocol": True}
+        )
+    )
+    (processor / "configuration_minicpmo.py").touch()
+    (processor / "tokenizer.json").write_text("duplex")
+    (processor / "other.safetensors").touch()
+
+    def download(self, model_id, *, revision, allow_patterns):
+        assert self.hub == hub
+        assert model_id.endswith("MiniCPM-o-5_5-GPTQ")
+        assert revision and "tokenizer.json" in allow_patterns
+        assert not any("safetensors" in item for item in allow_patterns)
+        return str(processor)
+
+    monkeypatch.setattr(ModelArtifactSource, "snapshot_download", download)
+    SGLangMiniCPMO55._prepare_checkpoint(
+        source, view, hub, str(processor) if hub == "local" else None
+    )
+    normalized = json.loads((view / "config.json").read_text())
+    assert normalized["version"] == "5.5" and normalized["duplex_slot_protocol"]
+    assert normalized["quantization_config"]["config_groups"] == quant["config_groups"]
+    assert (view / "tokenizer.json").read_text() == "duplex"
+    assert (source / "tokenizer.json").read_text() == "legacy"
+    assert not (view / "other.safetensors").exists()
+    assert (view / "rtn.safetensors").samefile(source / "rtn.safetensors")
 
 
 class _Handle:
@@ -696,6 +881,10 @@ def test_minicpmo_native_stage_placement(monkeypatch):
     perception, thinker, talker, speech = config55.stages
     assert [perception.gpu, thinker.gpu, talker.gpu, speech.gpu] == [0, [0, 1], 1, 0]
     assert thinker.tp_size == thinker.engine.ep_size == 2
+    assert thinker.gpu_memory_fraction == 0.70
+    int4 = _gpu_model(SGLangMiniCPMO55, model_format="gptq")
+    int4.model_family.accelerators = ["6", "7"]
+    assert int4._pipeline().stages[1].gpu_memory_fraction == 0.60
     assert thinker.engine.disable_radix_cache and talker.engine.disable_radix_cache
     assert config55.sampling["duplex_protocol"] == "fc" and config55.sampling["greedy"]
     assert config55.max_sessions == 4

@@ -453,3 +453,12 @@ msgstr "Avec ce profil, vLLM-Omni prend en charge huit sessions au maximum et ac
 
 msgid "Declare up to 16 functions with ``session_tools``. Validate each call and return ``tool.result`` with its ``call_id``. Keep streaming audio so the model can read the result on a later unit."
 msgstr "Déclarez jusqu’à 16 fonctions avec ``session_tools``. Validez chaque appel et renvoyez ``tool.result`` avec son ``call_id``. Continuez à transmettre l’audio pour que le modèle puisse lire le résultat lors d’une unité ultérieure."
+
+msgid "For W4A16 on the same two GPUs, set ``quantization=\"Int4\"`` and choose ``model_format=\"gptq\"`` (GPTQ), ``model_format=\"awq\"`` (AWQ) or ``model_format=\"pytorch\"`` (RTN). Only the routed experts are quantized. For legacy vision weights, vLLM-Omni needs about 4 GB of temporary disk space per replica until the model stops."
+msgstr "Pour utiliser W4A16 sur les deux mêmes GPU, définissez ``quantization=\"Int4\"`` et choisissez ``model_format=\"gptq\"`` (GPTQ), ``model_format=\"awq\"`` (AWQ) ou ``model_format=\"pytorch\"`` (RTN). Seuls les experts routés sont quantifiés. Pour les anciens poids de vision, vLLM-Omni nécessite environ 4 Go d’espace disque temporaire par réplique jusqu’à l’arrêt du modèle."
+
+msgid "The original RTN tokenizer lacks 24 duplex tokens. Xinference loads the processor and configuration from the official GPTQ repository on the same hub, keeping the RTN weights. For offline deployment, set ``processor_path`` to a local copy of that processor and configuration."
+msgstr "Il manque 24 jetons duplex au tokenizer RTN initial. Xinference charge le processeur et la configuration du dépôt GPTQ officiel sur la même plateforme et conserve les poids RTN. Hors ligne, indiquez dans ``processor_path`` le chemin local de ce processeur et de sa configuration."
+
+msgid "This GPTQ configuration ran a voice session on two RTX 3090 Ti GPUs with a 512 MiB Thinker KV cache. Test concurrency and call duration on your hardware."
+msgstr "Cette configuration GPTQ a permis un appel vocal sur deux RTX 3090 Ti avec un cache KV de 512 Mio pour le Thinker. Testez les appels simultanés et leur durée sur votre matériel."

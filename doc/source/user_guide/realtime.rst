@@ -257,6 +257,26 @@ vLLM-Omni supports up to eight sessions with this preset. It accepts tools at se
        n_gpu=2, enable_virtual_env=True,
    )
 
+For W4A16 on the same two GPUs, set ``quantization="Int4"`` and choose ``model_format="gptq"`` (GPTQ), ``model_format="awq"`` (AWQ) or ``model_format="pytorch"`` (RTN). Only the routed experts are quantized. For legacy vision weights, vLLM-Omni needs about 4 GB of temporary disk space per replica until the model stops.
+
+The original RTN tokenizer lacks 24 duplex tokens. Xinference loads the processor and configuration from the official GPTQ repository on the same hub, keeping the RTN weights. For offline deployment, set ``processor_path`` to a local copy of that processor and configuration.
+
+This GPTQ configuration ran a voice session on two RTX 3090 Ti GPUs with a 512 MiB Thinker KV cache. Test concurrency and call duration on your hardware.
+
+.. code-block:: python
+
+   uid = client.launch_model(
+       model_name="MiniCPM-o-5.5", model_engine="vLLM-Omni",
+       model_format="gptq", model_size_in_billions=35, quantization="Int4",
+       n_gpu=2, enable_virtual_env=True, max_sessions=2,
+       stage_overrides={
+           "0": {
+               "max_model_len": 8192, "max_num_batched_tokens": 4096,
+               "kv_cache_memory_bytes": 536870912,
+           },
+       },
+   )
+
 Declare up to 16 functions with ``session_tools``. Validate each call and return ``tool.result`` with its ``call_id``. Keep streaming audio so the model can read the result on a later unit.
 
 .. code-block:: python

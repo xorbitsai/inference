@@ -26,6 +26,7 @@ from typing import Any, AsyncIterator
 
 from ....core.realtime.protocol import RealtimeError
 from .core import OmniModel, OmniSession
+from .minicpmo55 import MiniCPMO55Weights
 
 
 class SGLangOmniModel(OmniModel):
@@ -183,7 +184,7 @@ class SGLangMiniCPMO(SGLangOmniModel):
         )
 
 
-class SGLangMiniCPMO55(SGLangOmniModel):
+class SGLangMiniCPMO55(MiniCPMO55Weights, SGLangOmniModel):
     architecture = "MiniCPMO"
     family_name = "MiniCPM-o-5.5"
     native_module = "models/minicpm_o/canvas_positions.py"
@@ -210,7 +211,9 @@ class SGLangMiniCPMO55(SGLangOmniModel):
         thinker, talker = by_name["thinker"], by_name["talker"]
         thinker.gpu = [0, 1]
         thinker.tp_size = thinker.engine.ep_size = 2
-        thinker.gpu_memory_fraction = 0.70
+        # Leave room for perception, speech and the lazily allocated CUDA
+        # IPC pools on rank 0 when serving W4A16 on two 24 GiB cards.
+        thinker.gpu_memory_fraction = 0.60 if self.quantization == "Int4" else 0.70
         talker.gpu = 1
         thinker.engine.disable_radix_cache = talker.engine.disable_radix_cache = True
         sampling = {
