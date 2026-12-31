@@ -2668,6 +2668,8 @@ async def test_nemotron_undecodable_token_ids_only_fail_their_own_request(
         ([9906, 1917, 151000], 2, 200),  # the undecodable id is cut off
         ([9906, 151000], 2, 400),
         ([9906, 9468, 1917], 3, 400),  # half an emoji between two words
+        ([9906, 169, 253], 3, 200),  # ends with ED 9F, the start of a character
+        ([9906, 169, 254], 3, 400),  # ends with ED A0, which no character starts with
     ],
 )
 async def test_token_ids_are_validated_after_truncation(

@@ -136,7 +136,14 @@ def _decode_token_array(enc, line) -> str:
     start = 0
     while start < min(3, len(data)) and data[start] & 0xC0 == 0x80:
         start += 1
-    return codecs.getincrementaldecoder("utf-8")().decode(data[start:])
+    decoder = codecs.getincrementaldecoder("utf-8")()
+    text = decoder.decode(data[start:])
+    partial = decoder.getstate()[0]
+    if partial[:1] == b"\xed" and partial[1:2] >= b"\xa0":
+        # ED A0 to ED BF would start a surrogate, which UTF-8 does not allow, but
+        # the incremental decoder holds it back like any other partial character.
+        partial.decode("utf-8")
+    return text
 
 
 # Used for check whether the model is cached.
