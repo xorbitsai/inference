@@ -316,6 +316,7 @@ const AddReplicaDialog: FC<AddReplicaDialogProps> = ({
           <div className="flex flex-col gap-2">
             <label className="text-sm font-medium">{t('runningModels.modelEngine')}</label>
             <Select
+              aria-label={t('runningModels.modelEngine')}
               value={selectedEngine}
               options={engineOptions}
               onChange={(value) => setSelectedEngine(value ?? '')}

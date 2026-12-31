@@ -156,9 +156,10 @@ class GenerationTasks:
         self.invocations: Dict[str, asyncio.Task] = {}
         self.closing = False
         self.running: Dict[str, asyncio.Task] = {}
-        # request id -> task id for every admitted, not-yet-final task. The
+        # request id -> model uid for every admitted, not-yet-final task. The
         # public abort path consults this instead of the history database, so an
-        # unrelated model abort never touches (or waits on) the generation store.
+        # unrelated model abort never touches (or waits on) the generation store,
+        # and an abort is only refused when both the id and the model match.
         self.owned_requests: Dict[str, str] = {}
         self.cleaner: Optional[asyncio.Task] = None
         self.control_tasks: set[asyncio.Task] = set()
@@ -245,17 +246,29 @@ class GenerationTasks:
             return await self._admit(request, owner, body, params)
 
     async def _admit(self, request, owner, body, params):
-        item, created = await asyncio.to_thread(
-            self.store.create,
-            owner,
-            body.client_request_id,
-            body.type,
-            body.model_name,
-            params,
-        )
+        # Reserve the request id before the commit: a concurrent list poll can see
+        # the row while create() is still doing its post-commit filesystem work,
+        # and a public abort for it must already know the task owns it.
+        request_id = uuid.uuid4().hex
+        self.owned_requests[request_id] = params["model"]
+        try:
+            item, created = await asyncio.to_thread(
+                self.store.create,
+                owner,
+                body.client_request_id,
+                body.type,
+                body.model_name,
+                params,
+                request_id,
+            )
+        except BaseException:
+            self.owned_requests.pop(request_id, None)
+            raise
+        if not created:
+            # The submission replayed an existing task, so the reserved id is unused.
+            self.owned_requests.pop(request_id, None)
         if created:
             task_id = item["task_id"]
-            self.owned_requests[item["request_id"]] = task_id
             future = asyncio.create_task(
                 self.execute(request, item, owner), name=f"generation-{task_id}"
             )
@@ -461,8 +474,8 @@ class GenerationTasks:
         if error is not None:
             logger.error("Failed to log generation outcome", exc_info=error)
 
-    def owns_request(self, request_id: str) -> bool:
-        return request_id in self.owned_requests
+    def owns_request(self, request_id: str, model_uid: str) -> bool:
+        return self.owned_requests.get(request_id) == model_uid
 
     async def progress(self, item):
         if item["status"] in ACTIVE:

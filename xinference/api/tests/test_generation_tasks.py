@@ -973,6 +973,60 @@ async def test_stop_before_dispatch_is_not_reported_as_unsupported(
         assert result["error"] is None
 
 
+async def test_request_ownership_is_registered_before_the_row_commits(
+    tmp_path, monkeypatch
+):
+    async with _client(tmp_path, monkeypatch) as (client, api, started, release, _):
+        await client.get(BASE)  # start the store
+        jobs = api._app.state.generation_tasks
+        real_create = jobs.store.create
+        seen = {}
+
+        def spy(owner, client_id, kind, name, params, request_id):
+            # A list poll can observe the committed row while create() is still
+            # removing expired artifacts, so ownership must already be visible.
+            seen["owned"] = jobs.owns_request(request_id, params["model"])
+            seen["request_id"] = request_id
+            return real_create(owner, client_id, kind, name, params, request_id)
+
+        monkeypatch.setattr(jobs.store, "create", spy)
+        task = (await client.post(BASE, json=_payload())).json()
+        assert seen["owned"] is True
+        assert task["request_id"] == seen["request_id"]
+
+
+async def test_public_abort_is_scoped_by_model_uid(tmp_path, monkeypatch):
+    async with _client(tmp_path, monkeypatch) as (client, api, started, release, _):
+        from xinference.api import restful_api
+
+        abort = AsyncMock(return_value={"msg": "DONE"})
+        monkeypatch.setattr(restful_api, "actor_call", abort)
+        api._cancel_running_task = Mock()
+        api.abort_request = restful_api.RESTfulAPI.abort_request.__get__(api)
+        task = (await client.post(BASE, json=_payload("text_to_image"))).json()
+        await asyncio.wait_for(started.wait(), timeout=5)
+
+        async def receive():
+            return {"type": "http.request", "body": b"{}", "more_body": False}
+
+        public = Request(
+            {
+                "type": "http",
+                "method": "POST",
+                "path": "/v1/models/other/requests/rid/abort",
+                "headers": [],
+                "query_string": b"",
+            },
+            receive,
+        )
+        # Same request-id string, different model: that abort is not about our task
+        # and must still reach the engine.
+        response = await api.abort_request(public, "other-model", task["request_id"])
+        assert response.status_code == 200
+        abort.assert_awaited_once()
+        api._cancel_running_task.assert_called_once()
+
+
 async def test_abandoned_outcome_error_is_retrieved(tmp_path, monkeypatch, caplog):
     monkeypatch.setattr(routes, "SHUTDOWN_EXECUTOR_TIMEOUT", 0.1)
     async with _client(tmp_path, monkeypatch) as (client, api, started, release, _):

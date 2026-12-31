@@ -142,6 +142,16 @@ it('does not reference an option while the listbox has none', async () => {
   await press(trigger, 'ArrowDown');
   assert.ok(listbox());
   assert.equal(trigger.getAttribute('aria-activedescendant'), null);
+  // A listbox must own option children, so the empty state is announced as a
+  // status message instead of an empty listbox.
+  assert.equal(listbox()!.getAttribute('role'), null);
+  assert.equal(listbox()!.querySelector('[role="status"]')?.textContent, 'No data available');
+});
+
+it('exposes a disabled trigger as disabled', async () => {
+  await render(<Select aria-label="precision" options={OPTIONS} disabled />);
+  const trigger = host.querySelector<HTMLElement>('[role="combobox"]')!;
+  assert.equal(trigger.getAttribute('aria-disabled'), 'true');
 });
 
 it('keeps the portaled listbox open when focus falls to the body inside it', async () => {

@@ -71,6 +71,7 @@ export default function ReplicaPlacementRows({
             <div className="min-w-0 space-y-1 text-xs text-muted-foreground" data-field="worker_ip">
               <span>{t('launchModel.workerIp')}</span>
               <Select
+                aria-label={t('launchModel.workerIp')}
                 value={row.worker_ip}
                 options={workerOptions}
                 placeholder={t('launchModel.workerIpPlaceholder')}

@@ -413,6 +413,7 @@ export function Select<T extends SelectValue = SelectValue>({
         id={showSearch ? undefined : id}
         role={showSearch ? undefined : 'combobox'}
         tabIndex={showSearch || disabled ? -1 : 0}
+        aria-disabled={showSearch ? undefined : disabled || undefined}
         aria-label={showSearch ? undefined : accessibleLabel}
         aria-labelledby={showSearch ? undefined : ariaLabelledBy}
         aria-expanded={showSearch ? undefined : open}
@@ -553,7 +554,9 @@ export function Select<T extends SelectValue = SelectValue>({
           <div
             ref={dropdownRef}
             id={listboxId}
-            role="listbox"
+            // A listbox must own option children; the empty state is a status
+            // message instead.
+            role={filteredOptions.length === 0 ? undefined : 'listbox'}
             data-slot="select-dropdown"
             style={dropdownStyle}
             className={cn(
@@ -563,7 +566,7 @@ export function Select<T extends SelectValue = SelectValue>({
           >
             <div ref={optionsContainerRef} className="max-h-60 overflow-auto p-1">
               {filteredOptions.length === 0 ? (
-                <div className="py-10 text-center text-sm text-muted-foreground">
+                <div role="status" className="py-10 text-center text-sm text-muted-foreground">
                   {t('common.noOptions')}
                 </div>
               ) : (

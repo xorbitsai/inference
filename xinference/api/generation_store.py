@@ -65,7 +65,15 @@ class GenerationStore:
         finally:
             db.close()
 
-    def create(self, owner: str, client_id: str, kind: str, name: str, params: dict):
+    def create(
+        self,
+        owner: str,
+        client_id: str,
+        kind: str,
+        name: str,
+        params: dict,
+        request_id: Optional[str] = None,
+    ):
         payload = json.dumps(
             params, sort_keys=True, ensure_ascii=False, allow_nan=False
         )
@@ -112,7 +120,7 @@ class GenerationStore:
                         name,
                         kind,
                         payload,
-                        uuid.uuid4().hex,
+                        request_id or uuid.uuid4().hex,
                         time.time(),
                         "running",
                         os.getpid(),

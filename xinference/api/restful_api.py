@@ -8067,7 +8067,7 @@ class RESTfulAPI(CancelMixin):
             # An in-memory lookup: no database connection, so an abort of an
             # LLM/audio/embedding request can neither wait on nor fail because of
             # the generation history store.
-            owned = generations.owns_request(request_id)
+            owned = generations.owns_request(request_id, model_uid)
         if owned:
             raise HTTPException(
                 status_code=409,
