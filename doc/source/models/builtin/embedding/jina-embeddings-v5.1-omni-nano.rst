@@ -60,6 +60,8 @@ separately as ``audio``. A list returns one vector per item in input order.
      "dimensions": 256
    }
 
-This example returns three vectors. ``dimensions`` truncates each vector
-and applies L2 normalization again. Use the same dimensions for queries
+This example returns three vectors. By default, Xinference applies L2
+normalization after truncating each vector to ``dimensions``. Set
+``normalize_embeddings=false`` to keep the first ``dimensions`` values of
+the model's full embedding unchanged. Use the same dimensions for queries
 and documents.

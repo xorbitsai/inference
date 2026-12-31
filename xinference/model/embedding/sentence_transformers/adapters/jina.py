@@ -14,7 +14,7 @@
 
 from collections import UserString
 from tempfile import NamedTemporaryFile
-from typing import Any, Dict, List, Optional, Tuple, cast
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Type, cast
 
 import numpy as np
 import torch
@@ -30,6 +30,9 @@ from ...jina_omni import (
 from ...multimodal import EmbeddingInput, load_embedding_image
 from .base import EncodedEmbeddings, SentenceTransformerAdapter, StructuredInputAdapter
 from .clip import ClipAdapter
+
+if TYPE_CHECKING:
+    from sentence_transformers import SentenceTransformer
 
 # jina-embeddings-v3: the model card encodes with ``task=task, prompt_name=task``;
 # ``task`` selects the LoRA adapter in forward(), ``prompt_name`` the instruction.
@@ -149,6 +152,18 @@ class JinaOmniAdapter(JinaTaskAdapter, StructuredInputAdapter):
                 f"Invalid default_task: {default_task}. Must be one of {sorted(JINA_V5_VALID_TASKS)}."
             )
 
+    def load_model(
+        self,
+        model_cls: Type["SentenceTransformer"],
+        torch_dtype: Optional[torch.dtype],
+        dimensions: Optional[int],
+    ) -> "SentenceTransformer":
+        # Apply the v5.1 launch default per request so ST cannot truncate a
+        # wider prefix before we handle an explicit normalization opt-out.
+        return super().load_model(
+            model_cls, torch_dtype, None if self._is_v51 else dimensions
+        )
+
     def model_kwargs(self, torch_dtype: Optional[torch.dtype]) -> Dict[str, Any]:
         # Media inputs need a task adapter selected at load time.
         default_task = "retrieval"
@@ -191,6 +206,11 @@ class JinaOmniAdapter(JinaTaskAdapter, StructuredInputAdapter):
         model = self.engine._model
         assert model is not None
         samples = normalize_jina_omni_inputs(sentences)
+        # Jina's custom_st.py always normalizes truncated text and media.
+        # For an opt-out, take the prefix of the full embedding ourselves.
+        local_dim = None
+        if not kwargs["normalize_embeddings"]:
+            local_dim = kwargs.pop("truncate_dim", None)
         outputs: List[Any] = [None] * len(samples)
         # Mixing bare media paths with tuples in custom_st.py nests the
         # tuples and can stringify entire samples. Its mixed batch path also
@@ -217,10 +237,12 @@ class JinaOmniAdapter(JinaTaskAdapter, StructuredInputAdapter):
                 if group is text:
                     options.pop("prompt_name")
                 vectors = self._encode_batch(list(group.values()), options)
-                if kwargs["normalize_embeddings"] or kwargs.get("truncate_dim"):
+                if kwargs["normalize_embeddings"]:
                     # The media wrapper normalizes before casting BF16 to FP32.
                     norms = np.linalg.norm(vectors, axis=-1, keepdims=True)
                     vectors = vectors / np.maximum(norms, 1e-12)
+                elif local_dim is not None:
+                    vectors = vectors[:, :local_dim]
                 for index, vector in zip(group, vectors):
                     outputs[index] = vector
 

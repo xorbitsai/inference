@@ -18,6 +18,7 @@ import json
 import os
 import shutil
 import tempfile
+from typing import Literal
 
 import pytest
 
@@ -120,8 +121,15 @@ def test_multimodal_model_abilities_are_exposed():
 @pytest.mark.parametrize(
     "size,dimensions,max_tokens", [("nano", 768, 8192), ("small", 1024, 32768)]
 )
+@pytest.mark.parametrize(
+    "hub,revision", [("huggingface", "main"), ("modelscope", "master")]
+)
 def test_jina_v51_omni_registration(
-    size: str, dimensions: int, max_tokens: int
+    size: str,
+    dimensions: int,
+    max_tokens: int,
+    hub: Literal["huggingface", "modelscope"],
+    revision: str,
 ) -> None:
     from ....core.utils import (
         filter_virtualenv_packages_by_markers,
@@ -132,20 +140,19 @@ def test_jina_v51_omni_registration(
     from ..embed_family import match_embedding
 
     name = f"jina-embeddings-v5.1-omni-{size}"
-    for hub, revision in (("huggingface", "main"), ("modelscope", "master")):
-        family = match_embedding(name, "pytorch", "none", download_hub=hub)
-        assert family.dimensions == dimensions
-        assert family.max_tokens == max_tokens
-        assert family.to_description()["model_ability"] == [
-            "embed",
-            "embed_vision",
-            "embed_video",
-            "embed_audio",
-        ]
-        spec = family.model_specs[0]
-        assert spec.model_hub == hub
-        assert spec.model_id == f"jinaai/{name}"
-        assert spec.model_revision == revision
+    family = match_embedding(name, "pytorch", "none", download_hub=hub)
+    assert family.dimensions == dimensions
+    assert family.max_tokens == max_tokens
+    assert family.to_description()["model_ability"] == [
+        "embed",
+        "embed_vision",
+        "embed_video",
+        "embed_audio",
+    ]
+    spec = family.model_specs[0]
+    assert spec.model_hub == hub
+    assert spec.model_id == f"jinaai/{name}"
+    assert spec.model_revision == revision
 
     engines = get_engine_params_by_name_with_virtual_env(
         "embedding", name, enable_virtual_env=True
@@ -155,6 +162,7 @@ def test_jina_v51_omni_registration(
         "sentence_transformers",
         "vllm",
     }
+    assert family.virtualenv is not None
     for engine in ("sentence_transformers", "vllm"):
         merged = merge_virtual_env_packages(
             get_engine_virtualenv_packages(engine) + family.virtualenv.packages, None

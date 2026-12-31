@@ -170,15 +170,28 @@ def test_jina_omni_vllm_fusion_and_order(engine, monkeypatch, nano):
     ]
 
 
-def test_jina_omni_vllm_single_matryoshka(engine):
+@pytest.mark.parametrize(
+    "options,expected",
+    [
+        ({}, [0.6, 0.8]),
+        ({"normalize_embeddings": True}, [0.6, 0.8]),
+        ({"normalize_embeddings": False}, [3, 4]),
+    ],
+)
+def test_jina_omni_vllm_single_matryoshka(engine, options, expected):
     engine._model.embed.return_value = [_output(9)]
     vectors, counts = engine._adapter.embed(
-        {"text": "test"}, task="retrieval.passage", dimensions=2
+        {"text": "test"}, task="retrieval.passage", dimensions=2, **options
     )
     assert len(vectors) == 1
-    assert vectors[0] == pytest.approx([0.6, 0.8])
+    assert vectors[0] == pytest.approx(expected)
     assert counts == [9]
-    assert engine._model.embed.call_args.args[0] == [{"prompt": "Document: test"}]
-    for dimensions in [0, -1, 769, True, 1.5]:
-        with pytest.raises(InvalidModelRequestError, match="dimensions"):
-            engine._adapter.embed("test", dimensions=dimensions)
+    call = engine._model.embed.call_args
+    assert call.args[0] == [{"prompt": "Document: test"}]
+    assert call.kwargs["pooling_params"].use_activation is False
+
+
+@pytest.mark.parametrize("dimensions", [0, -1, 769, True, 1.5])
+def test_jina_omni_vllm_invalid_dimensions(engine, dimensions):
+    with pytest.raises(InvalidModelRequestError, match="dimensions"):
+        engine._adapter.embed("test", dimensions=dimensions)

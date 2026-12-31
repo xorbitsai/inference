@@ -142,7 +142,31 @@ def test_v51_load_default_and_request_override(v51_model):
     assert call.kwargs["task"] == "retrieval"
 
 
-def test_v51_multimodal_fusion_and_order(v51_model):
+def test_v51_launch_dimensions_allow_wider_unnormalized_request(v51_model):
+    v51_model._model_path = "/model"
+    v51_model._device = "cpu"
+    v51_model._kwargs["dimensions"] = 2
+    model_cls = MagicMock(return_value=v51_model._model)
+    v51_model._adapter.load_model(model_cls, None, 2)
+    assert model_cls.call_args.kwargs["truncate_dim"] is None
+
+    for options, width in [({}, 2), ({"dimensions": 3}, 3)]:
+        result = v51_model._create_embedding(
+            "cat", normalize_embedding=False, **options
+        )
+        assert result["data"][0]["embedding"] == [1.0] * width
+        assert "truncate_dim" not in v51_model._model.encode.call_args.kwargs
+
+
+@pytest.mark.parametrize(
+    "options,expected",
+    [
+        ({}, [0.6, 0.8]),
+        ({"normalize_embeddings": True}, [0.6, 0.8]),
+        ({"normalize_embeddings": False}, [3, 4]),
+    ],
+)
+def test_v51_multimodal_fusion_and_order(v51_model, options, expected):
     from PIL import Image
 
     image_url = (
@@ -154,10 +178,15 @@ def test_v51_multimodal_fusion_and_order(v51_model):
 
     def encode(samples, **kwargs):
         assert kwargs["task"] == "retrieval"
-        assert kwargs["truncate_dim"] == 2
+        if options.get("normalize_embeddings", True):
+            assert kwargs["truncate_dim"] == 2
+        else:
+            # Jina's wrapper would normalize the prefix even with the opt-out.
+            assert "truncate_dim" not in kwargs
+        width = kwargs.get("truncate_dim")
         if isinstance(samples[0], str):
             assert samples == ["Query: sky"]
-            return np.array([3.0, 4.0])
+            return np.array([3.0, 4.0, 12.0, 0.0])[:width]
         assert kwargs["prompt_name"] == "query"
         image, fused, av = samples
         assert isinstance(image[0], Image.Image)
@@ -165,7 +194,7 @@ def test_v51_multimodal_fusion_and_order(v51_model):
         assert isinstance(fused[1], Image.Image)
         paths.extend(Path(part) for part in av)
         assert [p.read_bytes() for p in paths] == [b"audio", b"video"]
-        return np.array([[1, 0], [0, 1], [-1, 0]])
+        return np.array([[1, 0, 2, 0], [4, 3, 12, 0], [-1, 0, 3, 0]])[:, :width]
 
     v51_model._model.encode.side_effect = encode
     result = v51_model._create_embedding(
@@ -188,12 +217,13 @@ def test_v51_multimodal_fusion_and_order(v51_model):
         ],
         dimensions=2,
         task="query",
+        **options,
     )
     assert [d["index"] for d in result["data"]] == [0, 1, 2, 3]
     assert [d["embedding"] for d in result["data"]] == [
         [1, 0],
-        [0.6, 0.8],
-        [0, 1],
+        expected,
+        expected[::-1],
         [-1, 0],
     ]
     assert result["usage"]["total_tokens"] == 4
