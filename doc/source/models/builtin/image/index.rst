@@ -19,6 +19,8 @@ The following is a list of built-in image models in Xinference:
   
    dots.ocr
 
+   dt-ocr-1.0
+
    fibo-2.0-dev
 
    fibo-2.0-edit-turbo

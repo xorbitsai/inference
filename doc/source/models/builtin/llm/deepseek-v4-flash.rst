@@ -10,6 +10,7 @@ DeepSeek-V4-Flash
 - **Abilities:** chat, reasoning, hybrid, tools
 - **Description:** We present a preview version of DeepSeek-V4 series, including two strong Mixture-of-Experts (MoE) language models — DeepSeek-V4-Pro with 1.6T parameters (49B activated) and DeepSeek-V4-Flash with 284B parameters (13B activated) — both supporting a context length of one million tokens.
 
+
 Specifications
 ^^^^^^^^^^^^^^
 
@@ -20,7 +21,7 @@ Model Spec 1 (pytorch, 284 Billion)
 - **Model Format:** pytorch
 - **Model Size (in billions):** 284
 - **Quantizations:** none
-- **Engines**: vLLM, Transformers
+- **Engines**: vLLM, Transformers, SGLang
 - **Model ID:** deepseek-ai/DeepSeek-V4-Flash
 - **Model Hubs**:  `Hugging Face <https://huggingface.co/deepseek-ai/DeepSeek-V4-Flash>`__, `ModelScope <https://modelscope.cn/models/deepseek-ai/DeepSeek-V4-Flash>`__
 
