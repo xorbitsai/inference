@@ -204,6 +204,23 @@ except ImportError:  # Pydantic v1 or an older pydantic-core
 
 logger = logging.getLogger(__name__)
 
+
+async def _supports_execution_handle(model) -> bool:
+    try:
+        supports = getattr(model, "supports_execution_handle", None)
+        if not callable(supports):
+            logger.debug("Execution handle support probe skipped: method unavailable")
+            return False
+        result = await xo.wait_for(supports(), timeout=1.0)
+        return result is True
+    except asyncio.TimeoutError:
+        logger.debug("Execution handle support probe timed out; failing closed")
+        return False
+    except Exception:
+        logger.debug("Execution handle support probe failed; failing closed")
+        return False
+
+
 INFERENCE_ADMISSION_VERSION = 1
 # Anthropic model objects carry an RFC 3339 ``created_at``; local models have none.
 _ANTHROPIC_UNKNOWN_CREATED_AT = "1970-01-01T00:00:00Z"
@@ -330,6 +347,37 @@ def _open_upload_image(fp: Any, field: str) -> Image.Image:
     return apply_exif_orientation(image)
 
 
+_INTERNAL_RESERVED_KWARGS = frozenset(
+    {
+        "inference_execution_handle",
+        "_priority_request_id",
+        "_request_priority",
+        "_request_priority_capacity",
+        "_chat_reservation_id",
+        "_priority_managed",
+        "_cancel_async_on_abort",
+        "_wait_for_sync_on_cancel",
+        "_minimum_context_window",
+        "_expected_assistant_setup_id",
+        "_embedding_reservation_id",
+        "_embedding_admitted",
+        "_embedding_queue_budget",
+        "_replica_queue_budget",
+        "_batch_queue_budget",
+        "_speech_call_id",
+        "_ocr_call_id",
+    }
+)
+
+
+def _sanitize_public_kwargs(kwargs: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        key: value
+        for key, value in kwargs.items()
+        if key not in _INTERNAL_RESERVED_KWARGS
+    }
+
+
 def _parse_kwargs(kwargs: Optional[str]) -> Dict[str, Any]:
     if kwargs is None:
         return {}
@@ -342,7 +390,7 @@ def _parse_kwargs(kwargs: Optional[str]) -> Dict[str, Any]:
         ) from e
     if not isinstance(parsed_kwargs, dict):
         raise HTTPException(status_code=400, detail="kwargs must be a JSON object")
-    return parsed_kwargs
+    return _sanitize_public_kwargs(parsed_kwargs)
 
 
 # One base64-encoded 512 MiB media reference plus bounded JSON/config overhead.
@@ -4013,6 +4061,11 @@ class RESTfulAPI(CancelMixin):
                 target["cache_salt"] = salt
 
     async def create_completion(self, request: Request) -> Response:
+        """
+        Create a completion.
+
+        Returns a completion for the supplied prompt.
+        """
         raw_body = await _read_llm_request_body(request)
         body = _parse_llm_request(CreateCompletionRequest, raw_body)
         exclude = {
@@ -4069,6 +4122,10 @@ class RESTfulAPI(CancelMixin):
         if is_vllm_backend:
             kwargs.pop("request_id", None)
             raw_kwargs.pop("request_id", None)
+
+        execution_handle = getattr(request.state, "inference_execution_handle", None)
+        if execution_handle is not None and await _supports_execution_handle(model):
+            model_call_kwargs["inference_execution_handle"] = execution_handle
 
         if body.stream:
             abort_controller = _SSERequestAbortController(
@@ -5399,13 +5456,10 @@ class RESTfulAPI(CancelMixin):
             "input",
             "user",
             "encoding_format",
-            "_embedding_reservation_id",
-            "_embedding_admitted",
-            "_embedding_queue_budget",
-            "_replica_queue_budget",
-            "_batch_queue_budget",
         }
-        kwargs = {key: value for key, value in payload.items() if key not in exclude}
+        kwargs = _sanitize_public_kwargs(
+            {key: value for key, value in payload.items() if key not in exclude}
+        )
         if "truncate_prompt_tokens" in kwargs:
             # Forward the integer the schema validated, not the raw JSON value.
             kwargs["truncate_prompt_tokens"] = body.truncate_prompt_tokens
@@ -5498,7 +5552,9 @@ class RESTfulAPI(CancelMixin):
             "input",
             "user",
         }
-        kwargs = {key: value for key, value in payload.items() if key not in exclude}
+        kwargs = _sanitize_public_kwargs(
+            {key: value for key, value in payload.items() if key not in exclude}
+        )
 
         model = await require_model(
             self._get_supervisor_ref, model_uid, self._report_error_event
@@ -6045,7 +6101,7 @@ class RESTfulAPI(CancelMixin):
         )
 
         try:
-            kwargs = body.dict(exclude_none=True)
+            kwargs = body.dict(exclude_none=True, exclude={"kwargs"})
             kwargs.update(extra_kwargs)
             image_list = await model.txt2img(
                 **kwargs,
@@ -6082,7 +6138,7 @@ class RESTfulAPI(CancelMixin):
         )
 
         try:
-            kwargs = body.dict(exclude_none=True)
+            kwargs = body.dict(exclude_none=True, exclude={"kwargs"})
             kwargs.update(extra_kwargs)
             image_list = await model.img2img(
                 **kwargs,
@@ -6765,7 +6821,9 @@ class RESTfulAPI(CancelMixin):
             args = []
 
         exclude = {"model", "args"}
-        kwargs = {key: value for key, value in payload.items() if key not in exclude}
+        kwargs = _sanitize_public_kwargs(
+            {key: value for key, value in payload.items() if key not in exclude}
+        )
 
         model = await require_model(
             self._get_supervisor_ref, model_uid, self._report_error_event
@@ -7115,6 +7173,11 @@ class RESTfulAPI(CancelMixin):
         return {}
 
     async def create_chat_completion(self, request: Request) -> Response:
+        """
+        Create a chat completion.
+
+        Returns a chat completion for the supplied messages.
+        """
         async with AsyncExitStack() as reservations:
             return await self._create_chat_completion(request, reservations)
 
@@ -7432,6 +7495,9 @@ class RESTfulAPI(CancelMixin):
             model_call_kwargs["_expected_assistant_setup_id"] = (
                 expected_assistant_setup_id
             )
+        execution_handle = getattr(request.state, "inference_execution_handle", None)
+        if execution_handle is not None and await _supports_execution_handle(model):
+            model_call_kwargs["inference_execution_handle"] = execution_handle
         if is_vllm_backend:
             kwargs.pop("request_id", None)
             raw_kwargs.pop("request_id", None)

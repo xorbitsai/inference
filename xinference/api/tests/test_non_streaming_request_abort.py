@@ -72,6 +72,8 @@ async def calls(monkeypatch):
     actor.get_limit_mm_per_prompt = AsyncMock(return_value=None)
     api = _new_api()
     api._advanced_auth_service, api._running_tasks = None, {}
+    api._request_handles = {}
+    api._execution_handles = {}
     api._get_model_last_error = AsyncMock(side_effect=lambda uid, error: error)
     api.handle_request_limit_error = restful_api.RESTfulAPI.handle_request_limit_error
     api._get_supervisor_ref = AsyncMock()

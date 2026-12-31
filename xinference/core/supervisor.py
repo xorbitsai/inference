@@ -174,6 +174,29 @@ _WORKER_METADATA_RPC_TIMEOUT = 3
 _WORKER_METADATA_RETRY_DELAYS = (5, 15, 30)
 
 
+async def _actor_supports_execution_handle(model_ref) -> bool:
+    try:
+        supports = getattr(model_ref, "supports_execution_handle", None)
+        if not callable(supports):
+            logger.debug(
+                "Execution handle capability probe unavailable; failing closed"
+            )
+            return False
+        result = await xo.wait_for(supports(), timeout=1.0)
+        if result is True:
+            return True
+        logger.warning(
+            "Execution handle capability probe returned non-True; failing closed"
+        )
+        return False
+    except Exception as exc:
+        logger.warning(
+            "Execution handle capability probe failed (%s); failing closed",
+            type(exc).__name__,
+        )
+        return False
+
+
 def _merge_model_registrations(
     registrations: List[Dict[str, Any]], detailed: bool
 ) -> List[Dict[str, Any]]:
@@ -11682,11 +11705,14 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         model_uid: str,
         request_id: str,
         block_duration: float = XINFERENCE_DEFAULT_CANCEL_BLOCK_DURATION,
+        execution_handle: Optional[str] = None,
     ) -> Dict:
         from ..model.scheduler.core import AbortRequestMessage
 
         pd_ref = self._pd_model_mapping.get(model_uid)
         if pd_ref is not None:
+            if execution_handle is not None:
+                return {"msg": AbortRequestMessage.NO_OP.name}
             return {
                 "msg": await actor_call(
                     pd_ref,
@@ -11717,13 +11743,41 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 model_uid=rep_mid,
                 _rpc_operation_request_id=request_id,
             )
-            result_info = await actor_call(
-                model_ref,
-                "abort_request",
-                request_id,
-                block_duration,
-                _rpc_operation_request_id=request_id,
-            )
+            if (
+                execution_handle is not None
+                and not await _actor_supports_execution_handle(model_ref)
+            ):
+                result_info = AbortRequestMessage.NO_OP.name
+            else:
+                try:
+                    if execution_handle is None:
+                        result_info = await actor_call(
+                            model_ref,
+                            "abort_request",
+                            request_id,
+                            block_duration,
+                            _rpc_operation_request_id=request_id,
+                        )
+                    else:
+                        result_info = await actor_call(
+                            model_ref,
+                            "abort_request",
+                            request_id,
+                            block_duration,
+                            _rpc_operation_request_id=request_id,
+                            execution_handle=execution_handle,
+                        )
+                except TypeError as exc:
+                    if (
+                        execution_handle is None
+                        or "got an unexpected keyword argument 'execution_handle'"
+                        not in str(exc)
+                    ):
+                        raise
+                    logger.warning(
+                        "Execution handle abort signature mismatch; failing closed"
+                    )
+                    result_info = AbortRequestMessage.NO_OP.name
             res["msg"] = result_info
             if result_info == AbortRequestMessage.DONE.name:
                 break
