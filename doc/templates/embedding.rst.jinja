@@ -1,3 +1,4 @@
+{% set is_jina_omni = model_name.startswith('jina-embeddings-v5.1-omni-') -%}
 {% set is_mistral = model_name == 'Mistral-Multimodal-Embed-1B' -%}
 {% set is_omnievie = model_name == 'OmniEVIE-4B' -%}
 .. _models_builtin_{{ model_name|lower }}:
@@ -8,7 +9,7 @@
 
 - **Model Name:** {{ model_name }}
 - **Languages:** {{ ', '.join(language) }}
-- **Abilities:** embed{% if is_mistral or is_omnievie %}, {{ ', '.join(model_ability) }}{% endif %}
+- **Abilities:** embed{% if is_mistral or is_omnievie or is_jina_omni %}, {{ ', '.join(model_ability) }}{% endif %}
 
 Specifications
 ^^^^^^^^^^^^^^
@@ -100,6 +101,51 @@ This request body embeds one input of each type.
 Both engines return the L2-normalized vector of the final ``<embedding>`` token.
 The vLLM pooling engine defaults to ``max_model_len=16384``. Override this limit
 with ``--max_model_len`` at launch.
+{% elif is_jina_omni %} \
+     --model-engine sentence_transformers --model-uid jina-omni \
+     --download_hub modelscope
+
+Multimodal embeddings
+^^^^^^^^^^^^^^^^^^^^^
+
+Both engines run the model repository's custom code. Choose ModelScope
+(``master``) or Hugging Face (``main``) with ``--download_hub``.
+
+The default task is ``retrieval``. Other tasks are ``text-matching``,
+``classification`` and ``clustering``. With Sentence Transformers, set
+``task`` per request. With vLLM, select one task per instance at launch
+using ``hf_overrides.task``.
+
+.. code-block:: bash
+
+   xinference launch --model-name {{ model_name }} --model-type embedding \
+     --model-engine vllm --model-uid jina-omni-vllm --download_hub modelscope \
+     --hf_overrides '{"task":"retrieval"}'
+
+For retrieval, send ``task="query"`` or ``task="document"`` to
+``POST /v1/embeddings``. Xinference adds the corresponding prefix.
+The other tasks use the document prefix.
+
+Combine ``text``, ``image``, ``video`` and ``audio`` in one object for a
+single vector. Video contributes frames only. Supply the soundtrack
+separately as ``audio``. A list returns one vector per item in input order.
+
+.. code-block:: json
+
+   {
+     "model": "jina-omni",
+     "task": "document",
+     "input": [
+       "A bird singing",
+       {"image": "https://example.com/bird.jpg", "text": "A robin"},
+       {"video": "https://example.com/bird.mp4", "audio": "https://example.com/bird.wav"}
+     ],
+     "dimensions": 256
+   }
+
+This example returns three vectors. ``dimensions`` truncates each vector
+and applies L2 normalization again. Use the same dimensions for queries
+and documents.
 {% elif is_omnievie %} \
      --model-engine sentence_transformers --model-uid omnievie-full \
      --download_hub modelscope

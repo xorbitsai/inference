@@ -12,13 +12,23 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from collections import UserString
+from tempfile import NamedTemporaryFile
 from typing import Any, Dict, List, Optional, Tuple, cast
 
+import numpy as np
 import torch
 
 from .....core.exceptions import InvalidModelRequestError
-from ...multimodal import EmbeddingInput
-from .base import EncodedEmbeddings, SentenceTransformerAdapter
+from ....llm.media import load_media_bytes, media_workspace
+from ...jina_omni import (
+    JINA_V5_PROMPT_NAME_ALIASES,
+    JINA_V5_VALID_TASKS,
+    normalize_jina_omni_inputs,
+    resolve_jina_omni_task,
+)
+from ...multimodal import EmbeddingInput, load_embedding_image
+from .base import EncodedEmbeddings, SentenceTransformerAdapter, StructuredInputAdapter
 from .clip import ClipAdapter
 
 # jina-embeddings-v3: the model card encodes with ``task=task, prompt_name=task``;
@@ -49,23 +59,6 @@ JINA_V4_VALID_TASKS = {
     "passage",
     "query",
     "document",
-}
-
-# jina-embeddings-v5 (text-* and omni-*): custom encode() consumes ``task`` directly.
-# Valid tasks come from the v5 model cards on HuggingFace.
-JINA_V5_VALID_TASKS = {
-    "retrieval",
-    "text-matching",
-    "classification",
-    "clustering",
-}
-# v5 retrieval additionally uses ``prompt_name`` to distinguish query vs document.
-JINA_V5_PROMPT_NAME_ALIASES = {
-    "query": "query",
-    "document": "document",
-    "passage": "document",
-    "retrieval.query": "query",
-    "retrieval.passage": "document",
 }
 
 
@@ -141,17 +134,126 @@ class JinaV4Adapter(JinaTaskAdapter, ClipAdapter):
     """Keep CLIP input encoding and the Jina v4 task mapping."""
 
 
-class JinaOmniAdapter(JinaTaskAdapter):
+class JinaOmniAdapter(JinaTaskAdapter, StructuredInputAdapter):
+    @property
+    def _is_v51(self) -> bool:
+        return "jina-embeddings-v5.1-omni" in self.engine._model_name.lower()
+
+    def validate_launch_options(self) -> None:
+        if not self._is_v51:
+            return
+        self.validate_request_dimensions(self.engine._kwargs.get("dimensions"))
+        default_task = self.engine._kwargs.get("default_task", "retrieval")
+        if not isinstance(default_task, str) or default_task not in JINA_V5_VALID_TASKS:
+            raise InvalidModelRequestError(
+                f"Invalid default_task: {default_task}. Must be one of {sorted(JINA_V5_VALID_TASKS)}."
+            )
+
     def model_kwargs(self, torch_dtype: Optional[torch.dtype]) -> Dict[str, Any]:
         # Media inputs need a task adapter selected at load time.
+        default_task = "retrieval"
+        if self._is_v51:
+            default_task = self.engine._kwargs.get("default_task", default_task)
         return {
-            "default_task": "retrieval",
+            "default_task": default_task,
             **(super().model_kwargs(torch_dtype) or {}),
         }
+
+    def prepare_encode_kwargs(self, kwargs: Dict[str, Any]) -> None:
+        if self._is_v51:
+            if kwargs.get("prompt") is not None:
+                raise InvalidModelRequestError(
+                    "Use prompt_name instead of prompt for Jina Omni."
+                )
+            kwargs["prompt_name"], kwargs["task"] = resolve_jina_omni_task(
+                kwargs.get("task"),
+                self.engine._kwargs.get("default_task", "retrieval"),
+                kwargs.get("prompt_name"),
+            )
+        super().prepare_encode_kwargs(kwargs)
+
+    @staticmethod
+    def _media_part(kind: str, value: str, workspace: str) -> Any:
+        # custom_st.py probes every str as a URL or local file. Keep literal
+        # text out of the media reader and only give it validated local media.
+        if kind == "text":
+            return UserString(value)
+        if kind == "image":
+            return load_embedding_image(value)
+        suffix = ".wav" if kind == "audio" else ".mp4"
+        with NamedTemporaryFile(dir=workspace, suffix=suffix, delete=False) as f:
+            f.write(load_media_bytes(value))
+        return f.name
+
+    def _encode_v51(
+        self, sentences: EmbeddingInput, kwargs: Dict[str, Any]
+    ) -> EncodedEmbeddings:
+        model = self.engine._model
+        assert model is not None
+        samples = normalize_jina_omni_inputs(sentences)
+        outputs: List[Any] = [None] * len(samples)
+        # Mixing bare media paths with tuples in custom_st.py nests the
+        # tuples and can stringify entire samples. Its mixed batch path also
+        # applies the media chat template to plain text. Encode separately.
+        text, media = {}, {}
+        with media_workspace("xinference-jina-omni-") as workspace:
+            for i, parts in enumerate(samples):
+                if len(parts) == 1 and parts[0][0] == "text":
+                    # Prefix before encode() so text URLs remain literal.
+                    text[i] = model.prompts[kwargs["prompt_name"]] + parts[0][1]
+                else:
+                    try:
+                        media[i] = tuple(
+                            self._media_part(kind, value, workspace)
+                            for kind, value in parts
+                        )
+                    except (OSError, ValueError) as exc:
+                        raise InvalidModelRequestError(str(exc)) from exc
+
+            for group in (text, media):
+                if not group:
+                    continue
+                options = dict(kwargs)
+                if group is text:
+                    options.pop("prompt_name")
+                vectors = self._encode_batch(list(group.values()), options)
+                if kwargs["normalize_embeddings"] or kwargs.get("truncate_dim"):
+                    # The media wrapper normalizes before casting BF16 to FP32.
+                    norms = np.linalg.norm(vectors, axis=-1, keepdims=True)
+                    vectors = vectors / np.maximum(norms, 1e-12)
+                for index, vector in zip(group, vectors):
+                    outputs[index] = vector
+
+        return outputs, len(samples), [1] * len(samples)
+
+    def _encode_batch(self, objs: List[Any], kwargs: Dict[str, Any]) -> np.ndarray:
+        assert self.engine._model is not None
+        with torch.no_grad():
+            result = self.engine._model.encode(objs, convert_to_numpy=True, **kwargs)
+        # A single-item batch may return either (dim,) or (1, dim).
+        vectors = np.atleast_2d(result)
+        if vectors.ndim != 2 or len(vectors) != len(objs):
+            raise ValueError("Jina Omni returned an unexpected embedding shape.")
+        return vectors
 
     def encode(
         self, sentences: EmbeddingInput, kwargs: Dict[str, Any]
     ) -> EncodedEmbeddings:
+        kwargs = dict(kwargs)
+        kwargs.pop("convert_to_numpy", None)
+        dimensions = kwargs.pop("dimensions", None)
+        if self._is_v51:
+            if dimensions is None:
+                dimensions = kwargs.get(
+                    "truncate_dim", self.engine._kwargs.get("dimensions")
+                )
+            self.validate_request_dimensions(dimensions)
+            if dimensions is not None:
+                kwargs["truncate_dim"] = dimensions
+            return self._encode_v51(sentences, kwargs)
+        if dimensions is not None:
+            kwargs.setdefault("truncate_dim", dimensions)
+
         # jina-embeddings-v5-omni accepts text, image, video and audio.
         # Per the model card, the SentenceTransformer wrapper auto-detects
         # the modality of each sentence: URLs / file paths / PIL.Image /
@@ -202,40 +304,6 @@ class JinaOmniAdapter(JinaTaskAdapter):
         # which silently embeds the key name instead of the payload.
         if isinstance(sentences, (str, dict)):
             objs = [_coerce_omni_item(cast(Any, sentences))]
-            input_was_single = True
         else:
             objs = [_coerce_omni_item(it) for it in cast(List[Any], sentences)]
-            input_was_single = False
-
-        omni_kwargs = dict(kwargs)
-        omni_kwargs.pop("convert_to_numpy", None)
-        # OpenAI's embedding API uses ``dimensions`` to request Matryoshka
-        # truncation; v5-omni's encode() expects ``truncate_dim``.
-        if "dimensions" in omni_kwargs and "truncate_dim" not in omni_kwargs:
-            omni_kwargs["truncate_dim"] = omni_kwargs.pop("dimensions")
-        else:
-            omni_kwargs.pop("dimensions", None)
-        assert self.engine._model is not None
-        with torch.no_grad():
-            omni_out = self.engine._model.encode(
-                objs,
-                convert_to_numpy=True,
-                **omni_kwargs,
-            )
-
-        # ``encode`` on a single-item list returns either a 2-D ndarray of
-        # shape (1, dim) or a 1-D ndarray of shape (dim,). The downstream
-        # code below iterates ``all_embeddings`` and calls ``.tolist()`` on
-        # each item, expecting a flat 1-D vector per input. Normalise both
-        # shapes accordingly so the response stays ``[float, ...]`` rather
-        # than the accidentally-nested ``[[float, ...]]``.
-        if input_was_single:
-            if hasattr(omni_out, "ndim") and getattr(omni_out, "ndim", 0) > 1:
-                all_embeddings = [omni_out[0]]
-            else:
-                all_embeddings = [omni_out]
-        elif hasattr(omni_out, "ndim") and getattr(omni_out, "ndim", 0) == 1:
-            all_embeddings = [omni_out]
-        else:
-            all_embeddings = list(omni_out)
-        return all_embeddings, len(objs), [1] * len(objs)
+        return self._encode_batch(objs, kwargs), len(objs), [1] * len(objs)

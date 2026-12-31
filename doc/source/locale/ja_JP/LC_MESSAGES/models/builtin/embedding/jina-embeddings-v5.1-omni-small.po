@@ -1,0 +1,113 @@
+# Copyright (C) 2026, XINFERENCE HOLDINGS PTE. LTD.
+# This file is distributed under the same license as the Xinference package.
+msgid ""
+msgstr ""
+"Project-Id-Version: Xinference\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-12-31 19:51+0800\n"
+"PO-Revision-Date: 2026-12-31 19:51+0800\n"
+"Last-Translator: Xinference contributors\n"
+"Language: ja_JP\n"
+"Language-Team: ja_JP\n"
+"Plural-Forms: nplurals=1; plural=0;\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=utf-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Generated-By: Babel 2.19.0\n"
+
+#: ../../source/models/builtin/embedding/jina-embeddings-v5.1-omni-small.rst:5
+msgid "jina-embeddings-v5.1-omni-small"
+msgstr "jina-embeddings-v5.1-omni-small"
+
+#: ../../source/models/builtin/embedding/jina-embeddings-v5.1-omni-small.rst:7
+msgid "**Model Name:** jina-embeddings-v5.1-omni-small"
+msgstr "**モデル名:** jina-embeddings-v5.1-omni-small"
+
+#: ../../source/models/builtin/embedding/jina-embeddings-v5.1-omni-small.rst:8
+msgid "**Languages:** multilingual"
+msgstr "**言語:** 多言語"
+
+#: ../../source/models/builtin/embedding/jina-embeddings-v5.1-omni-small.rst:9
+msgid "**Abilities:** embed, embed_vision, embed_video, embed_audio"
+msgstr "**機能:** embed, embed_vision, embed_video, embed_audio"
+
+#: ../../source/models/builtin/embedding/jina-embeddings-v5.1-omni-small.rst:12
+msgid "Specifications"
+msgstr "仕様"
+
+#: ../../source/models/builtin/embedding/jina-embeddings-v5.1-omni-small.rst:14
+msgid "**Dimensions:** 1024"
+msgstr "**次元数:** 1024"
+
+#: ../../source/models/builtin/embedding/jina-embeddings-v5.1-omni-small.rst:15
+msgid "**Max Tokens:** 32768"
+msgstr "**最大トークン数:** 32768"
+
+#: ../../source/models/builtin/embedding/jina-embeddings-v5.1-omni-small.rst:16
+msgid "**Model ID:** jinaai/jina-embeddings-v5.1-omni-small"
+msgstr "**モデル ID:** jinaai/jina-embeddings-v5.1-omni-small"
+
+#: ../../source/models/builtin/embedding/jina-embeddings-v5.1-omni-small.rst:17
+msgid ""
+"**Model Hubs**: `Hugging Face <https://huggingface.co/jinaai/jina-"
+"embeddings-v5.1-omni-small>`__, `ModelScope "
+"<https://modelscope.cn/models/jinaai/jina-embeddings-v5.1-omni-small>`__"
+msgstr ""
+"**モデルハブ**: `Hugging Face <https://huggingface.co/jinaai/jina-embeddings-v5.1"
+"-omni-small>`__, `ModelScope <https://modelscope.cn/models/jinaai/jina-"
+"embeddings-v5.1-omni-small>`__"
+
+#: ../../source/models/builtin/embedding/jina-embeddings-v5.1-omni-small.rst:19
+msgid "Execute the following command to launch the model::"
+msgstr "モデルを起動するには、次のコマンドを実行します::"
+
+#: ../../source/models/builtin/embedding/jina-embeddings-v5.1-omni-small.rst:26
+msgid "Multimodal embeddings"
+msgstr "マルチモーダル埋め込み"
+
+#: ../../source/models/builtin/embedding/jina-embeddings-v5.1-omni-small.rst:28
+msgid ""
+"Both engines run the model repository's custom code. Choose ModelScope "
+"(``master``) or Hugging Face (``main``) with ``--download_hub``."
+msgstr ""
+"どちらのエンジンもモデルリポジトリのカスタムコードを実行します。``--download_hub`` で "
+"ModelScope（``master``）または Hugging Face（``main``）を選択します。"
+
+#: ../../source/models/builtin/embedding/jina-embeddings-v5.1-omni-small.rst:31
+msgid ""
+"The default task is ``retrieval``. Other tasks are ``text-matching``, "
+"``classification`` and ``clustering``. With Sentence Transformers, set "
+"``task`` per request. With vLLM, select one task per instance at launch "
+"using ``hf_overrides.task``."
+msgstr ""
+"既定のタスクは ``retrieval`` です。``text-matching``、``classification``、``clustering``"
+" も選択できます。Sentence Transformers ではリクエストごとに ``task`` を指定します。vLLM では起動時に "
+"``hf_overrides.task`` でインスタンスごとに 1 つのタスクを選択します。"
+
+#: ../../source/models/builtin/embedding/jina-embeddings-v5.1-omni-small.rst:42
+msgid ""
+"For retrieval, send ``task=\"query\"`` or ``task=\"document\"`` to ``POST "
+"/v1/embeddings``. Xinference adds the corresponding prefix. The other tasks "
+"use the document prefix."
+msgstr ""
+"検索時は ``POST /v1/embeddings`` に ``task=\"query\"`` または ``task=\"document\"`` "
+"を指定します。Xinference が対応する接頭辞を追加します。他のタスクでは文書用の接頭辞を使用します。"
+
+#: ../../source/models/builtin/embedding/jina-embeddings-v5.1-omni-small.rst:46
+msgid ""
+"Combine ``text``, ``image``, ``video`` and ``audio`` in one object for a "
+"single vector. Video contributes frames only. Supply the soundtrack "
+"separately as ``audio``. A list returns one vector per item in input order."
+msgstr ""
+"``text``、``image``、``video``、``audio`` を 1 つのオブジェクトにまとめると、1 "
+"つのベクトルが得られます。動画からは映像のみを使用します。音声は ``audio`` で別途指定してください。リストを渡すと、入力順に各項目のベクトルが"
+" 1 つずつ返されます。"
+
+#: ../../source/models/builtin/embedding/jina-embeddings-v5.1-omni-small.rst:63
+msgid ""
+"This example returns three vectors. ``dimensions`` truncates each vector and"
+" applies L2 normalization again. Use the same dimensions for queries and "
+"documents."
+msgstr ""
+"この例では 3 つのベクトルが返されます。``dimensions`` を指定すると、各ベクトルを切り詰めて再度 L2 "
+"正規化します。クエリと文書には同じ次元数を使用してください。"

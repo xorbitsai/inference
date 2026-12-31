@@ -1,0 +1,119 @@
+# Copyright (C) 2026, XINFERENCE HOLDINGS PTE. LTD.
+# This file is distributed under the same license as the Xinference package.
+msgid ""
+msgstr ""
+"Project-Id-Version: Xinference\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-12-31 19:51+0800\n"
+"PO-Revision-Date: 2026-12-31 19:51+0800\n"
+"Last-Translator: Xinference contributors\n"
+"Language: es\n"
+"Language-Team: es\n"
+"Plural-Forms: nplurals=3; plural=(n == 1 ? 0 : n != 0 && n % 1000000 == 0 ? "
+"1 : 2);\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=utf-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Generated-By: Babel 2.19.0\n"
+
+#: ../../source/models/builtin/embedding/jina-embeddings-v5.1-omni-nano.rst:5
+msgid "jina-embeddings-v5.1-omni-nano"
+msgstr "jina-embeddings-v5.1-omni-nano"
+
+#: ../../source/models/builtin/embedding/jina-embeddings-v5.1-omni-nano.rst:7
+msgid "**Model Name:** jina-embeddings-v5.1-omni-nano"
+msgstr "**Nombre del modelo:** jina-embeddings-v5.1-omni-nano"
+
+#: ../../source/models/builtin/embedding/jina-embeddings-v5.1-omni-nano.rst:8
+msgid "**Languages:** multilingual"
+msgstr "**Idiomas:** multilingüe"
+
+#: ../../source/models/builtin/embedding/jina-embeddings-v5.1-omni-nano.rst:9
+msgid "**Abilities:** embed, embed_vision, embed_video, embed_audio"
+msgstr "**Capacidades:** embed, embed_vision, embed_video, embed_audio"
+
+#: ../../source/models/builtin/embedding/jina-embeddings-v5.1-omni-nano.rst:12
+msgid "Specifications"
+msgstr "Especificaciones"
+
+#: ../../source/models/builtin/embedding/jina-embeddings-v5.1-omni-nano.rst:14
+msgid "**Dimensions:** 768"
+msgstr "**Dimensiones:** 768"
+
+#: ../../source/models/builtin/embedding/jina-embeddings-v5.1-omni-nano.rst:15
+msgid "**Max Tokens:** 8192"
+msgstr "**Máximo de tokens:** 8192"
+
+#: ../../source/models/builtin/embedding/jina-embeddings-v5.1-omni-nano.rst:16
+msgid "**Model ID:** jinaai/jina-embeddings-v5.1-omni-nano"
+msgstr "**ID del modelo:** jinaai/jina-embeddings-v5.1-omni-nano"
+
+#: ../../source/models/builtin/embedding/jina-embeddings-v5.1-omni-nano.rst:17
+msgid ""
+"**Model Hubs**: `Hugging Face <https://huggingface.co/jinaai/jina-"
+"embeddings-v5.1-omni-nano>`__, `ModelScope "
+"<https://modelscope.cn/models/jinaai/jina-embeddings-v5.1-omni-nano>`__"
+msgstr ""
+"**Repositorios del modelo**: `Hugging Face <https://huggingface.co/jinaai"
+"/jina-embeddings-v5.1-omni-nano>`__, `ModelScope "
+"<https://modelscope.cn/models/jinaai/jina-embeddings-v5.1-omni-nano>`__"
+
+#: ../../source/models/builtin/embedding/jina-embeddings-v5.1-omni-nano.rst:19
+msgid "Execute the following command to launch the model::"
+msgstr "Ejecute el siguiente comando para iniciar el modelo::"
+
+#: ../../source/models/builtin/embedding/jina-embeddings-v5.1-omni-nano.rst:26
+msgid "Multimodal embeddings"
+msgstr "Embeddings multimodales"
+
+#: ../../source/models/builtin/embedding/jina-embeddings-v5.1-omni-nano.rst:28
+msgid ""
+"Both engines run the model repository's custom code. Choose ModelScope "
+"(``master``) or Hugging Face (``main``) with ``--download_hub``."
+msgstr ""
+"Ambos motores ejecutan el código personalizado del repositorio del modelo. "
+"Use ``--download_hub`` para elegir ModelScope (``master``) o Hugging Face "
+"(``main``)."
+
+#: ../../source/models/builtin/embedding/jina-embeddings-v5.1-omni-nano.rst:31
+msgid ""
+"The default task is ``retrieval``. Other tasks are ``text-matching``, "
+"``classification`` and ``clustering``. With Sentence Transformers, set "
+"``task`` per request. With vLLM, select one task per instance at launch "
+"using ``hf_overrides.task``."
+msgstr ""
+"La tarea predeterminada es ``retrieval``. También puede elegir ``text-"
+"matching``, ``classification`` y ``clustering``. Con Sentence Transformers, "
+"especifique ``task`` en cada solicitud. Con vLLM, elija una tarea por "
+"instancia al iniciarla mediante ``hf_overrides.task``."
+
+#: ../../source/models/builtin/embedding/jina-embeddings-v5.1-omni-nano.rst:42
+msgid ""
+"For retrieval, send ``task=\"query\"`` or ``task=\"document\"`` to ``POST "
+"/v1/embeddings``. Xinference adds the corresponding prefix. The other tasks "
+"use the document prefix."
+msgstr ""
+"Para la búsqueda, envíe ``task=\"query\"`` o ``task=\"document\"`` a ``POST "
+"/v1/embeddings``. Xinference añade el prefijo correspondiente. Las demás "
+"tareas utilizan el prefijo de documento."
+
+#: ../../source/models/builtin/embedding/jina-embeddings-v5.1-omni-nano.rst:46
+msgid ""
+"Combine ``text``, ``image``, ``video`` and ``audio`` in one object for a "
+"single vector. Video contributes frames only. Supply the soundtrack "
+"separately as ``audio``. A list returns one vector per item in input order."
+msgstr ""
+"Combine ``text``, ``image``, ``video`` y ``audio`` en un solo objeto para "
+"obtener un único vector. Del vídeo solo se procesan los fotogramas. Envíe la"
+" pista de sonido por separado en ``audio``. Si envía una lista, obtendrá un "
+"vector por elemento en el orden de entrada."
+
+#: ../../source/models/builtin/embedding/jina-embeddings-v5.1-omni-nano.rst:63
+msgid ""
+"This example returns three vectors. ``dimensions`` truncates each vector and"
+" applies L2 normalization again. Use the same dimensions for queries and "
+"documents."
+msgstr ""
+"Este ejemplo devuelve tres vectores. ``dimensions`` trunca cada vector y "
+"vuelve a aplicar la normalización L2. Use las mismas dimensiones para las "
+"consultas y los documentos."

@@ -117,10 +117,69 @@ def test_multimodal_model_abilities_are_exposed():
         assert family.to_description()["model_ability"] == ["embed", *abilities]
 
 
+@pytest.mark.parametrize(
+    "size,dimensions,max_tokens", [("nano", 768, 8192), ("small", 1024, 32768)]
+)
+def test_jina_v51_omni_registration(
+    size: str, dimensions: int, max_tokens: int
+) -> None:
+    from ....core.utils import (
+        filter_virtualenv_packages_by_markers,
+        merge_virtual_env_packages,
+    )
+    from ....core.virtual_env_manager import get_engine_virtualenv_packages
+    from ...utils import get_engine_params_by_name_with_virtual_env
+    from ..embed_family import match_embedding
+
+    name = f"jina-embeddings-v5.1-omni-{size}"
+    for hub, revision in (("huggingface", "main"), ("modelscope", "master")):
+        family = match_embedding(name, "pytorch", "none", download_hub=hub)
+        assert family.dimensions == dimensions
+        assert family.max_tokens == max_tokens
+        assert family.to_description()["model_ability"] == [
+            "embed",
+            "embed_vision",
+            "embed_video",
+            "embed_audio",
+        ]
+        spec = family.model_specs[0]
+        assert spec.model_hub == hub
+        assert spec.model_id == f"jinaai/{name}"
+        assert spec.model_revision == revision
+
+    engines = get_engine_params_by_name_with_virtual_env(
+        "embedding", name, enable_virtual_env=True
+    )
+    assert engines is not None
+    assert {key for key, params in engines.items() if isinstance(params, list)} == {
+        "sentence_transformers",
+        "vllm",
+    }
+    for engine in ("sentence_transformers", "vllm"):
+        merged = merge_virtual_env_packages(
+            get_engine_virtualenv_packages(engine) + family.virtualenv.packages, None
+        )
+        packages = filter_virtualenv_packages_by_markers(merged, engine, "13.0")
+        assert {"av", "librosa", "soundfile", "pillow"} <= set(packages)
+        assert ("sentence-transformers==5.7.0" in packages) == (
+            engine == "sentence_transformers"
+        )
+        # If vLLM is inherited from the host, its torch pin is not resolved
+        # again when PEFT is installed in the model's virtual environment.
+        assert ("vllm==0.20.1" in packages) == (engine == "vllm")
+        assert ("torch==2.11.0" in packages) == (engine == "vllm")
+        assert ("#system_torch#" in packages) == (engine == "sentence_transformers")
+        # Keep the inherited Xinference, Xoscar and OpenTelemetry packages
+        # compatible with dependencies pulled in by the vLLM wheel.
+        for dependency in ("fastapi", "scipy", "opentelemetry-sdk"):
+            assert (f"#system_{dependency}#" in packages) == (engine == "vllm")
+
+
 def test_jina_v5_requires_transformers_5_compatible_sentence_transformers():
     from packaging.requirements import InvalidRequirement, Requirement
     from packaging.utils import canonicalize_name
 
+    from ....core.utils import filter_virtualenv_packages_by_markers
     from .. import _install
 
     _install()
@@ -131,7 +190,9 @@ def test_jina_v5_requires_transformers_5_compatible_sentence_transformers():
                 continue
 
             requirements = {}
-            for package in family.virtualenv.packages:
+            for package in filter_virtualenv_packages_by_markers(
+                family.virtualenv.packages, "sentence_transformers", None
+            ):
                 try:
                     requirement = Requirement(package)
                 except InvalidRequirement:
@@ -148,7 +209,12 @@ def test_jina_v5_requires_transformers_5_compatible_sentence_transformers():
             matched_families.append(family.model_name)
             sentence_transformers = requirements.get("sentence-transformers")
             assert sentence_transformers is not None, family.model_name
-            assert str(sentence_transformers.specifier) == ">=5.2.0", family.model_name
+            expected = (
+                "==5.7.0"
+                if family.model_name.startswith("jina-embeddings-v5.1-omni-")
+                else ">=5.2.0"
+            )
+            assert str(sentence_transformers.specifier) == expected, family.model_name
 
     assert matched_families
 
