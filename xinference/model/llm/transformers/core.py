@@ -22,6 +22,7 @@ from typing import Any, Dict, Iterable, Iterator, List, Optional, Set, Tuple, Un
 import torch
 
 from ....constants import XINFERENCE_MAX_TOKENS, XINFERENCE_TRUST_REMOTE_CODE
+from ....core.exceptions import InvalidModelRequestError
 from ....core.replica_load import EngineLoad
 from ....device_utils import (
     get_device_preferred_dtype,
@@ -272,6 +273,12 @@ class PytorchModel(LLM):
                 logger.info(
                     f"PEFT adaptor '{peft_model.lora_name}' successfully loaded for model '{self.model_uid}'."
                 )
+
+    def check_lora_name(self, lora_name: Optional[str]) -> None:
+        """Raise if the model has LoRAs, but not the one that a request names."""
+        loaded = [lora.lora_name for lora in self._peft_model or []]
+        if lora_name and loaded and lora_name not in loaded:
+            raise InvalidModelRequestError(f"LoRA `{lora_name}` is not loaded")
 
     def get_lora_name(self, req: InferenceRequest) -> Optional[str]:
         """Name of the LoRA that ``req`` runs with, None if no LoRA is loaded."""
@@ -546,6 +553,7 @@ class PytorchModel(LLM):
 
     async def generate(self, prompt: str, generate_config: Optional[dict] = None):
         """Generate method that handles both batching and non-batching"""
+        self.check_lora_name((generate_config or {}).get("lora_name"))
         if self._batch_scheduler:
             await self._ensure_scheduler_started()
             # Use batching path
@@ -1087,11 +1095,6 @@ class PytorchModel(LLM):
                     )
                 if r.is_prefill:
                     # check some generate params
-                    lora_name = self.get_lora_name(r)
-                    if lora_name and lora_name not in self._model.peft_config:
-                        r.stopped = True
-                        r.error_msg = f"LoRA `{lora_name}` is not loaded"
-                        continue
                     max_src_len = get_max_src_len(self.get_context_len(), r)  # type: ignore
                     if max_src_len < 0:
                         r.stopped = True
@@ -1329,6 +1332,7 @@ class PytorchChatModel(PytorchModel, ChatModelMixin):
         generate_config: Optional[PytorchGenerateConfig] = None,
     ) -> Union[ChatCompletion, Iterator[ChatCompletionChunk]]:
         """Chat method that handles both batching and non-batching"""
+        self.check_lora_name((generate_config or {}).get("lora_name"))
         if generate_config and generate_config.get("tool_choice") == "none":
             generate_config = generate_config.copy()
             generate_config.pop("tools", None)

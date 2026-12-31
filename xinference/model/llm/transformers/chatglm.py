@@ -356,6 +356,7 @@ class ChatglmPytorchChatModel(PytorchChatModel):
         generate_config: Optional[PytorchGenerateConfig] = None,
     ) -> Union[ChatCompletion, Iterator[ChatCompletionChunk]]:
         generate_config = generate_config or {}
+        self.check_lora_name(generate_config.get("lora_name"))
         kwargs: Dict[str, Any] = self._get_generate_kwargs(generate_config)
         tools = self._handle_tools(messages, generate_config)
         has_tools = tools is not None

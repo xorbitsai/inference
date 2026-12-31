@@ -1311,6 +1311,12 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
     def is_sglang_backend(self) -> bool:
         return _is_backend(self._model, "llm.sglang.core", "SGLANGModel")
 
+    def check_lora_name(self, lora_name: str) -> None:
+        """Let the API reject an unknown LoRA before it queues the request."""
+        check = getattr(self._model, "check_lora_name", None)
+        if check is not None:
+            check(lora_name)
+
     def get_limit_mm_per_prompt(self) -> Optional[Dict[str, int]]:
         from ..model.llm.vllm.core import VLLMModel
 

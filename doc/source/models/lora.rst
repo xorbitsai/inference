@@ -83,4 +83,6 @@ Note
 
 * When using GPU, both LoRA and its base model occupy the same devices.
 
+* On the Transformers engine, Ling-3.0-flash, ``glm-edge-chat`` and the ``pytorch`` format of the text models from GLM-4 to GLM-4.7 always use the first LoRA, even if ``lora_name`` names another one. With ``max_num_seqs=1``, this also applies to Gemma 4 and Ling-3.0-tiny.
+
 * On the Transformers engine, ``enable_prefix_cache`` has no effect if a model has more than one LoRA.

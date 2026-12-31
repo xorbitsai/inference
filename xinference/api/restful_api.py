@@ -407,6 +407,20 @@ def _reject_duplex_only_completion(desc: Dict[str, Any]) -> None:
         )
 
 
+async def _reject_unknown_lora(model: Any, lora_name: Optional[str]) -> None:
+    """Return 400 for an unknown LoRA before the request is queued."""
+    if not lora_name:
+        return
+    try:
+        await model.check_lora_name(lora_name)
+    except InvalidModelRequestError as exc:
+        raise InferenceRequestRejected(
+            400, exc.client_message, reason="invalid_model_request"
+        ) from exc
+    except AttributeError:
+        pass  # Model actors of an older release do not have this check.
+
+
 async def _read_llm_request_body(request: Request) -> dict:
     try:
         raw_body = await request.json()
@@ -4062,6 +4076,8 @@ class RESTfulAPI(CancelMixin):
             is_vllm_backend,
             stream=bool(body.stream),
         )
+        if not is_vllm_backend:
+            await _reject_unknown_lora(model, kwargs.get("lora_name"))
         model_call_kwargs: Dict[str, Any] = {
             "raw_params": raw_kwargs,
             "request_id": request_id,
@@ -7500,6 +7516,8 @@ class RESTfulAPI(CancelMixin):
             stream=bool(body.stream),
             tools=has_tools,
         )
+        if not is_vllm_backend:
+            await _reject_unknown_lora(model, kwargs.get("lora_name"))
 
         supports_tools = desc.get("supports_chat_tools")
         if supports_tools is None:
