@@ -4121,3 +4121,45 @@ async def test_undecodable_image_upload_returns_400(
         )
     _assert_client_error(response, api_client)
     assert response.json()["detail"] == f"{files[0]} must be a valid image file"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "path,files,method",
+    [
+        ("/v1/images/variations", ("image",), "image_to_image"),
+        ("/v1/images/inpainting", ("image", "mask_image"), "inpainting"),
+        ("/v1/images/edits", ("image",), "image_to_image"),
+        ("/v1/images/edits", ("image", "mask"), "inpainting"),
+        ("/v1/images/ocr", ("image",), "ocr"),
+        ("/v1/video/generations/image", ("image",), "image_to_video"),
+        (
+            "/v1/video/generations/flf",
+            ("first_frame", "last_frame"),
+            "flf_to_video",
+        ),
+    ],
+)
+async def test_uploaded_photos_reach_the_model_upright(api_client, path, files, method):
+    supervisor = api_client.api._get_supervisor_ref.return_value
+    supervisor.describe_model = AsyncMock(return_value={"model_name": "test"})
+    # A phone stores a portrait photo as landscape pixels plus an EXIF tag.
+    exif = Image.Exif()
+    exif[0x0112] = 6
+    photo = io.BytesIO()
+    Image.new("RGB", (4, 2)).save(photo, format="JPEG", exif=exif)
+    sizes = []
+
+    async def record(*args, **kwargs):
+        sizes.extend(v.size for v in kwargs.values() if isinstance(v, Image.Image))
+        return b'{"data": []}'
+
+    getattr(api_client.model, method).side_effect = record
+    async with api_client.client as client:
+        response = await client.post(
+            path,
+            data={"model": "test", "prompt": "p"},
+            files=[(name, ("a.jpg", photo.getvalue(), "image/jpeg")) for name in files],
+        )
+    assert response.status_code == 200, response.text
+    assert sizes == [(2, 4)] * len(files)

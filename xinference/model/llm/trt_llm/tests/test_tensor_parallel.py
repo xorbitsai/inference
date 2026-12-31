@@ -6,7 +6,10 @@ import importlib.util
 import json
 import os
 import sys
+import tempfile
+import threading
 import time
+from contextlib import AsyncExitStack
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -147,6 +150,7 @@ def test_ordinary_xavier_shards_the_contract_per_rank(monkeypatch, checkpoint):
     "options, cache, version, match",
     [
         ({"tensor_parallel_size": 2}, {}, "1.2.1", "TP>1"),
+        ({}, {"scale_in_path": "/tmp/handoff"}, "1.2.1", "replica handoff"),
         ({"tensor_parallel_size": 3}, {}, NEW, "divisible"),
         ({"context_parallel_size": 2}, {}, NEW, "CP=1"),
         ({"kv_cache_config": {"host_cache_size": 1}}, {}, NEW, "offload"),
@@ -1149,3 +1153,415 @@ async def test_failed_engine_shutdown_keeps_admitted_pages_pinned(
         for worker in ranks:
             assert worker.pool[1].view(torch.uint8).unique().tolist() == [7]
         ranks[1].client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tp,pp", [(2, 1), (1, 2)])
+async def test_replica_handoff_restores_evicted_and_decoded_pages(
+    monkeypatch, connector, tp, pp
+):
+    from xoscar.backends.allocate_strategy import ProcessIndex
+
+    from ...xavier.contract import build_prefix_keys
+    from ..scale_in import TRTReplicaCacheActor, preserve
+
+    contract = KVCacheContract(
+        "a" * 64, "b" * 64, "c" * 64, "d" * 64, 2, 1, 4, 4, "bfloat16"
+    )
+    page_bytes = contract.layer_nbytes * contract.num_layers
+    # Run all store operations on the cache actor's own loop, as in a
+    # deployment with separate model processes for the MPI ranks.
+    pool = await xo.create_actor_pool("127.0.0.1", n_process=1)
+    async with pool:
+        actor = await xo.create_actor(
+            TRTReplicaCacheActor,
+            4 * page_bytes,
+            address=pool.external_address,
+            uid="retire",
+            allocate_strategy=ProcessIndex(1),
+        )
+        with tempfile.TemporaryDirectory(dir="/tmp") as root:
+            config = dict(
+                address=actor.address,
+                uid="retire",
+                engine_version=NEW,
+                tensor_parallel_size=tp,
+                pipeline_parallel_size=pp,
+                contract=contract.to_dict(),
+                global_contract=dict(
+                    contract.to_dict(), num_kv_heads=tp, num_layers=2 * pp
+                ),
+                scale_in_path=f"{root}/handoff",
+            )
+            monkeypatch.setenv(WORKER_CONFIG_ENV, json.dumps(config))
+            scheduler = await asyncio.to_thread(
+                connector.XavierConnectorScheduler, None
+            )
+            ranks = []
+            for rank in range(2):
+                monkeypatch.setattr(connector, "_local_rank", lambda rank=rank: rank)
+                worker = await asyncio.to_thread(connector.XavierConnectorWorker, None)
+                worker.register_kv_caches(
+                    torch.full((3, 2, 2, 16), rank + 1, dtype=torch.bfloat16)
+                )
+                ranks.append(worker)
+
+            # The second page completes in decode and has never been published.
+            scheduler.update_state_after_alloc(
+                SimpleNamespace(request_id=1, get_tokens=lambda _: list(range(7))),
+                [0, 1],
+            )
+            prompt = _meta(1, [0, 1], 0, 7)
+            prompt.cached_requests = []
+            prompt.new_requests[0].new_tokens = list(range(7))
+            prompt.new_requests[0].cache_salt = None
+            decode = SimpleNamespace(
+                new_requests=[],
+                cached_requests=[
+                    SimpleNamespace(
+                        request_id=1, new_tokens=[7], new_block_ids=[], cache_salt=None
+                    )
+                ],
+            )
+            for step in (prompt, decode):
+                meta = scheduler.build_connector_meta(step)
+                for worker in ranks:
+                    worker.bind_connector_meta(meta)
+                    worker.start_load_kv(None)
+                    await asyncio.to_thread(
+                        worker.wait_for_save, SimpleNamespace(synchronize=lambda: None)
+                    )
+            ns = scheduler.client.namespace
+            keys = [k.digest for k in build_prefix_keys(contract, list(range(8)))]
+            for worker in ranks:
+                assert await asyncio.to_thread(_flushed, worker)
+            assert (await actor.get_stats())["pages"] == 2
+            # Evict the best-effort publications. None of the four shards
+            # needed for the handoff can come from the shared cache.
+            other = torch.zeros(page_bytes, dtype=torch.uint8)
+            assert all(await actor.put(ns, list("abcd"), [other] * 4))
+            assert not await actor.exists(ns, [connector.shard_key(keys[0], 0, 2)])
+            lease = await actor.begin_scale_in()
+            await preserve(config, lease)
+            assert (await actor.get_stats())["pages"] == 4
+            with pytest.raises(RuntimeError, match="capacity"):
+                await actor.prepare_scale_in(ns, ["extra"], lease)
+            assert await actor.put(ns, ["extra"], [other]) == [False]
+            await actor.release_scale_in(lease)
+            assert not await actor.renew_scale_in(lease)
+            assert not await actor.put_scale_in(ns, ["late"], [other], lease)
+            count, ticket, _ = await asyncio.to_thread(
+                scheduler.client.pin_sharded_prefix, keys
+            )
+            assert count == 2
+            for rank, worker in enumerate(ranks):
+                shards = [connector.shard_key(k, rank, 2) for k in keys]
+                pages = await asyncio.to_thread(
+                    worker.client.read_pinned, shards, ticket
+                )
+                assert all(
+                    torch.all(page.view(torch.bfloat16) == rank + 1) for page in pages
+                )
+            await asyncio.to_thread(scheduler.client.release, ticket)
+            # Once both pins are gone, every preserved shard is evictable.
+            assert all(await actor.put(ns, list("wxyz"), [other] * 4))
+            assert not await actor.exists(ns, [connector.shard_key(keys[0], 0, 2)])
+
+            # Reusing a slot even for a partial tail must invalidate the old page.
+            ranks[0].bind_connector_meta(connector.XavierMetadata(allocated=[1]))
+            ranks[0].start_load_kv(None)
+            lease = await actor.begin_scale_in()
+            with pytest.raises(RuntimeError, match="disagree"):
+                await preserve(config, lease)
+            await actor.release_scale_in(lease)
+            assert not (await actor.get_stats())["active_handoffs"]
+            with pytest.raises(FileNotFoundError):
+                await preserve(dict(config, scale_in_path=f"{root}/gone"), lease)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["capacity", "disagree"])
+async def test_replica_handoff_cancels_slow_rank_on_failure(monkeypatch, failure):
+    from ..scale_in import RankPages, preserve
+
+    started = asyncio.Event()
+    cancelled = asyncio.Event()
+
+    async def export(self, lease, wait_for_peers):
+        if self.rank == 0:
+            started.set()
+            try:
+                if failure == "capacity":
+                    await wait_for_peers()
+                else:
+                    await asyncio.Future()
+            except asyncio.CancelledError:
+                cancelled.set()
+                raise
+        await started.wait()
+        if failure == "capacity":
+            raise RuntimeError("insufficient capacity")
+        return str(self.rank) * 64
+
+    monkeypatch.setattr(RankPages, "export", export)
+    size = 2 if failure == "capacity" else 3
+    async with AsyncExitStack() as stack:
+        root = stack.enter_context(tempfile.TemporaryDirectory(dir="/tmp"))
+        path = f"{root}/handoff"
+        for rank in range(size):
+            pages = RankPages.__new__(RankPages)
+            pages.rank = rank
+            server = await asyncio.start_unix_server(pages._serve, f"{path}.{rank}")
+            await stack.enter_async_context(server)
+        config = dict(scale_in_path=path, tensor_parallel_size=size)
+        with pytest.raises(RuntimeError, match=failure):
+            await asyncio.wait_for(preserve(config, "lease"), 5)
+        await asyncio.wait_for(cancelled.wait(), 5)
+
+
+@pytest.mark.asyncio
+async def test_lmcache_replica_handoff_verifies_and_protects_rank_shards(monkeypatch):
+    from ...xavier.backends import lmcache
+    from ...xavier.tests.utils import mock_lmcache_backend
+    from ..scale_in import TRTLMCacheActor
+    from ..xavier import shard_key
+
+    backend, storages = mock_lmcache_backend(monkeypatch, cpu_bytes=8192)
+    monkeypatch.setattr(lmcache, "check_lmcache_scale_in_available", lambda: None)
+    contract = KVCacheContract(
+        "a" * 64, "b" * 64, "c" * 64, "d" * 64, 1, 1, 4, 4, "bfloat16"
+    )
+    layout = dict(
+        layout="layer_first", engine="trt-llm", shard="kv-heads", tensor_parallel_size=2
+    )
+    actor = TRTLMCacheActor(backend)
+    actor.enable_scale_in()
+    ns = actor.configure(contract.to_dict(), layout)
+    assert actor._store._config["_protect_scale_in"] is True
+    storage = storages[0]
+    held = set()
+
+    async def lock(keys, *, probe_only=False):
+        assert keys  # LMCache rejects empty filesystem lookups.
+        found = storage.pages.keys() & set(keys)
+        held.update(found)
+        return found, lmcache.ScaleInReservation(
+            lambda: None, lambda: held.difference_update(found)
+        )
+
+    storage.lock_scale_in_pages = lock
+    keys = [shard_key(k, r, 2) for k in ("a", "b") for r in range(2)]
+    pages = [
+        torch.full((contract.layer_nbytes,), i, dtype=torch.uint8) for i in range(4)
+    ]
+    try:
+        # A stale directory entry must not suppress the donor's rewrite.
+        assert all(actor.put(ns, keys[:2], pages[:2]))
+        storage.pages.pop(actor._keys(ns, keys[1:2])[0])
+        lease = actor.begin_scale_in()
+        assert await actor.reserve_scale_in(ns, [], lease)
+        assert await actor.prepare_scale_in(ns, keys, lease) == [
+            True,
+            False,
+            False,
+            False,
+        ]
+        assert not held
+        assert not await actor.reserve_scale_in(ns, keys, lease)
+        assert not held
+
+        # L1 can temporarily reject a shard while earlier writes drain to L2.
+        store = storage.store_pages
+        attempts = []
+
+        def busy_once(batch):
+            attempts.append(batch[0][0])
+            return [] if len(attempts) == 1 else store(batch)
+
+        storage.store_pages = busy_once
+        with monkeypatch.context() as patch:
+            patch.setitem(actor._backend_options, "read_timeout", 0.001)
+            assert await actor.put_scale_in(ns, keys[1:], pages[1:], lease, timeout=1)
+        assert attempts == actor._keys(ns, keys[1:] + keys[1:2])
+        assert await actor.reserve_scale_in(ns, keys, lease)
+        assert held == set(actor._keys(ns, keys))
+        assert await actor.renew_scale_in(lease)
+        await actor.release_scale_in(lease)
+        assert not held
+        assert not await actor.reserve_scale_in(ns, [], lease)
+        with pytest.raises(RuntimeError, match="Expired"):
+            await actor.prepare_scale_in(ns, [], lease)
+        assert not await actor.put_scale_in(ns, ["late"], pages[:1], lease, timeout=1)
+        assert not await actor.reserve_scale_in(ns, keys, lease)
+
+        # The inventory is twice the staging budget. Each rank group must
+        # remain readable through the ordinary TRT tensor interface.
+        for i in (0, 2):
+            group = keys[i : i + 2]
+            ticket = f"ticket-{i}"
+            assert (
+                await actor.reserve_backend_prefix(ns, group, ticket, "owner", 2) == 1
+            )
+            assert torch.equal(
+                torch.stack(actor.get_pinned(ns, group, ticket)),
+                torch.stack(pages[i : i + 2]),
+            )
+            actor.release_handoff(ticket)
+        assert actor.get_stats()["backend_stats"]["l2_hits"] == 4
+    finally:
+        await actor.__pre_destroy__()
+
+
+@pytest.mark.asyncio
+async def test_lmcache_replica_requires_capacity_for_one_rank_group(monkeypatch):
+    from ...xavier.tests.utils import mock_lmcache_backend
+    from ..scale_in import TRTLMCacheActor
+
+    backend, storages = mock_lmcache_backend(monkeypatch, cpu_bytes=4096)
+    actor = TRTLMCacheActor(backend)
+    contract = KVCacheContract(
+        "a" * 64, "b" * 64, "c" * 64, "d" * 64, 1, 1, 4, 4, "bfloat16"
+    )
+    try:
+        with pytest.raises(ValueError, match="cpu_bytes"):
+            actor.configure(
+                contract.to_dict(), dict(layout="layer_first", tensor_parallel_size=2)
+            )
+        assert not storages
+        assert actor._namespace is None and actor._store is None
+    finally:
+        await actor.__pre_destroy__()
+
+
+@pytest.mark.asyncio
+async def test_lmcache_replica_handoff_waits_for_all_rank_uploads(
+    monkeypatch, connector
+):
+    from ...xavier.backends import lmcache
+    from ...xavier.tests.utils import mock_lmcache_backend
+    from .. import scale_in
+    from ..scale_in import RankPages, TRTLMCacheActor, preserve
+
+    # Exercise the 4096-key loops with two batches per rank.
+    monkeypatch.setattr(scale_in, "_KEY_BATCH", 1)
+    monkeypatch.setattr(scale_in, "_RANK_EXPORT_TIMEOUT", 1)
+    # Enough L1 for one group. Force rank 0 to fill it before rank 1 writes.
+    backend, storages = mock_lmcache_backend(monkeypatch, cpu_bytes=8192)
+    monkeypatch.setattr(lmcache, "check_lmcache_scale_in_available", lambda: None)
+    contract = KVCacheContract(
+        "a" * 64, "b" * 64, "c" * 64, "d" * 64, 1, 1, 4, 4, "bfloat16"
+    )
+
+    uploaded = threading.Event()
+    budgets = {}
+    calls = []
+    put = TRTLMCacheActor.put_scale_in
+
+    async def stagger(self, namespace, keys, pages, lease, *, timeout):
+        budgets[keys[0]] = timeout
+        if keys == ["a@tp1"]:
+            assert await asyncio.to_thread(uploaded.wait, 3)
+            await asyncio.sleep(0.05)
+        result = await put(self, namespace, keys, pages, lease, timeout=timeout)
+        calls.append("put")
+        if keys == ["b@tp0"]:
+            uploaded.set()
+        return result
+
+    reserve = TRTLMCacheActor.reserve_scale_in
+    reject = False
+
+    async def slow_reserve(self, namespace, keys, lease):
+        if keys == ["b@tp1"]:
+            if reject:
+                return False
+            # All uploads finished in time, but the last reservation
+            # completes after the upload deadline.
+            await asyncio.sleep(scale_in._RANK_EXPORT_TIMEOUT + 0.05)
+        return await reserve(self, namespace, keys, lease)
+
+    async def lock(keys, *, probe_only=False):
+        if not probe_only:
+            calls.append("reserve")
+        return storages[0].pages.keys() & set(keys), lmcache.ScaleInReservation(
+            lambda: None, lambda: None
+        )
+
+    monkeypatch.setattr(TRTLMCacheActor, "put_scale_in", stagger)
+    monkeypatch.setattr(TRTLMCacheActor, "reserve_scale_in", slow_reserve)
+    pool = await xo.create_actor_pool("127.0.0.1", n_process=0)
+    with tempfile.TemporaryDirectory(dir="/tmp") as root:
+        async with pool:
+            cache = await xo.create_actor(
+                TRTLMCacheActor, backend, address=pool.external_address, uid="trt"
+            )
+            await cache.enable_scale_in()
+            config = dict(
+                address=cache.address,
+                uid="trt",
+                engine_version=NEW,
+                contract=contract.to_dict(),
+                tensor_parallel_size=2,
+                scale_in_path=f"{root}/handoff",
+                read_timeout=1,
+            )
+            ranks = []
+            for rank in range(2):
+                client = await asyncio.to_thread(connector.XavierClient, config)
+                pages = torch.full((2, contract.layer_nbytes), rank, dtype=torch.uint8)
+                ranks.append(await asyncio.to_thread(RankPages, client, rank, pages))
+            storages[0].lock_scale_in_pages = lock
+            lease = await cache.begin_scale_in()
+            await asyncio.wait_for(preserve(config, lease), 5)
+            await cache.release_scale_in(lease)
+            assert not calls
+
+            for rank_pages in ranks:
+                rank_pages.record([("a", 0), ("b", 1)])
+            for _ in range(2):
+                # The second handoff sees stale directory entries.
+                storages[0].pages.clear()
+                calls.clear()
+                budgets.clear()
+                uploaded.clear()
+                lease = await cache.begin_scale_in()
+                await asyncio.wait_for(preserve(config, lease), 5)
+                assert calls == ["put"] * 4 + ["reserve"] * 4
+                assert 0 < budgets["b@tp1"] < budgets["a@tp1"] <= 1
+                assert len(storages[0].pages) == 4
+                await cache.release_scale_in(lease)
+
+            # Losing even one reservation must fail the entire handoff.
+            reject = True
+            lease = await cache.begin_scale_in()
+            with pytest.raises(RuntimeError, match="Could not verify"):
+                await asyncio.wait_for(preserve(config, lease), 5)
+            await cache.release_scale_in(lease)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stop", ["release", "timeout"])
+async def test_lmcache_replica_stops_retrying_rejected_writes(monkeypatch, stop):
+    from ...xavier.tests.utils import mock_lmcache_backend
+    from .. import scale_in
+
+    backend, _ = mock_lmcache_backend(monkeypatch)
+    actor = scale_in.TRTLMCacheActor(backend)
+    lease = actor.begin_scale_in()
+    attempts = []
+
+    def busy(*args):
+        attempts.append(True)
+        if stop == "release":
+            asyncio.create_task(actor.release_scale_in(lease))
+        return [False]
+
+    monkeypatch.setattr(actor, "put", busy)
+    timeout = 0.01 if stop == "timeout" else 10
+    try:
+        assert not await asyncio.wait_for(
+            actor.put_scale_in("ns", ["k"], [None], lease, timeout=timeout), 1
+        )
+        assert len(attempts) == 1
+    finally:
+        await actor.__pre_destroy__()

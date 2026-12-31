@@ -24,6 +24,8 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from .. import model as model_module
+from ..exceptions import PrefillRedirect
+from ..large_prefill import PrefillRoute
 from ..model import ModelActor
 from .test_request_priority import _wait_for
 from .test_request_tracking import _streaming_actor
@@ -205,6 +207,93 @@ async def test_stream_duration_at_exhaustion(request_clock, method, count):
     assert at_setup == before_eof == []
     assert len(_request_metrics(actor, "total")) == 1
     assert not _request_metrics(actor, "errors_total")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sync", [False, True])
+@pytest.mark.parametrize("fail", [False, True])
+async def test_prefill_redirect_counts_only_the_serving_stream(
+    request_clock, sync, fail
+):
+    error = ValueError("target failed") if fail else None
+    target = _actor("chat", _chunks("chat", [{"choices": []}], error))
+    source = _actor(
+        "chat",
+        _chunks("generate" if sync else "chat", [], PrefillRedirect(target, "pr-id")),
+    )
+    assert await target.reserve_chat_request("pr-id")
+    target._prefill_routes = {"pr-id": PrefillRoute(deadline=request_clock.now + 10)}
+    assert await source.reserve_reroutable_chat(((0, 1), (1, 2)), "", "source")
+    async with _request_stream(source, "chat", _chat_reservation_id="source") as stream:
+        request_clock.now += 3
+        with pytest.raises(PrefillRedirect) as redirect:
+            await anext(stream)
+    async with _request_stream(
+        redirect.value.model, "chat", _chat_reservation_id=redirect.value.reservation_id
+    ) as stream:
+        assert len(_request_metrics(target, "total")) == 1
+        request_clock.now += 2
+        await anext(stream)
+        with pytest.raises(ValueError if fail else StopAsyncIteration):
+            await anext(stream)
+    await _flush_stream_metrics(target)
+
+    assert not source._stream_finishes
+    for metric in ("total", "duration_seconds", "errors_total"):
+        assert not _request_metrics(source, metric)
+    assert _request_metrics(target, "total") == [
+        ("add", {"labels": {**target._metrics_labels, "stream": "true"}, "value": 1})
+    ]
+    assert _request_metrics(target, "duration_seconds") == [
+        ("observe", {"labels": target._metrics_labels, "value": 2})
+    ]
+    assert len(_request_metrics(target, "errors_total")) == int(fail)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["local", "error", "empty", "unread", "cancel"])
+async def test_reroutable_stream_counts_local_outcome_once(request_clock, outcome):
+    entered = asyncio.Event()
+
+    async def chunks():
+        if outcome == "error":
+            raise ValueError("engine failed")
+        if outcome == "cancel":
+            entered.set()
+            await asyncio.Event().wait()
+        if outcome != "empty":
+            yield {"choices": []}
+            yield {"choices": []}
+
+    actor = _actor("chat", chunks())
+    assert await actor.reserve_reroutable_chat(((0, 1), (1, 2)), "", "source")
+    async with _request_stream(actor, "chat", _chat_reservation_id="source") as stream:
+        assert not _request_metrics(actor, "total")
+        request_clock.now += 3
+        if outcome == "error":
+            with pytest.raises(ValueError, match="engine failed"):
+                await anext(stream)
+        elif outcome == "cancel":
+            read = asyncio.create_task(anext(stream))
+            await asyncio.wait_for(entered.wait(), 3)
+            read.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await read
+        elif outcome == "local":
+            await anext(stream)
+            await _wait_for(lambda: _request_metrics(actor, "total"))
+            assert not _request_metrics(actor, "duration_seconds")
+            assert len([item async for item in stream]) == 1
+        elif outcome == "empty":
+            with pytest.raises(StopAsyncIteration):
+                await anext(stream)
+    await _flush_stream_metrics(actor)
+    assert len(_request_metrics(actor, "total")) == 1
+    assert _request_metrics(actor, "duration_seconds") == [
+        ("observe", {"labels": actor._metrics_labels, "value": 3})
+    ]
+    assert len(_request_metrics(actor, "errors_total")) == int(outcome == "error")
+    assert not actor._stream_finishes
 
 
 @pytest.mark.asyncio

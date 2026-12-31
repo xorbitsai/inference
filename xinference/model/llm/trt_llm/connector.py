@@ -22,6 +22,7 @@ import uuid
 import weakref
 from dataclasses import dataclass, field
 from itertools import groupby
+from typing import TYPE_CHECKING, Optional
 
 import torch
 import xoscar as xo
@@ -50,7 +51,10 @@ from ..xavier.backends.bytes.fragments import fragment_batch_pages, select_fragm
 from ..xavier.contract import KVCacheContract, build_prefix_keys, fingerprint_metadata
 from ..xavier.parallel import ParallelKV
 from .pd import request_state
-from .xavier import CONFIG_ENV, WORKER_CONFIG_ENV
+from .xavier import CONFIG_ENV, WORKER_CONFIG_ENV, shard_key
+
+if TYPE_CHECKING:
+    from .scale_in import PageTracker, RankPages
 
 logger = logging.getLogger(__name__)
 _clients: weakref.WeakSet = weakref.WeakSet()
@@ -64,11 +68,6 @@ _STAGING_BUDGET = 512 * 1024**2
 # Longest a rank trusts that a page it published is still stored. Mapped
 # shared pages expire hints at the first eviction; this bounds the rest.
 _HINT_TTL = 60.0
-
-
-def shard_key(key: str, rank: int, tensor_parallel_size: int) -> str:
-    """Name one tensor-parallel rank's share of a page; TP1 keys are unchanged."""
-    return key if tensor_parallel_size == 1 else f"{key}@tp{rank}"
 
 
 def _local_rank() -> int:
@@ -209,7 +208,11 @@ class XavierClient:
                         storage_format["pipeline_parallel_size"] = self.parallel.pp
                 from .compat import supports_tensor_parallel
 
-                if supports_tensor_parallel(storage_format["version"]):
+                # Managed replicas exchange tensors through the actor. A
+                # retiring rank can live on a different host than the store.
+                if supports_tensor_parallel(
+                    storage_format["version"]
+                ) and not self.config.get("scale_in_path"):
                     storage_format["shared_memory"] = True
                 self.namespace = self.rpc(
                     "configure", self.contract.to_dict(), storage_format
@@ -530,6 +533,8 @@ class XavierClient:
                     logger.warning(
                         "Could not release Xavier write slots", exc_info=True
                     )
+            if server := getattr(self, "scale_in_server", None):
+                self._loop.call_soon_threadsafe(server.close)
             self._closed = True
             self._loop.call_soon_threadsafe(self._loop.stop)
             self._thread.join(timeout=6)
@@ -830,9 +835,14 @@ class XavierMetadata:
     # (slot, page key, shared-memory slots or None, pin ticket): every rank
     # copies its own share of each pinned page.
     shard_loads: list = field(default_factory=list)
+    # Retiring replicas also need the pages completed during decode.
+    allocated: list = field(default_factory=list)
+    complete: list = field(default_factory=list)
 
 
 class XavierConnectorScheduler(KvCacheConnectorScheduler):
+    _tracker: Optional["PageTracker"] = None
+
     def __init__(self, llm_args):
         super().__init__(llm_args)
         self.client = XavierClient()
@@ -863,6 +873,10 @@ class XavierConnectorScheduler(KvCacheConnectorScheduler):
         self._pd_destinations = {}
         # Pins for sharded loads, released once every rank has copied them.
         self._loading_pins = {}
+        if getattr(self.client, "config", {}).get("scale_in_path"):
+            from .scale_in import PageTracker
+
+            self._tracker = PageTracker(self.contract)
 
     def _forget_pending(self, request_id):
         pending = self._pending.pop(request_id, None)
@@ -963,6 +977,10 @@ class XavierConnectorScheduler(KvCacheConnectorScheduler):
                 pending[2] for pending in self._pending.values() if len(pending) == 4
             )
         metadata = XavierMetadata()
+        if self._tracker is not None:
+            metadata.allocated, metadata.complete = self._tracker.update(
+                scheduler_output
+            )
         # TRT omits newly suspended async loads from new_requests. Allocated
         # decode requests must still reach the worker to start their transfer.
         async_ids = {
@@ -1041,6 +1059,8 @@ class XavierConnectorScheduler(KvCacheConnectorScheduler):
         return metadata
 
     def request_finished(self, request, cache_block_ids):
+        if self._tracker is not None:
+            self._tracker.requests.pop(request.request_id, None)
         if getattr(getattr(self.client, "parallel", None), "size", 1) > 1:
             from .pd import forget_salt, request_identity
 
@@ -1068,6 +1088,8 @@ class XavierConnectorScheduler(KvCacheConnectorScheduler):
 
 
 class XavierConnectorWorker(KvCacheConnectorWorker):
+    _rank_pages: Optional["RankPages"] = None
+
     def __init__(self, llm_args):
         super().__init__(llm_args)
         self.client = XavierClient()
@@ -1144,6 +1166,10 @@ class XavierConnectorWorker(KvCacheConnectorWorker):
         # Map and page-lock shared pages while the engine loads; locking
         # gigabytes takes seconds and must not delay the first request.
         self.client.pages()
+        if self.client.config.get("scale_in_path"):
+            from .scale_in import RankPages
+
+            self._rank_pages = RankPages(self.client, self.rank, kv_cache_tensor)
         if self.client.pd_gpu:
             from .gpu import register_service
 
@@ -1160,6 +1186,9 @@ class XavierConnectorWorker(KvCacheConnectorWorker):
         metadata = self.get_connector_meta()
         if metadata is None:
             return
+        if self._rank_pages is not None and metadata.allocated:
+            self._validate_slots(metadata.allocated)
+            self._rank_pages.invalidate(metadata.allocated)
         self._validate_slots(
             [slot for slot, _ in metadata.loads]
             + [slot for slot, _, _, _ in metadata.shard_loads]
@@ -1292,10 +1321,14 @@ class XavierConnectorWorker(KvCacheConnectorWorker):
 
     def wait_for_save(self, stream):
         metadata = self.get_connector_meta()
-        if metadata is None or not (metadata.saves or metadata.pd_saves):
+        if metadata is None or not (
+            metadata.saves or metadata.pd_saves or metadata.complete
+        ):
             return
         self._validate_slots([slot for _, slot in metadata.saves])
         stream.synchronize()
+        if self._rank_pages is not None:
+            self._rank_pages.record(metadata.complete)
         for state, blocks in metadata.pd_saves:
             from .gpu import service
 

@@ -145,6 +145,9 @@ jobs:
       - name: Test cluster information and per-device metrics
         if: ${{ needs.changes.outputs.docs_only != 'true' }}
         run: cd frontend && npm run test:cluster-gpu
+      - name: Test Monitoring Center dashboard language selection
+        if: ${{ needs.changes.outputs.docs_only != 'true' }}
+        run: cd frontend && npm run test:monitor-center
       - name: Test model and service upgrade controls
         if: ${{ needs.changes.outputs.docs_only != 'true' }}
         run: cd frontend && npm run test:model-reload && npm run test:worker-relaunch && npm run test:service-relaunch && npm run test:software-update && npm run test:sidebar
@@ -732,6 +735,7 @@ jobs:
           LINUX_TEST_PATHS: >-
             xinference/client/tests/test_client.py::test_client_error_responses
             xinference/model/llm/tests/test_internvl_prompt.py
+            xinference/model/llm/tests/test_empty_tool_calls_history.py
             xinference/model/llm/trt_llm/tests
             benchmark/tests/test_benchmark_long.py
             benchmark/tests/test_benchmark_pd.py
@@ -756,6 +760,7 @@ jobs:
             xinference/model/audio/tests/test_kokoro.py::test_kokoro_mlx_pcm_returns_raw_s16le
             xinference/model/audio/tests/test_megatts.py::test_megatts_pcm_response_format_returns_raw_s16le
             xinference/model/audio/tests/test_melotts.py::test_melotts_pcm_response_format_returns_raw_s16le
+            xinference/model/audio/tests/test_whisper.py::test_mlx_whisper_word_timestamps
             xinference/model/audio/tests/test_whisper.py::test_whisper_multilingual_language_checked
             xinference/model/audio/tests/test_whisper.py::test_whisper_language_checked_against_checkpoint
             xinference/model/audio/tests/test_confucius4_r2t2_runtime.py
@@ -789,6 +794,7 @@ jobs:
             xinference/model/llm/sglang/tests/test_runtime.py
             xinference/model/llm/sglang/tests/test_anthropic_controls.py
             xinference/model/llm/sglang/tests/test_stream_usage.py
+            xinference/model/llm/sglang/tests/test_logprobs.py
             xinference/model/llm/sglang/tests/test_reasoning_adapter.py
             xinference/model/llm/sglang/tests/test_xavier_pools.py
             xinference/model/llm/sglang/tests/test_deepseek_v41.py
@@ -815,8 +821,16 @@ jobs:
             xinference/model/llm/vllm/xavier/test/test_async_lookup.py
             xinference/model/llm/vllm/xavier/test/test_remote_kvcache_manager.py
             xinference/model/llm/vllm/xavier/test/test_v1_engine.py
+            xinference/model/llm/vllm/xavier/test/test_hybrid_prefix.py
+            xinference/model/llm/vllm/xavier/test/test_cache_lifecycle.py
             xinference/model/llm/vllm/xavier/test/test_offload_tier.py::test_scale_in_storage_rejection_exhausts_its_budget
+            xinference/model/llm/vllm/xavier/test/test_offload_tier.py::test_declined_promotion_skips_transfer
             xinference/model/llm/vllm/xavier/test/test_offload_tier.py::test_scale_in_batches_only_misses_and_reserves_all_pages
+            xinference/model/llm/vllm/xavier/test/test_offload_tier.py::test_scale_in_sparse_group_boundaries
+            xinference/model/llm/vllm/xavier/test/test_offload_tier.py::test_scale_in_qwen_group_boundaries
+            xinference/model/llm/vllm/xavier/test/test_offload_tier.py::test_scale_in_qwen4_mixed_attention_group
+            xinference/model/llm/vllm/xavier/test/test_offload_tier.py::test_scale_in_tiering_slot_width
+            xinference/model/llm/vllm/xavier/test/test_offload_tier.py::test_scale_in_sparse_pp_staging
             xinference/model/llm/vllm/xavier/test/test_prefix_cache_hot_path.py
             xinference/model/llm/vllm/xavier/test/test_snapshot_export_ipc.py
             xinference/model/llm/vllm/xavier/test/test_snapshot_gc_lifecycle.py

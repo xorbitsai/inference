@@ -135,8 +135,10 @@ Default value is 90.
 
 XINFERENCE_DISABLE_HEALTH_CHECK
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-Xinference will automatically report health check at Xinference startup.
-Setting this environment to 1 can disable health check.
+Set this variable to 1 to disable health checks and periodic resource reports.
+Administrators can still select registered workers for replica placement in
+the Web UI. Without a report, the UI shows the GPU count recorded at
+registration but cannot show live utilization.
 
 XINFERENCE_DISABLE_METRICS
 ~~~~~~~~~~~~~~~~~~~~~~~~~~

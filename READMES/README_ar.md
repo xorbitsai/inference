@@ -27,7 +27,7 @@
 
 <div dir="rtl" lang="ar">
 
-**اللغات** · <span dir="ltr">[English](../README.md) · [日本語](./README_ja_JP.md) · [한국어](./README_ko.md) · [Deutsch](./README_de.md) · [Français](./README_fr.md) · [Español](./README_es.md) · [Italiano](./README_it.md) · [Português](./README_pt_BR.md) · **العربية** · [繁體中文](./README_zh_TW.md) · [简体中文](./README_zh_CN.md)</span>
+**اللغات** · <span dir="ltr">[English](../README.md) · [日本語](./README_ja_JP.md) · [한국어](./README_ko.md) · [Deutsch](./README_de.md) · [Français](./README_fr.md) · [Español](./README_es.md) · [Italiano](./README_it.md) · [Português](./README_pt_BR.md) · **العربية** · [Türkçe](./README_tr.md) · [繁體中文](./README_zh_TW.md) · [简体中文](./README_zh_CN.md)</span>
 
 ## البدء السريع
 

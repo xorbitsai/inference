@@ -99,11 +99,14 @@ class XavierBytesCacheActor(xo.Actor, CanonicalFragments):
         return accepted
 
     def _order_waiting_prefixes(self):
-        for key in self._sessions.waiting_keys():
+        self._touch(self._sessions.waiting_keys())
+
+    def _touch(self, keys):
+        for key in keys:
             if key in self._pages:
                 self._pages.move_to_end(key)
 
-    def put(self, namespace, keys, pages, start=0):
+    def _validate_put(self, namespace, keys, pages, start):
         self._validate(namespace, keys)
         if (
             type(start) is not int
@@ -115,6 +118,9 @@ class XavierBytesCacheActor(xo.Actor, CanonicalFragments):
             )
         ):
             raise ValueError("Xavier page geometry differs from its contract")
+
+    def put(self, namespace, keys, pages, start=0):
+        self._validate_put(namespace, keys, pages, start)
         if len(keys) > self._capacity:
             return [False] * len(keys)
         # Reject a continuation before changing residency or recency if any of
@@ -125,9 +131,7 @@ class XavierBytesCacheActor(xo.Actor, CanonicalFragments):
         self._order_waiting_prefixes()
         # Refresh an aged prefix before inserting any suffix pages. Otherwise
         # insertion can evict this chain's own head before the final refresh.
-        for key in reversed(keys[:start]):
-            if key in self._pages:
-                self._pages.move_to_end(key)
+        self._touch(reversed(keys[:start]))
         for key, page in reversed(list(zip(keys[start:], pages))):
             if key not in self._pages:
                 if len(self._pages) >= self._capacity:
@@ -140,9 +144,7 @@ class XavierBytesCacheActor(xo.Actor, CanonicalFragments):
                 self._counts["stored_pages"] += 1
         # Touch the whole chain, including its already cached prefix, so suffix
         # publication also keeps heads newer than tails. Pages remain immutable.
-        for key in reversed(keys):
-            if key in self._pages:
-                self._pages.move_to_end(key)
+        self._touch(reversed(keys))
         self._order_waiting_prefixes()
         return [key in self._pages for key in keys]
 
@@ -163,9 +165,7 @@ class XavierBytesCacheActor(xo.Actor, CanonicalFragments):
 
     def touch(self, namespace, keys):
         self._validate(namespace, keys)
-        for key in reversed(keys):
-            if key in self._pages:
-                self._pages.move_to_end(key)
+        self._touch(reversed(keys))
 
     def exists(self, namespace, keys):
         self._validate(namespace, keys)

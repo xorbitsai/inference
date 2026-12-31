@@ -196,8 +196,8 @@ class WhisperMLXModel(MLXModelThreadMixin):
 
             def _extract_word(word: dict) -> dict:
                 return {
-                    "start": word["start"].item(),
-                    "end": word["end"].item(),
+                    "start": float(word["start"]),
+                    "end": float(word["end"]),
                     "word": word["word"],
                 }
 

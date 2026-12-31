@@ -286,6 +286,11 @@ The following is a list of built-in LLM in Xinference:
      - 1048576
      - GLM-5.3 is a reasoning model for coding and long-horizon agentic tasks.
 
+   * - :ref:`glm-5.4 <models_llm_glm-5.4>`
+     - chat, vision, tools, reasoning
+     - 1048576
+     - GLM-5.4 is a multimodal Loop Transformer for reasoning, coding and agentic tasks.
+
    * - :ref:`glm-edge-chat <models_llm_glm-edge-chat>`
      - chat
      - 8192
@@ -537,7 +542,7 @@ The following is a list of built-in LLM in Xinference:
      - MiniMax-M2.5, a Mini model built for Max coding & agentic workflows.
 
    * - :ref:`minimax-m2.7 <models_llm_minimax-m2.7>`
-     - chat, tools, reasoning, hybrid
+     - chat, tools, reasoning
      - 204800
      - MiniMax-M2.7 is our first model deeply participating in its own evolution. M2.7 is capable of building complex agent harnesses and completing highly elaborate productivity tasks, leveraging Agent Teams, complex Skills, and dynamic tool search
 
@@ -1028,6 +1033,8 @@ The following is a list of built-in LLM in Xinference:
    glm-5.2
   
    glm-5.3
+
+   glm-5.4
 
    glm-edge-chat
   

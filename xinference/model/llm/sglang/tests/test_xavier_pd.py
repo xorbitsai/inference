@@ -548,10 +548,8 @@ async def test_encoding_failure_is_never_cached():
     h._directory_actor.prepare.assert_not_awaited()
 
 
-@pytest.mark.asyncio
-async def test_completed_room_survives_long_decode_and_requires_both_releases(
-    monkeypatch,
-):
+@pytest.fixture
+def timed_directory(monkeypatch):
     directory = XavierPDDirectory()
     directory.configure("ns")
     clock = [0]
@@ -559,6 +557,14 @@ async def test_completed_room_survives_long_decode_and_requires_both_releases(
         "xinference.model.llm.sglang.xavier.directory.time",
         SimpleNamespace(monotonic=lambda: clock[0]),
     )
+    return directory, clock
+
+
+@pytest.mark.asyncio
+async def test_completed_room_survives_long_decode_and_requires_both_releases(
+    timed_directory,
+):
+    directory, clock = timed_directory
     directory.prepare(1, "ns", "prompt", "prefill", 0)
     directory.prepare(1, "ns", "prompt", "decode", 1)
     directory.complete(1, 1024)
@@ -574,14 +580,87 @@ async def test_completed_room_survives_long_decode_and_requires_both_releases(
     assert directory.get_stats()["active_handoffs"] == 0
 
 
-def test_completed_room_expires_after_lost_decode_release(monkeypatch):
-    clock = [0]
-    monkeypatch.setattr(
-        "xinference.model.llm.sglang.xavier.directory.time",
-        SimpleNamespace(monotonic=lambda: clock[0]),
-    )
-    directory = XavierPDDirectory()
-    directory.configure("ns")
+@pytest.mark.parametrize("operation", ["publish_source", "complete"])
+@pytest.mark.parametrize("read_stats", [False, True])
+def test_expired_handoff_rejects_late_progress(timed_directory, operation, read_stats):
+    directory, clock = timed_directory
+    for role in ("prefill", "decode"):
+        directory.prepare(1, "ns", "prompt", role, timeout=10)
+    clock[0] = 10
+    # A stats poll must not decide whether late transfers count as hits.
+    if read_stats:
+        directory.get_stats()
+    if operation == "publish_source":
+        with pytest.raises(ValueError, match="Unprepared"):
+            directory.publish_source(1, {"rank": 0})
+    else:
+        with pytest.raises(RuntimeError, match="unavailable"):
+            directory.complete(1, 1024, 8, 128)
+    stats = directory.get_stats()
+    assert stats["active_handoffs"] == stats["completed_requests"] == 0
+    assert stats["gpu_bytes"] == stats["host_bytes"] == stats["imported_tokens"] == 0
+
+
+@pytest.mark.asyncio
+async def test_waiter_cannot_use_a_source_that_expired_before_resuming(timed_directory):
+    directory, clock = timed_directory
+    directory.prepare(1, "ns", "prompt", "prefill", timeout=5)
+    waiting = asyncio.create_task(directory.wait_source(1))
+    await asyncio.sleep(0)
+    directory.publish_source(1, {"rank": 0})
+    clock[0] = 5
+    with pytest.raises(RuntimeError, match="expired"):
+        await waiting
+
+
+def test_failed_join_does_not_extend_prefill_lease(timed_directory):
+    directory, clock = timed_directory
+    directory.prepare(1, "ns", "prompt", "prefill", timeout=5, prompt_tokens=10)
+    clock[0] = 4
+    with pytest.raises(ValueError, match="prompt length"):
+        directory.prepare(1, "ns", "prompt", "decode", timeout=60, prompt_tokens=11)
+    clock[0] = 5
+    assert directory.get_stats()["active_handoffs"] == 0
+
+
+def test_directory_expires_only_due_rooms_across_renewal_and_reuse(timed_directory):
+    directory, clock = timed_directory
+    directory.prepare(2, "ns", "short", "prefill", timeout=5)
+    directory.prepare(1, "ns", "old", "prefill", timeout=5)
+    directory.release(1)
+    directory.prepare(1, "ns", "new", "prefill", timeout=10)
+    directory.prepare(1, "ns", "new", "decode", timeout=10)
+    directory.complete(1, 1)
+    clock[0] = 4
+    assert directory.renew_completed(1)
+    clock[0] = 5
+    assert directory.get_stats()["active_handoffs"] == 1
+    clock[0] = 10
+    assert directory.check(1)
+    clock[0] = 14
+    assert not directory.check(1)
+
+
+def test_long_decode_keeps_deadline_index_bounded(timed_directory):
+    directory, clock = timed_directory
+    for role in ("prefill", "decode"):
+        directory.prepare(1, "ns", "prompt", role, timeout=1000)
+    directory.complete(1, 1)
+    for now in range(1, 501):
+        clock[0] = now
+        assert directory.renew_completed(1)
+        directory.prepare(2, "ns", "short", "prefill", timeout=1000)
+        directory.release(2)
+    # None of the original deadlines has elapsed yet.
+    assert len(directory._deadlines) < 100
+    clock[0] = 1499
+    assert directory.check(1)
+    clock[0] = 1500
+    assert not directory.check(1)
+
+
+def test_completed_room_expires_after_lost_decode_release(timed_directory):
+    directory, clock = timed_directory
     directory.prepare(1, "ns", "prompt", "prefill", timeout=10)
     directory.prepare(1, "ns", "prompt", "decode", timeout=10)
     clock[0] = 9

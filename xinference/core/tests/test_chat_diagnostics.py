@@ -4,6 +4,8 @@
 
 import asyncio
 import json
+import logging
+import threading
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -186,6 +188,133 @@ def test_usage_does_not_pair_cached_tokens_with_a_changed_prompt():
     assert sample.fields["cached_tokens"] == 8
     sample.usage({"prompt_tokens": 5})
     assert "cached_tokens" not in sample.fields
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("end", ["cancelled", "error", "completed"])
+async def test_prefill_stream_records_one_outcome_after_first_token(events, end):
+    from ...model.llm.prefill import PrefillAdmission, PrefillPolicy
+
+    gate = PrefillAdmission(PrefillPolicy())
+
+    async def infer(messages, config, request_id):
+        ctx = diagnostics.current_chat.get()
+
+        async def stream():
+            async with gate.admit(request_id, 589824, diagnostics=ctx) as observe:
+                observe(589824, 0, finished=False)
+                yield {"choices": [{"delta": {"content": "hello"}}]}
+                if end == "error":
+                    raise RuntimeError("private message")
+                observe(589824, 0)
+
+        return stream()
+
+    actor = actor_for("vLLM", async_chat=infer)
+    result = await actor.chat([], {"stream": True}, request_id="private")
+    result._actor_ref = actor
+    result._gc_destroy = False
+    await anext(result)
+    assert not events
+    if end != "cancelled":
+        with pytest.raises(RuntimeError if end == "error" else StopAsyncIteration):
+            await anext(result)
+    await result.destroy()
+    (row,) = events
+    assert row["stage"] == "engine" and row["outcome"] == end
+    assert row["prefill_class"] == "xl"
+    assert row["local_first_output_ms"] >= row["local_admission_ms"] >= 0
+    assert "private" not in json.dumps(row)
+    assert gate.xl_stats["first_outputs"] == 1
+    assert gate.xl_stats["active"] == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [True, False])
+async def test_prefill_timeout_retains_local_wait_without_a_token(events, stream):
+    import time
+
+    from ...model.llm.prefill import PrefillAdmission, PrefillPolicy
+    from ..exceptions import RequestQueueFullError
+    from ..large_prefill import PrefillRoute
+
+    gate = PrefillAdmission(PrefillPolicy())
+
+    async def infer(messages, config, request_id):
+        ctx = diagnostics.current_chat.get()
+        ctx.fields["xl_handoff_ms"] = 12
+
+        async def frames():
+            async with gate.admit(
+                request_id,
+                32768,
+                route=PrefillRoute(deadline=time.monotonic() - 1),
+                diagnostics=ctx,
+            ):
+                yield {}
+
+        return frames() if stream else await anext(frames())
+
+    actor = actor_for("vLLM", async_chat=infer)
+    with pytest.raises(RequestQueueFullError):
+        result = await actor.chat([], {"stream": stream}, request_id="private")
+        result._actor_ref = actor
+        result._gc_destroy = False
+        await anext(result)
+    (row,) = events
+    assert row["outcome"] == "timeout"
+    assert row["admission_class"] == "long_cold"
+    assert row["local_admission_ms"] >= 0
+    assert "local_first_output_ms" not in row and "prefill_class" not in row
+    assert actor._routing_timings.samples == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("redirect", [True, False])
+async def test_stream_read_keeps_only_unexpected_tracebacks(redirect, caplog):
+    from ..exceptions import PrefillRedirect
+
+    error = PrefillRedirect(None, "pr-id") if redirect else ValueError("failed")
+
+    async def stream():
+        raise error
+        yield  # pragma: no cover
+
+    actor = actor_for("vLLM")
+    actor._generators["inference"] = stream()
+    with pytest.raises(type(error)):
+        await actor.__xoscar_next__("inference")
+    assert "inference" not in actor._generators
+    assert ("Failed to read generator" in caplog.text) is not redirect
+
+
+def test_redirect_log_is_bounded_and_off_the_calling_thread(monkeypatch, caplog):
+    from concurrent.futures import ThreadPoolExecutor
+
+    caplog.set_level(logging.INFO, logger=diagnostics.__name__)
+    blocked, release = threading.Event(), threading.Event()
+    written = []
+
+    def slow_write(stage, **fields):
+        blocked.set()
+        assert release.wait(5)
+        written.append((stage, fields, threading.get_ident()))
+
+    monkeypatch.setattr(diagnostics, "record", slow_write)
+    monkeypatch.setattr(diagnostics, "_redirect_slots", threading.BoundedSemaphore(1))
+    with ThreadPoolExecutor(max_workers=1) as writer:
+        monkeypatch.setattr(diagnostics, "_redirect_writer", writer)
+        try:
+            assert diagnostics.record_redirect(inference_id="hashed")
+            assert blocked.wait(2)
+            assert not diagnostics.record_redirect(inference_id="rejected")
+            assert not written
+        finally:
+            release.set()
+    (entry,) = written
+    assert entry[:2] == ("prefill_redirect", {"inference_id": "hashed"})
+    assert entry[2] != threading.get_ident()
+    assert not diagnostics.record_redirect(inference_id="shutdown")
 
 
 @pytest.mark.parametrize("mode", ["do_remote_decode", "do_remote_prefill"])

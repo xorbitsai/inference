@@ -109,8 +109,15 @@ def mock_platform_checks():
         vllm_core.VLLMMultiModel._is_linux = lambda: True
         vllm_core.VLLMMultiModel._has_cuda_device = lambda: True
         vllm_core._qwen4_runtime_error = lambda: None
+        vllm_core._glm54_runtime_error = lambda: None
         vllm_core.muse_python_error = lambda family: None
         vllm_core._minicpm5_moe_vllm_error = lambda *args, **kwargs: None
+
+        try:
+            from xinference.model.llm.transformers.multimodal import glm_loop
+            glm_loop._glm54_runtime_error = lambda: None
+        except ImportError:
+            pass
 
         # Mock SGLang platform checks if available
         try:
@@ -122,6 +129,7 @@ def mock_platform_checks():
             sglang_core.SGLANGVisionModel._is_linux = lambda: True
             sglang_core.SGLANGVisionModel._has_cuda_device = lambda: True
             sglang_core._qwen4_runtime_error = lambda: None
+            sglang_core._glm54_runtime_error = lambda: None
             sglang_core.muse_python_error = lambda family: None
             sglang_core._minicpm5_moe_runtime_error = lambda **kwargs: None
         except ImportError:
@@ -248,6 +256,7 @@ def get_metrics_from_url(metrics_url):
 def _can_use_transformers_legacy(model, model_spec):
     # The generic causal-LM loader cannot serve these multimodal architectures.
     if {
+        "GlmLoopForConditionalGeneration",
         "KimiK3ForConditionalGeneration",
         "KimiK31ForConditionalGeneration",
         "MuseSparkForConditionalGeneration",
@@ -646,6 +655,14 @@ def main():
             )
             model['launch_engine'] = None
             model['available_engines_section'] = ''
+
+        if model['model_family'] == 'cohere_asr_v2' and 'vLLM' in engines:
+            model['launch_note'] = (
+                'Use ``--model-engine vLLM`` on Linux with an NVIDIA GPU and '
+                '``vllm[audio]==0.36.0``. For word timestamps, Xinference aligns the '
+                'vLLM transcript on CPU using the same weights and the Transformers '
+                'processor from the selected hub.'
+            )
 
         rendered = env.get_template('audio.rst.jinja').render(model)
         output_file_path = os.path.join(output_dir, f"{model['model_name'].lower()}.rst")

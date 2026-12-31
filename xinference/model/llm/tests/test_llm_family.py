@@ -2827,13 +2827,7 @@ def test_minicpm5_15b_a2_5b_builtin_registration(hub, model_id, revision):
         in family.virtualenv.packages
     )
     assert family.virtualenv.find_links is None
-    online_only = family.virtualenv.online_only_engines
-    assert online_only is not None
-    assert set(online_only) == {"vllm", "sglang"}
-    assert online_only["vllm"].find_links is None
-    assert "CUDA 13.2" in online_only["vllm"].reason
-    assert online_only["sglang"].find_links is None
-    assert "source ZIP" in online_only["sglang"].reason
+    assert not family.virtualenv.online_only_engines
 
 
 @pytest.mark.parametrize(
@@ -2898,10 +2892,7 @@ def test_minicpm5_moe_sglang_engine_discovery(monkeypatch):
     assert family.virtualenv is not None
     assert filter_virtualenv_packages_by_markers(
         family.virtualenv.packages, "SGLang", cuda_version=None
-    ) == [
-        "sglang @ https://github.com/sgl-project/sglang/archive/"
-        "2b71d22d6a0acd96b045d87c8e71de2c1cc9a4a7.zip#subdirectory=python"
-    ]
+    ) == ["sglang==1.0.1"]
 
     monkeypatch.setattr(constants, "XINFERENCE_ENABLE_VIRTUAL_ENV", False)
     monkeypatch.setattr(sglang_core, "SGLANG_INSTALLED", True)

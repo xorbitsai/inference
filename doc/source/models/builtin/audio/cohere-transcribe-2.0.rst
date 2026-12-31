@@ -12,8 +12,19 @@ cohere-transcribe-2.0
 Specifications
 ^^^^^^^^^^^^^^
 
-- **Model ID:** CohereLabs/cohere-transcribe-2.0
+- **transformers model ID:** CohereLabs/cohere-transcribe-2.0
+- **vLLM model ID:** CohereLabs/cohere-transcribe-2.0-vllm
+
+.. note::
+
+   Use ``--model-engine vLLM`` on Linux with an NVIDIA GPU and ``vllm[audio]==0.36.0``. For word timestamps, Xinference aligns the vLLM transcript on CPU using the same weights and the Transformers processor from the selected hub.
 
 Execute the following command to launch the model::
 
-   xinference launch --model-name cohere-transcribe-2.0 --model-type audio
+   xinference launch --model-name cohere-transcribe-2.0 --model-type audio --model-engine transformers
+
+Available engines
+^^^^^^^^^^^^^^^^^
+
+* ``transformers``
+* ``vLLM``

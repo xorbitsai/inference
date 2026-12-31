@@ -49,7 +49,7 @@ def is_deepseek_v41_family(family: Any) -> bool:
 
 def is_vllm_forced_tool_choice(config: Mapping[str, Any], family: Any) -> bool:
     return is_forced_tool_choice(config) and (
-        is_deepseek_v41_family(family) or family == "glm-5.3"
+        is_deepseek_v41_family(family) or family in ("glm-5.3", "glm-5.4")
     )
 
 

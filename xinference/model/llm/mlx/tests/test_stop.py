@@ -138,8 +138,9 @@ def make_model(monkeypatch, parts, engine, max_tokens=100, family_stop=None):
         (["Hello E", "NX", "END unread"], "END", "Hello ENX", 3, 100, True),
         (["Hello END"], None, "Hello END", 1, 100, False),
         (["Hello END"], [], "Hello END", 1, 100, False),
-        (["Hello", "unread"], "", "", 1, 100, True),
-        (["Hello", "unread"], [""], "", 1, 100, True),
+        (["Hello", "unread"], "", "Hellounread", 2, 100, False),
+        (["Hello", "unread"], [""], "Hellounread", 2, 100, False),
+        (["Hello ", "END after", "unread"], ["", "END"], "Hello ", 2, 100, True),
         (["Hello E", "ND after"], ["END!", "END"], "Hello ", 2, 100, True),
         (["Hello a", "bab after"], ["bab", "abab"], "Hello ", 2, 100, True),
         (["END"], "END", "", 1, 100, True),
@@ -159,6 +160,7 @@ def make_model(monkeypatch, parts, engine, max_tokens=100, family_stop=None):
         "empty-list",
         "empty-string",
         "empty-string-list",
+        "empty-string-with-stop",
         "overlapping-prefix",
         "overlapping-position",
         "whole-output",
@@ -204,8 +206,13 @@ async def test_stop_strings(
                 if choice["finish_reason"] is not None
             )
         if engine == "batch":
-            if stop:
-                assert calls[0]["stop"] == stop
+            expected_stop = (
+                [item for item in stop if item] if isinstance(stop, list) else stop
+            )
+            if expected_stop:
+                assert calls[0]["stop"] == expected_stop
+            elif stop is not None:
+                assert not calls[0]["stop"]
             if matched:
                 generator.remove.assert_called_once_with([7])
             assert set(state["queues"]) == set(state["pending"]) == {99}
@@ -217,6 +224,33 @@ async def test_stop_strings(
             closed.assert_called_once()
             assert model._prompt_cache.tokens == [1, 2, 3] + consumed
             assert model._prompt_cache.cache[0].tokens == model._prompt_cache.tokens
+    finally:
+        model.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("engine", ["serial", "vision", "batch"])
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("stop", ["", [""]])
+async def test_family_stop_strings_fallback_for_empty_stop(
+    monkeypatch, engine, stream, stop
+):
+    model, _, _, calls, generator, _ = make_model(
+        monkeypatch, ["Hello E", "ND after", "unread"], engine, family_stop=["END"]
+    )
+    try:
+        config = {"stream": stream, "max_tokens": 100, "stop": stop}
+        if engine == "vision":
+            result = model.generate({"prompt": "prompt"}, config)
+            chunks = list(result) if stream else [result]
+        else:
+            result = await model.async_generate("prompt", config)
+            chunks = [chunk async for chunk in result] if stream else [result]
+        assert "".join(chunk["choices"][0]["text"] for chunk in chunks) == "Hello "
+        assert chunks[-1]["choices"][0]["finish_reason"] == "stop"
+        if engine == "batch":
+            assert calls[0]["stop"] == ["END"]
+            generator.remove.assert_called_once_with([7])
     finally:
         model.stop()
 

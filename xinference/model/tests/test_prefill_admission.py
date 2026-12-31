@@ -2033,3 +2033,308 @@ async def test_cached_routing_includes_pending_uncached_work(monkeypatch):
     models[1].get_chat_prefill_load.return_value = (1, None, (10, 0.1))
     ranked, _ = await supervisor._rank_chat_replicas("demo", info, 0, request)
     assert ranked == [0, 1]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "reselect,routing",
+    [
+        (None, None),
+        (False, None),
+        (None, False),
+        (True, False),
+        (False, True),
+        (True, True),
+    ],
+)
+async def test_xl_actor_lazy_binding_and_first_token(
+    monkeypatch, tmp_path, reselect, routing
+):
+    import xoscar as xo
+
+    from ...core.model import ModelActor
+    from ..llm.llm_family import match_llm
+    from ..llm.vllm.core import VLLMChatModel
+
+    for key, value in (("RESELECT", reselect), ("ROUTING", routing)):
+        name = "XINFERENCE_XL_PREFILL_" + key
+        if value is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, str(int(value)))
+    model = VLLMChatModel(
+        "demo-rep0",
+        match_llm("glm-4.5", "fp8", 106, "FP8", "huggingface"),
+        str(tmp_path),
+        {},
+    )
+    ModelActor("supervisor", "worker", model, "demo-rep0")
+    gate = model._prefill
+    client = gate._large_prefill
+    assert bool(client) == (routing is not False)
+
+    rpc = AsyncMock(return_value="grant")
+    ref = AsyncMock(return_value=SimpleNamespace(large_prefill_event=rpc))
+    monkeypatch.setattr(xo, "actor_ref", ref)
+
+    for total, resident in ((512, 0), (524287, 0), (600000, 599700), (600000, 100000)):
+        async with gate.admit("prompt", total, resident) as observe:
+            observe(total, resident)
+    ref.assert_not_awaited()
+    if client is None:
+        return
+    assert (client.reselect is not None) == (reselect is not False)
+    for cost in (524288, 589824):
+        rpc.reset_mock()
+        async with gate.admit("prompt", cost) as observe:
+            await asyncio.sleep(0)
+            assert rpc.await_args.args[2] == "start"
+            observe(cost, 0, finished=False)
+            await asyncio.gather(*client.tasks)
+            assert gate.pending == gate.active == 0
+            observe(cost, 0)
+        calls = [call.args for call in rpc.await_args_list]
+        assert {uid for uid, _, _ in calls} == {"demo-rep0"}
+        assert len({ticket for _, ticket, _ in calls}) == 1
+        assert [action for _, _, action in calls] == ["start", "finish"]
+    ref.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_xl_routing_timeout_never_blocks_local_admission(monkeypatch):
+    from ..llm import large_prefill as xl
+
+    monkeypatch.setattr(xl, "_RPC_SECONDS", 0.02)
+    events = []
+
+    async def notify(ticket, action):
+        events.append(action)
+        if action == "start":
+            raise AttributeError("old supervisor")
+        return "skip"
+
+    pressure = EnginePressure(max_sequences=32, peak_kv_usage=0.2)
+    gate = PrefillAdmission(PrefillPolicy(), lambda: pressure)
+    client = gate._large_prefill = xl.LargePrefillClient(notify)
+    assert gate.large_prefill_capacity() > 0
+    async with gate.admit("giant", xl.XL_TOKENS):
+        assert not gate.waiting and gate.active == 1
+        assert gate.large_prefill_capacity() == 0
+        assert gate.snapshot()["pending_prefill_tokens"] == xl.XL_TOKENS
+        await asyncio.wait_for(asyncio.gather(*client.tasks), 1)
+    assert events == ["start", "finish"]
+    assert gate.xl_stats["started"] == 1
+    assert gate.xl_stats["active"] == gate.xl_stats["first_outputs"] == 0
+    assert gate.xl_stats["blocked_pending"] == 1
+    assert gate.pending == gate.active == 0
+    pressure = replace(pressure, waiting=1)
+    assert gate.large_prefill_capacity() == 0
+    assert gate.xl_stats["blocked_engine_queue"] == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "outcome", ["redirect", "local", "abort", "cancel", "hot", "reprice", "rpc", "late"]
+)
+async def test_one_prefill_submission_even_when_peer_slot_races_local_gate(
+    outcome, monkeypatch
+):
+    from ...core.exceptions import PrefillRedirect
+    from ...core.large_prefill import PrefillRoute
+    from ...inference_diagnostics import ChatDiagnostics
+    from ..llm.large_prefill import LargePrefillClient
+
+    gate = PrefillAdmission(PrefillPolicy(max_long=1, timeout_ms=3000))
+    peer = SimpleNamespace(release_chat_reservation=AsyncMock())
+    submit = Mock(side_effect=generate)
+    client = gate._large_prefill = LargePrefillClient(
+        AsyncMock(return_value="skip"), AsyncMock(return_value=peer)
+    )
+    route = PrefillRoute(((0, 1), (1, 1)), "prefix", "reservation")
+    async with gate.admit("first", 655360) as release:
+        record = Mock(return_value=False)
+        monkeypatch.setattr("xinference.model.llm.prefill.record_redirect", record)
+        diagnostics = ChatDiagnostics("private-request", {"replica_index": "0"}, {})
+        queued = gate.submit(
+            "second", 32768, submit, route=route, diagnostics=diagnostics
+        )
+        task = asyncio.create_task(anext(queued))
+        await asyncio.sleep(0)
+        waiter = gate.waiting["second"]
+        waiter.since -= 0.2
+        if outcome == "rpc":
+            client.reselect.side_effect = TimeoutError()
+        client.offer_oldest("xl")
+        if outcome == "late":
+            gate.abort("second")
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        else:
+            # Resolve the peer offer, then change the local state in the same turn.
+            await asyncio.sleep(0)
+            if outcome in ("local", "rpc"):
+                release(655360, 0)
+            elif outcome == "abort":
+                assert gate.abort("second")
+            elif outcome == "cancel":
+                task.cancel()
+            elif outcome in ("hot", "reprice"):
+                gate._reprice(waiter, 32 if outcome == "hot" else 20000)
+                if outcome == "reprice":
+                    release(655360, 0)
+            if outcome == "redirect":
+                with pytest.raises(PrefillRedirect) as ex:
+                    await task
+                assert ex.value.model is peer
+                assert ex.value.reservation_id.startswith("pr-")
+            elif outcome in ("cancel", "abort"):
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+            else:
+                await task
+        await queued.aclose()
+    await asyncio.gather(*client.tasks)
+    stats = gate.xl_metrics()
+    assert stats["xl_prefill_reselect_attempts"] == 1
+    assert stats["xl_prefill_reselect_redirects"] == int(outcome == "redirect")
+    assert stats["xl_prefill_reselect_timeouts"] == int(outcome == "rpc")
+    assert stats["xl_prefill_reselect_rpc_seconds"] >= 0
+    assert record.call_count == int(outcome == "redirect")
+    assert stats["xl_prefill_redirect_log_dropped"] == int(outcome == "redirect")
+    if outcome == "redirect":
+        assert record.call_args.kwargs["xl_active_at_entry"] is True
+        assert record.call_args.kwargs["admission_class"] == "long_cold"
+        assert record.call_args.kwargs["inference_id"] == diagnostics.key
+        assert "private-request" not in str(record.call_args)
+    assert submit.call_count == int(outcome in ("local", "rpc", "hot", "reprice"))
+    assert peer.release_chat_reservation.await_count == int(
+        outcome not in ("rpc", "redirect")
+    )
+    assert not client.waiting and not gate.waiting
+    assert gate.active == gate.pending == gate.short_pending == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("local_busy", [False, True])
+async def test_prefill_transfer_preserves_deadline_and_cannot_redirect_again(
+    local_busy,
+):
+    import time
+
+    from ...core.large_prefill import PrefillRoute
+    from ..llm.large_prefill import LargePrefillClient
+
+    gate = PrefillAdmission(PrefillPolicy(max_long=1, timeout_ms=60000))
+    client = gate._large_prefill = LargePrefillClient(
+        AsyncMock(return_value="skip"), AsyncMock()
+    )
+    submit = Mock(side_effect=generate)
+    async with gate.admit("busy", 32768):
+        route = PrefillRoute(deadline=time.monotonic() + (0.04 if local_busy else -1))
+        stream = gate.submit("moved", 32768 if local_busy else 100, submit, route=route)
+        with pytest.raises(RequestQueueFullError, match="timed out"):
+            await asyncio.wait_for(anext(stream), 0.5)
+        assert not client.waiting and not gate.waiting
+    submit.assert_not_called()
+    assert (
+        gate.xl_stats["target_admissions"] == gate.xl_stats["target_first_outputs"] == 0
+    )
+    assert gate.active == gate.pending == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "total,cached,kind",
+    [
+        (1024, 0, "short"),
+        (32768, 32000, "long_hot"),
+        (32768, 0, "long_cold"),
+        (589824, 0, "xl"),
+    ],
+)
+async def test_prefill_diagnostics_use_local_clocks_and_first_output_once(
+    total, cached, kind
+):
+    import time
+
+    from ...core.large_prefill import PrefillRoute
+    from ...inference_diagnostics import ChatDiagnostics
+
+    gate = PrefillAdmission(PrefillPolicy(timeout_ms=60000))
+    sample = ChatDiagnostics("secret", {}, {})
+    # The source already spent 50s. That time still counts for admission
+    # but must not inflate the target's local wait or first-output latency.
+    route = PrefillRoute(deadline=time.monotonic() + 10)
+    async with gate.admit(
+        "target", total, cached, route=route, diagnostics=sample
+    ) as observe:
+        observe(total, cached, finished=False)
+        observe(total, cached)
+    stats = gate.xl_metrics()
+    assert (
+        stats["xl_prefill_target_admissions"]
+        == stats["xl_prefill_target_first_outputs"]
+        == 1
+    )
+    assert stats["xl_prefill_first_outputs"] == int(kind == "xl")
+    assert stats["xl_prefill_active"] == 0
+    assert sample.fields["prefill_class"] == kind
+    assert (
+        0
+        <= sample.fields["local_admission_ms"]
+        <= sample.fields["local_first_output_ms"]
+        < 10000
+    )
+    assert sample.fields["local_admission_ms"] == round(
+        stats["xl_prefill_target_wait_seconds"] * 1000, 3
+    )
+
+
+@pytest.mark.asyncio
+async def test_xl_terminal_without_tokens_releases_without_counting_first_output():
+    from ...inference_diagnostics import ChatDiagnostics
+
+    async def empty():
+        yield SimpleNamespace(outputs=[], finished=True)
+
+    gate = PrefillAdmission(PrefillPolicy())
+    diagnostics = ChatDiagnostics("secret", {}, {})
+    assert [
+        item async for item in gate.submit("xl", 589824, empty, diagnostics=diagnostics)
+    ]
+    assert gate.xl_stats["started"] == 1
+    assert gate.xl_stats["active"] == gate.xl_stats["first_outputs"] == 0
+    assert "local_first_output_ms" not in diagnostics.fields
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "initial, final, kind, reported",
+    [
+        (None, 31000, "long_hot", True),
+        (31000, 0, "long_cold", True),
+        (31000, None, "long_hot", True),
+        (None, -1, "long_cold", False),
+    ],
+)
+async def test_final_cache_usage_corrects_class_only(initial, final, kind, reported):
+    from ...inference_diagnostics import ChatDiagnostics
+
+    async def generate():
+        yield output(cached=initial)
+        last = output(cached=final)
+        last.finished = True
+        yield last
+
+    gate = PrefillAdmission(PrefillPolicy())
+    ctx = ChatDiagnostics("secret", {}, {})
+    stream = gate.submit("a", 32000, generate, diagnostics=ctx)
+    await anext(stream)
+    first = ctx.fields["local_first_output_ms"]
+    await anext(stream)
+    await stream.aclose()
+    assert ctx.fields["admission_class"] == "long_cold"
+    assert ctx.fields["prefill_class"] == kind
+    assert ctx.fields["prefill_cache_reported"] is reported
+    assert ctx.fields["local_first_output_ms"] == first
+    assert gate.snapshot()["long_prefill_admissions"] == 1

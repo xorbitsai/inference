@@ -446,11 +446,29 @@ msgstr ""
 "로그인 정보를 로컬에서 확인하세요::"
 
 #: ../../source/getting_started/using_docker_compose.rst:46
-msgid "Start Xinference Only (GPU)"
-msgstr "Xinference만 시작하기(GPU)"
+msgid "Start Xinference with monitoring (GPU)"
+msgstr "모니터링과 함께 Xinference 시작하기(GPU)"
 
 #: ../../source/getting_started/using_docker_compose.rst:48
-msgid ""
-"Use the base Compose file to start just Xinference with all GPUs of the "
-"host."
-msgstr "기본 Compose 파일을 사용하면 호스트의 모든 GPU로 Xinference만 시작합니다."
+msgid "The base Compose file starts Xinference with all host GPUs, Prometheus and Grafana. Use the Xinference image that matches this Compose release."
+msgstr "기본 Compose 파일은 호스트의 모든 GPU를 사용하는 Xinference와 Prometheus, Grafana를 시작합니다. 이 Compose 릴리스에 맞는 Xinference 이미지를 사용하세요."
+
+#: ../../source/getting_started/using_docker_compose.rst:63
+msgid "After signing in, open **Monitoring Center**. Allow up to a minute for the first samples. Users with ``monitor:view`` can view the dashboards through Xinference. Only the Xinference port is published. Model and router charts need corresponding traffic."
+msgstr "로그인한 후 **모니터링 센터** 를 엽니다. 첫 데이터 수집에는 최대 1분이 걸릴 수 있습니다. ``monitor:view`` 권한이 있는 사용자는 Xinference에서 대시보드를 볼 수 있습니다. Xinference 포트만 외부에 공개됩니다. 모델 및 라우터 차트에는 해당 요청 트래픽이 필요합니다."
+
+#: ../../source/getting_started/using_docker_compose.rst:65
+msgid "Built-in dashboards follow the Web UI language and support English, Simplified Chinese, Japanese and Korean. They fall back to English for other languages. To choose the Prometheus alert language for all users, set ``XINFERENCE_ALERT_LANGUAGE`` in ``.env`` to ``en`` (default), ``zh-CN``, ``ja`` or ``ko``. For offline deployments, also transfer the images listed by ``docker compose config --images``. Use ``XINFERENCE_PROMETHEUS_IMAGE`` and ``XINFERENCE_GRAFANA_IMAGE`` to select local mirrors."
+msgstr "기본 대시보드는 Web UI 언어에 따라 영어, 중국어 간체, 일본어 또는 한국어로 표시됩니다. 그 외 언어에는 영어가 사용됩니다. 모든 사용자에게 공통으로 적용할 Prometheus 알림 언어를 지정하려면 ``.env`` 에서 ``XINFERENCE_ALERT_LANGUAGE`` 를 ``en`` (기본값), ``zh-CN`` , ``ja`` 또는 ``ko`` 로 설정하세요. 오프라인 배포 시 ``docker compose config --images`` 에 표시되는 이미지도 전송하세요. ``XINFERENCE_PROMETHEUS_IMAGE`` 및 ``XINFERENCE_GRAFANA_IMAGE`` 로 로컬 미러를 지정할 수 있습니다."
+
+#: ../../source/getting_started/using_docker_compose.rst:67
+msgid "After changing the alert language or rules, run ``docker compose up -d --force-recreate prometheus`` to load the updated rules."
+msgstr "알림 언어나 규칙을 변경한 후 ``docker compose up -d --force-recreate prometheus`` 명령으로 새 규칙을 불러오세요."
+
+#: ../../source/getting_started/using_docker_compose.rst:143
+msgid "Pin Xinference and the PyPI mirror to the **same release tag** in ``.env`` so the wheels match the model and engine dependencies. Use the Prometheus and Grafana image tags from the Compose file or their local equivalents."
+msgstr "모델 및 엔진 의존성에 맞는 wheel을 사용하도록 ``.env`` 에서 Xinference와 PyPI 미러에 **동일한 릴리스 태그** 를 지정하세요. Prometheus와 Grafana에는 Compose 파일의 이미지 태그 또는 이에 해당하는 로컬 이미지를 사용하세요."
+
+#: ../../source/getting_started/using_docker_compose.rst:152
+msgid "Run ``docker compose --profile offline config --images`` with the same Compose overrides you plan to deploy. Transfer every listed image, including Prometheus and Grafana, to the offline host using ``docker save`` and ``docker load``."
+msgstr "배포 시 사용할 Compose 재정의 파일로 ``docker compose --profile offline config --images`` 명령을 실행하세요. ``docker save`` 및 ``docker load`` 명령으로 Prometheus와 Grafana를 포함하여 목록의 모든 이미지를 오프라인 호스트에 전송하세요."

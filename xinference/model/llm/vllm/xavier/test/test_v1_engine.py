@@ -32,6 +32,7 @@ class LegacyKVTransferConfig(KVTransferConfig032):
 
 @pytest.fixture
 def engine(monkeypatch):
+    monkeypatch.delenv("XINFERENCE_XAVIER_ASYNC_SNAPSHOT_THRESHOLD_MIB", raising=False)
     # Record the original state even when absent, before engine.py sets it.
     monkeypatch.setenv("VLLM_WORKER_MULTIPROC_METHOD", "test")
     monkeypatch.delenv("VLLM_WORKER_MULTIPROC_METHOD")
@@ -572,20 +573,34 @@ def hybrid_prefix_config():
 
 @pytest.mark.parametrize("tp, pp", [(1, 1), (2, 1), (1, 2)])
 @pytest.mark.parametrize("flag", ["autoscaling_lmcache", "native_scale_in"])
+@pytest.mark.parametrize(
+    "runtime, architecture",
+    [
+        ("0.34.0", None),
+        ("0.34.0", "Qwen3_5ForConditionalGeneration"),
+        ("0.36.0+cu130", "Qwen4MoeForConditionalGeneration"),
+    ],
+)
 def test_replica_handoff_uses_only_shared_offload(
-    engine, hybrid_prefix_config, monkeypatch, tp, pp, flag
+    engine, hybrid_prefix_config, monkeypatch, tp, pp, flag, runtime, architecture
 ):
     module, factory = engine
-    module.VLLM_VERSION = "0.34.0"
+    module.VLLM_VERSION = runtime
     executors = SimpleNamespace(
-        ScaleInMultiprocExecutor=object(), ScaleInUniProcExecutor=object()
+        ScaleInMultiprocExecutor=object(),
+        ScaleInUniProcExecutor=object(),
+        QWEN_HYBRID_ARCHITECTURES=(architecture,),
     )
     monkeypatch.setattr(module, "import_module", lambda _: executors)
     args = SimpleNamespace(
         tensor_parallel_size=tp,
         pipeline_parallel_size=pp,
         create_model_config=lambda: SimpleNamespace(
-            is_hybrid=False, compute_hash=lambda: "model-hash"
+            architecture=architecture,
+            is_hybrid=bool(architecture),
+            is_multimodal_model=True,
+            multimodal_config=SimpleNamespace(language_model_only=True),
+            compute_hash=lambda: "model-hash",
         ),
     )
     config = {
@@ -597,6 +612,10 @@ def test_replica_handoff_uses_only_shared_offload(
 
     assert args.enable_prefix_caching is True
     assert args.shutdown_timeout > 0
+    if architecture and runtime == "0.34.0":
+        assert args.mamba_cache_mode == "align"
+    else:
+        assert not hasattr(args, "mamba_cache_mode")
     assert args.distributed_executor_backend is (
         executors.ScaleInMultiprocExecutor
         if tp * pp > 1
@@ -605,6 +624,8 @@ def test_replica_handoff_uses_only_shared_offload(
     transfer = args.kv_transfer_config
     assert transfer.kv_connector == "OffloadingConnector"
     assert transfer.kv_load_failure_policy == "recompute"
+    if runtime.startswith("0.36"):
+        assert transfer.kv_connector_extra_config["spec_name"] == "PaddedTieringSpec"
     assert (
         transfer.kv_connector_extra_config["xavier_scale_in_path"] == "/test/scale-in"
     )
@@ -613,6 +634,60 @@ def test_replica_handoff_uses_only_shared_offload(
     assert tier["model_hash"] == "model-hash"
     assert tier.get("native_scale_in", False) == (flag == "native_scale_in")
     factory.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "runtime, architecture, text_only, overrides, error",
+    [
+        ("0.34.0", "OtherHybrid", True, {}, "supported Qwen"),
+        (
+            "0.36.0",
+            "Qwen4ExpForConditionalGeneration",
+            True,
+            {},
+            r"requires Qwen4MoeForConditionalGeneration .*Qwen4-35B-A3B.*0\.34\.x",
+        ),
+        ("0.34.0", "Qwen3_5MoeForCausalLM", False, {}, "language_model_only"),
+        (
+            "0.34.0",
+            "Qwen3_5MoeForCausalLM",
+            True,
+            {"disable_hybrid_kv_cache_manager": True},
+            "HMA",
+        ),
+        ("0.34.0", "Qwen3_5MoeForCausalLM", True, {"mamba_cache_mode": "all"}, "align"),
+    ],
+)
+def test_hybrid_handoff_rejects_incompatible_layout(
+    engine,
+    hybrid_prefix_config,
+    monkeypatch,
+    runtime,
+    architecture,
+    text_only,
+    overrides,
+    error,
+):
+    module, factory = engine
+    module.VLLM_VERSION = runtime
+    monkeypatch.setattr(
+        module,
+        "import_module",
+        lambda _: SimpleNamespace(QWEN_HYBRID_ARCHITECTURES=("Qwen3_5MoeForCausalLM",)),
+    )
+    model = SimpleNamespace(
+        architecture=architecture,
+        is_hybrid=True,
+        is_multimodal_model=True,
+        multimodal_config=SimpleNamespace(language_model_only=text_only),
+    )
+    with pytest.raises(ValueError, match=error) as exc:
+        module.XavierEngine.from_engine_args(
+            SimpleNamespace(create_model_config=lambda: model, **overrides),
+            xavier_config={**hybrid_prefix_config, "native_scale_in": True},
+        )
+    assert "replica kv handoff" in str(exc.value).lower()
+    factory.assert_not_called()
 
 
 def test_scale_in_checkpoint_identity_survives_local_path_changes(
@@ -659,7 +734,11 @@ def test_scale_in_checkpoint_identity_survives_local_path_changes(
     [
         ("0.31.0", {}, "requires vLLM >= 0.34.0"),
         ("0.33.0", {}, "requires vLLM >= 0.34.0"),
-        ("0.35.0", {}, "requires vLLM >= 0.34.0, < 0.35"),
+        (
+            "0.35.0",
+            {},
+            r"0\.34\.0, < 0\.35 or vLLM 0\.36\.0 for Qwen4MoeForConditionalGeneration",
+        ),
         ("0.35.0rc1", {}, "requires vLLM >= 0.34.0, < 0.35"),
         ("0.34.0", {"enable_prefix_caching": False}, "requires prefix caching"),
         ("0.34.0", {"data_parallel_size": 2}, "DP=PCP=DCP=1"),
@@ -738,8 +817,9 @@ def test_hybrid_prefix_rejects_incompatible_args(
         ),
         **overrides,
     )
-    with pytest.raises(ValueError, match=error):
+    with pytest.raises(ValueError, match=error) as exc:
         module.XavierEngine.from_engine_args(args, xavier_config=hybrid_prefix_config)
+    assert "Xavier hybrid prefix sharing" in str(exc.value)
     factory.assert_not_called()
 
 
@@ -907,3 +987,93 @@ def test_xavier_prebuilds_tokenizers_only_for_supported_tp_lmcache(engine, monke
     config["renderer_num_workers"] = 1
     module.configure_tokenizer_pool(config, xavier)
     assert config["renderer_num_workers"] == 1
+
+
+@pytest.mark.parametrize(
+    "version,limit,expected",
+    [
+        ("0.34.0", None, sys.maxsize),
+        ("0.35.0", None, 1),
+        ("0.35.0", 0, None),
+        ("0.35.0", 1, 1),
+        ("0.35.0", 4, 4),
+    ],
+)
+def test_snapshot_receive_budget(engine, monkeypatch, version, limit, expected):
+    module, factory = engine
+    module.VLLM_VERSION = version
+    monkeypatch.setattr(module.sys, "platform", "linux")
+    args = SimpleNamespace(
+        tensor_parallel_size=1,
+        max_num_inflight_kv_loads=limit,
+        create_model_config=lambda: SimpleNamespace(is_hybrid=False),
+    )
+    config = {"role": "hybrid", "rank": 1, "world_size": 3}
+    module.XavierEngine.from_engine_args(args, xavier_config=config)
+    factory.assert_called_once()
+    assert args.max_num_inflight_kv_loads == expected
+
+
+@pytest.mark.parametrize(
+    "value,limit,expected",
+    [
+        (None, None, None),
+        ("0", None, 0),
+        ("32", None, 32 << 20),
+        ("64", 1, 64 << 20),
+        ("bad", 4, None),
+    ],
+)
+def test_snapshot_threshold_env(engine, monkeypatch, value, limit, expected):
+    module, _ = engine
+    module.VLLM_VERSION = "0.35.0"
+    monkeypatch.setattr(module.sys, "platform", "linux")
+    key = "XINFERENCE_XAVIER_ASYNC_SNAPSHOT_THRESHOLD_MIB"
+    if value is not None:
+        monkeypatch.setenv(key, value)
+    args = SimpleNamespace(
+        max_num_inflight_kv_loads=limit,
+        create_model_config=lambda: SimpleNamespace(is_hybrid=False),
+    )
+    config = {"role": "hybrid", "rank": 1, "world_size": 3}
+    module.XavierEngine.from_engine_args(args, xavier_config=config)
+    monkeypatch.setenv(key, "123")
+    extra = args.kv_transfer_config.kv_connector_extra_config["xavier_config"]
+    assert extra.get("async_snapshot_threshold_bytes") == expected
+    assert "async_snapshot_threshold_bytes" not in config
+
+
+@pytest.mark.parametrize("value", ["", "-1", "1.5", "32MiB"])
+def test_invalid_snapshot_threshold_env(engine, monkeypatch, value):
+    module, factory = engine
+    module.VLLM_VERSION = "0.35.0"
+    monkeypatch.setattr(module.sys, "platform", "linux")
+    key = "XINFERENCE_XAVIER_ASYNC_SNAPSHOT_THRESHOLD_MIB"
+    monkeypatch.setenv(key, value)
+    args = SimpleNamespace(
+        max_num_inflight_kv_loads=None,
+        create_model_config=lambda: SimpleNamespace(is_hybrid=False),
+    )
+    with pytest.raises(ValueError, match=key):
+        module.XavierEngine.from_engine_args(args, xavier_config={"world_size": 3})
+    factory.assert_not_called()
+
+
+@pytest.mark.parametrize("with_cpu", [True, False])
+def test_hybrid_v035_keeps_native_executor(engine, hybrid_prefix_config, with_cpu):
+    module, _ = engine
+    module.VLLM_VERSION = "0.35.0"
+    args = SimpleNamespace(
+        create_model_config=lambda: SimpleNamespace(
+            is_hybrid=True, is_multimodal_model=False, compute_hash=lambda: "model"
+        ),
+        prefix_match_unit=None,
+        distributed_executor_backend="uni",
+    )
+    config = dict(role="hybrid", gpu_cache_bytes=0, world_size=3)
+    if with_cpu:
+        config.update(hybrid_prefix_config)
+    module.XavierEngine.from_engine_args(args, xavier_config=config)
+    assert args.distributed_executor_backend == "uni"
+    assert args.prefix_match_unit is None
+    assert not hasattr(args, "mamba_cache_mode")

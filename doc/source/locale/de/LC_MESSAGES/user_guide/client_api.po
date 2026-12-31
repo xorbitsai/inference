@@ -71,6 +71,21 @@ msgstr ""
 msgid "Xinference Client"
 msgstr "Xinference Client"
 
+#: ../../source/user_guide/client_api.rst:81
+msgid ""
+"On HTTP failures, synchronous and asynchronous ``chat`` (before streaming "
+"begins), ``list_models``, ``get_model``, and ``describe_model`` raise "
+"``xinference.client.restful.XinferenceAPIError``, a ``RuntimeError`` "
+"subclass. Read ``status_code``, ``code``, and "
+"``headers.get(\"Retry-After\")`` to handle throttling."
+msgstr ""
+"Bei HTTP-Fehlern lösen die synchronen und asynchronen ``chat``-Aufrufe "
+"(bevor das Streaming beginnt), ``list_models``, ``get_model`` und "
+"``describe_model`` ``xinference.client.restful.XinferenceAPIError`` aus. "
+"Diese Ausnahme ist eine Unterklasse von ``RuntimeError``. Lesen Sie "
+"``status_code``, ``code`` und ``headers.get(\"Retry-After\")``, um "
+"Drosselung zu behandeln."
+
 #: ../../source/user_guide/client_api.rst:65
 #: ../../source/user_guide/client_api.rst:215
 #: ../../source/user_guide/client_api.rst:278

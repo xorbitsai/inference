@@ -1622,6 +1622,13 @@ class DiffusionModel(SDAPIDiffusionModelMixin):
                 # /v1/images/edits sends an empty size to keep the input's size.
                 kwargs["width"], kwargs["height"] = image.size
 
+        # Match the VAE's input channels, e.g. an RGBA or grayscale PNG
+        # upload must become RGB for a 3-channel VAE.
+        if self._model_expects_four_channel_input(model):
+            image = self._ensure_four_channel_image(image, model)
+        else:
+            image = self._ensure_three_channel_image(image)
+
         if padding_image_to_multiple := kwargs.pop("padding_image_to_multiple", None):
             # Model like SD3 inpainting requires image's height and width is times of 16
             # padding the image if specified

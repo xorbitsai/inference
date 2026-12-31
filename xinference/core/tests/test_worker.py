@@ -33,7 +33,7 @@ import pytest_asyncio
 import xoscar as xo
 from xoscar import MainActorPoolType, create_actor_pool, get_pool_config
 
-from ...model.core import VirtualEnvSettings
+from ...model.core import OnlineVirtualEnvRecipe, VirtualEnvSettings
 from .. import supervisor as supervisor_module
 from .. import system_settings_store as system_settings_store_module
 from .. import worker as worker_module
@@ -1410,11 +1410,7 @@ def test_prepare_virtual_env_vllm_request_find_links_are_isolated(
     [
         ("Transformers", "transformers>=5.25.0"),
         ("vLLM", "vllm==0.35.0"),
-        (
-            "SGLang",
-            "sglang @ https://github.com/sgl-project/sglang/archive/"
-            "2b71d22d6a0acd96b045d87c8e71de2c1cc9a4a7.zip#subdirectory=python",
-        ),
+        ("SGLang", "sglang==1.0.1"),
     ],
     ids=["transformers", "vllm", "sglang"],
 )
@@ -1440,16 +1436,14 @@ def test_prepare_minicpm5_virtual_env_engine_sources(
     monkeypatch.setattr(
         worker_module, "XINFERENCE_VIRTUAL_ENV_OFFLINE_INSTALL", offline
     )
-    monkeypatch.setattr(
-        worker_module,
-        "get_pip_config_args",
-        lambda: (
-            {"index_url": index_url, "find_links": [str(inherited_wheels)]}
-            if index_url
-            else {}
-        ),
-    )
-    monkeypatch.setattr("xoscar.virtualenv.platform.get_cuda_version", lambda: "13.2")
+    pip_config = {}
+    if index_url:
+        pip_config = {"index_url": index_url, "find_links": [str(inherited_wheels)]}
+    if offline:
+        # The bundled pip.conf overrides the engine's public CUDA index too.
+        pip_config["extra_index_url"] = index_url
+    monkeypatch.setattr(worker_module, "get_pip_config_args", lambda: pip_config)
+    monkeypatch.setattr("xoscar.virtualenv.platform.get_cuda_version", lambda: "13.0")
     monkeypatch.setattr(WorkerActor, "_is_cuda_device_available", lambda: False)
 
     manager = DummyVirtualEnvManager()
@@ -1462,47 +1456,37 @@ def test_prepare_minicpm5_virtual_env_engine_sources(
         "virtual_env_find_links": [str(source_dir)],
     }
 
-    if offline and engine != "Transformers":
-        with pytest.raises(ValueError, match="requires online installation") as error:
-            WorkerActor._prepare_virtual_env(manager, settings, None, **launch_kwargs)
+    WorkerActor._prepare_virtual_env(manager, settings, None, **launch_kwargs)
 
-        reason = original_settings["online_only_engines"][engine.lower()]["reason"]
-        assert model_name in str(error.value)
-        assert engine.lower() in str(error.value).lower()
-        assert reason in str(error.value)
-        assert manager.calls == []
-    else:
-        WorkerActor._prepare_virtual_env(manager, settings, None, **launch_kwargs)
-
-        [(packages, kwargs)] = manager.calls
-        assert package in packages
-        assert kwargs["index_url"] == index_url
-        assert "online_only_engines" not in kwargs
-        expected_find_links = [str(source_dir.resolve())]
-        if index_url:
-            expected_find_links.append(str(inherited_wheels))
-        assert sorted(kwargs["find_links"]) == sorted(expected_find_links)
-
+    [(packages, kwargs)] = manager.calls
+    assert package in packages
+    assert kwargs["index_url"] == index_url
+    if offline:
+        assert kwargs["extra_index_url"] == index_url
+    assert "online_only_engines" not in kwargs
+    expected_find_links = [str(source_dir.resolve())]
+    if index_url:
+        expected_find_links.append(str(inherited_wheels))
+    assert sorted(kwargs["find_links"]) == sorted(expected_find_links)
     assert settings.dict() == original_settings
 
 
 @pytest.mark.parametrize("engine", ["vLLM", "SGLang"])
-@pytest.mark.parametrize("replace_engine", [True, False])
-def test_prepare_minicpm5_virtual_env_offline_named_wheel(
-    tmp_path, monkeypatch, engine, replace_engine
+@pytest.mark.parametrize("override", ["engine", "unrelated", None])
+def test_prepare_virtual_env_online_only_engine_named_wheel(
+    tmp_path, monkeypatch, engine, override
 ):
-    from ...model.llm.llm_family import match_llm
-
-    model_name = "MiniCPM5-15B-A2.5B"
-    family = match_llm(model_name, "pytorch", 15, "none", "modelscope")
-    assert family is not None
-    assert family.virtualenv is not None
+    model_name = "online-only-model"
+    reason = "The nightly wheel is unavailable in the mirror."
+    requirement = f"{engine.lower()}==1.0.0.dev1"
     private_index = "http://xinference-pypiserver:8080/simple"
-    monkeypatch.setattr(worker_module, "XINFERENCE_VIRTUAL_ENV_OFFLINE_INSTALL", True)
-    monkeypatch.setattr(
-        worker_module, "get_pip_config_args", lambda: {"index_url": private_index}
+    settings = VirtualEnvSettings(
+        packages=[requirement],
+        online_only_engines={engine.lower(): OnlineVirtualEnvRecipe(reason=reason)},
+        inherit_pip_config=False,
+        index_url=private_index,
     )
-    monkeypatch.setattr("xoscar.virtualenv.platform.get_cuda_version", lambda: "13.2")
+    monkeypatch.setattr(worker_module, "XINFERENCE_VIRTUAL_ENV_OFFLINE_INSTALL", True)
     monkeypatch.setattr(WorkerActor, "_is_cuda_device_available", lambda: False)
     monkeypatch.setattr(
         "xinference.core.virtual_env_manager.XINFERENCE_VIRTUAL_ENV_FIND_LINKS_ALLOWED_ROOTS",
@@ -1511,36 +1495,36 @@ def test_prepare_minicpm5_virtual_env_offline_named_wheel(
 
     wheel_dir = tmp_path / "wheels"
     wheel_dir.mkdir()
-    package = engine.lower() if replace_engine else "unrelated"
-    wheel = wheel_dir / f"{package}-1.0.0-py3-none-any.whl"
-    wheel.touch()
-    replacement = f"{package} @ {wheel.as_uri()}"
+    overrides = []
+    if override:
+        package = engine.lower() if override == "engine" else override
+        wheel = wheel_dir / f"{package}-1.0.0-py3-none-any.whl"
+        wheel.touch()
+        overrides.append(f"{package} @ {wheel.as_uri()}")
     manager = DummyVirtualEnvManager()
     manager.env_path = str(tmp_path / "venv")
     launch_kwargs = {
         "model_engine": engine,
         "model_name": model_name,
-        "architectures": family.architectures,
-        "model_format": "pytorch",
         "virtual_env_find_links": [str(wheel_dir)],
     }
 
-    if not replace_engine:
-        with pytest.raises(ValueError, match="requires online installation"):
+    if override != "engine":
+        with pytest.raises(ValueError, match="requires online installation") as error:
             WorkerActor._prepare_virtual_env(
-                manager, family.virtualenv, [replacement], **launch_kwargs
+                manager, settings, overrides, **launch_kwargs
             )
+        assert model_name in str(error.value)
+        assert engine.lower() in str(error.value).lower()
+        assert reason in str(error.value)
         assert manager.calls == []
         return
 
-    WorkerActor._prepare_virtual_env(
-        manager, family.virtualenv, [replacement], **launch_kwargs
-    )
+    WorkerActor._prepare_virtual_env(manager, settings, overrides, **launch_kwargs)
 
     [(packages, kwargs)] = manager.calls
-    assert replacement in packages
-    assert "vllm==0.35.0" not in packages
-    assert all("github.com/sgl-project" not in spec for spec in packages)
+    assert overrides[0] in packages
+    assert requirement not in packages
     assert kwargs["index_url"] == private_index
     assert kwargs["find_links"] == [str(wheel_dir.resolve())]
 
@@ -1725,6 +1709,173 @@ async def test_launch_wemm_omni_installs_default_engine_requirements(
         (venv_path / ".xinference_setup_done").read_text(encoding="utf-8")
     )
     assert setup["model_engine"] == expected_engine
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "model_type,model_name",
+    [("embedding", "bge-m3"), ("rerank", "bge-reranker-v2-m3")],
+)
+@pytest.mark.parametrize(
+    "model_format,quantization,model_engine,expected_engine,expected_package",
+    [
+        (None, None, None, "sentence_transformers", "sentence_transformers"),
+        ("ggufv2", None, None, "llama.cpp", "xllamacpp"),
+        (None, "Q4_K_M", None, "llama.cpp", "xllamacpp"),
+        (
+            None,
+            None,
+            "sentence_transformers",
+            "sentence_transformers",
+            "sentence_transformers",
+        ),
+    ],
+)
+async def test_launch_embedding_rerank_installs_default_engine_requirements(
+    tmp_path,
+    monkeypatch,
+    model_type,
+    model_name,
+    model_format,
+    quantization,
+    model_engine,
+    expected_engine,
+    expected_package,
+):
+    from ...model.core import create_model_instance
+
+    if model_type == "embedding":
+        from ...model.embedding import generate_engine_config_by_model_name
+        from ...model.embedding.embed_family import BUILTIN_EMBEDDING_MODELS as BUILTIN
+        from ...model.embedding.embed_family import EMBEDDING_ENGINES as ENGINES
+    else:
+        from ...model.rerank import generate_engine_config_by_model_name
+        from ...model.rerank.rerank_family import BUILTIN_RERANK_MODELS as BUILTIN
+        from ...model.rerank.rerank_family import RERANK_ENGINES as ENGINES
+
+    manager = DummyVirtualEnvManager()
+    manager.get_python_path = lambda: None
+    launch_args = {}
+    monkeypatch.setattr("xinference.constants.XINFERENCE_ENABLE_VIRTUAL_ENV", True)
+    engines = {}
+    generate_engine_config_by_model_name(BUILTIN[model_name][0], engines)
+    monkeypatch.setitem(ENGINES, model_name, engines[model_name])
+    monkeypatch.setattr(worker_module, "XINFERENCE_VIRTUAL_ENV_DIR", str(tmp_path))
+    monkeypatch.setattr(worker_module, "XINFERENCE_VIRTUAL_ENV_OFFLINE_INSTALL", False)
+    monkeypatch.setattr(worker_module, "get_pip_config_args", lambda: {})
+    monkeypatch.setattr("xoscar.virtualenv.platform.get_cuda_version", lambda: None)
+
+    def create_venv(enabled, name, path, cancel_event):
+        manager.env_path = path
+        Path(path).mkdir(parents=True)
+        return manager
+
+    async def download_model(**kwargs):
+        launch_args.update(kwargs["download_info"].payload)
+        model = create_model_instance(
+            kwargs["operation_uid"],
+            kwargs["model_type"],
+            kwargs["model_name"],
+            kwargs["model_engine"],
+            kwargs["model_format"],
+            quantization=kwargs["quantization"],
+            download_hub=kwargs["download_hub"],
+            model_path=kwargs["model_path"],
+            **kwargs["model_kwargs"],
+        )
+        return model, SimpleNamespace(cancelled=False)
+
+    class StopBeforeSubpool(Exception):
+        pass
+
+    worker = WorkerActor("test", None, SimpleNamespace(), gpu_devices=[])
+    worker.address = "127.0.0.1:0"
+    monkeypatch.setattr(worker, "get_supervisor_ref", AsyncMock())
+    monkeypatch.setattr(worker, "_create_virtual_env_manager", create_venv)
+    monkeypatch.setattr(worker, "_get_progressor", AsyncMock(return_value=Mock()))
+    monkeypatch.setattr(worker, "_download_model_files", download_model)
+    monkeypatch.setattr(
+        worker, "_spawn_subpool", AsyncMock(side_effect=StopBeforeSubpool)
+    )
+
+    with pytest.raises(StopBeforeSubpool):
+        await worker.launch_builtin_model(
+            model_uid=f"{model_type}-0",
+            model_name=model_name,
+            model_size_in_billions=None,
+            model_format=model_format,
+            quantization=quantization,
+            model_engine=model_engine,
+            model_type=model_type,
+            n_gpu=None,
+            download_hub="huggingface",
+            model_path=str(tmp_path),
+            enable_virtual_env=True,
+        )
+
+    [(packages, variables)] = manager.calls
+    assert any(package.startswith(expected_package) for package in packages)
+    assert variables["engine"] == variables["model_engine"] == expected_engine
+    assert launch_args["model_engine"] == expected_engine
+    assert Path(manager.env_path).parent == (
+        tmp_path / "v4" / model_name / expected_engine
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "model_type,model_name",
+    [("embedding", "bge-m3"), ("rerank", "bge-reranker-v2-m3")],
+)
+async def test_launch_embedding_rerank_probes_hub_off_event_loop(
+    tmp_path, monkeypatch, model_type, model_name
+):
+    import inspect
+    import threading
+
+    from ...model import utils as model_utils
+
+    monkeypatch.setenv(model_utils.XINFERENCE_ENV_MODEL_SRC, "auto")
+    monkeypatch.setattr(model_utils, "_auto_detected_hub", None)
+    monkeypatch.setattr(model_utils, "_hf_offline_mode_enabled", lambda: False)
+    monkeypatch.setattr(model_utils, "_uses_environment_proxy", lambda url: False)
+    probe_threads = []
+
+    def probe(url, timeout):
+        probe_threads.append(threading.get_ident())
+        return True
+
+    monkeypatch.setattr(model_utils, "_is_hub_endpoint_reachable", probe)
+    captured = {}
+
+    class EarlyLaunchStop(Exception):
+        pass
+
+    def capture_launch_args(model_type, model_name, envs, launch_args):
+        captured["model_engine"] = launch_args["model_engine"]
+        raise EarlyLaunchStop
+
+    monkeypatch.setattr(
+        worker_module, "_inject_jina_v3_allocator_env", capture_launch_args
+    )
+    launch_builtin_model = inspect.unwrap(WorkerActor.launch_builtin_model)
+
+    with pytest.raises(EarlyLaunchStop):
+        await launch_builtin_model(
+            SimpleNamespace(),
+            model_uid=f"{model_type}-0",
+            model_name=model_name,
+            model_size_in_billions=None,
+            model_format=None,
+            quantization=None,
+            model_engine=None,
+            model_type=model_type,
+            model_path=str(tmp_path),
+        )
+
+    assert captured["model_engine"] == "sentence_transformers"
+    assert probe_threads
+    assert threading.get_ident() not in probe_threads
 
 
 @pytest.mark.asyncio

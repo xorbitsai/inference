@@ -47,6 +47,7 @@ from ..qwen4 import QWEN4_MOE_ARCHITECTURE
 from ..utils import (
     CHAT_TEMPLATE_TOOL_PARSER_GROUPS,
     ChatModelMixin,
+    strip_empty_stop_strings,
     with_prompt_reasoning,
 )
 from .utils import (
@@ -164,8 +165,8 @@ class PytorchModel(LLM):
             generate_config["max_tokens"] = XINFERENCE_MAX_TOKENS  # type: ignore
         # An empty stop matches every output at offset zero.
         stop = generate_config.get("stop")
-        if isinstance(stop, list):
-            generate_config["stop"] = [item for item in stop if item != ""]
+        if isinstance(stop, (str, list)):
+            generate_config["stop"] = strip_empty_stop_strings(stop)  # type: ignore
         generate_config["model"] = self.model_uid
         return generate_config
 
@@ -1282,7 +1283,8 @@ class PytorchChatModel(PytorchModel, ChatModelMixin):
         if llm_family.has_architecture("MuseSparkForConditionalGeneration"):
             return False, "Use vLLM or SGLang for Muse-Spark-Open"
         if llm_family.has_architecture(
-            "KimiK3ForConditionalGeneration", "KimiK31ForConditionalGeneration"
+            "KimiK3ForConditionalGeneration",
+            "KimiK31ForConditionalGeneration",
         ):
             return (
                 False,

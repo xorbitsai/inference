@@ -210,6 +210,42 @@ class TestCompactLiveShardQueries:
         assert not tracker._live_shard_locations
         assert not tracker._live_shard_offers.get(1)
 
+    def test_history_delta_preserves_live_offers_and_host_fallbacks(self):
+        tracker = VLLMBlockTracker()
+        tracker.register_snapshot_blocks(0, [11, 22], 3)
+        tracker.publish_live_shard_rows(1, "live", [11, 33])
+        version = tracker.replace_retained_shard_rows(1, [11, 22])
+        updated = tracker.update_retained_shard_rows(1, version, [33, 44], [11, 22])
+        assert updated and updated != version
+        # Removing 11 from history must leave its live ticket intact. Revoking
+        # that ticket later must keep the newly retained copy of 33.
+        assert tracker._live_shard_masks == {11: 2, 33: 2, 44: 2}
+        tracker.revoke_live_shard_rows(1, "live")
+        keys = [(11, 0), (22, 1), (33, 2), (44, 3)]
+        hits, fallback = tracker.query_live_shard_blocks_compact(2, keys)
+        assert _expand_compact(keys, hits) == {
+            1: {(33, 33, 2), (44, 44, 3)},
+            3: {(11, 11, 0), (22, 22, 1)},
+        }
+        assert fallback == {33: 1, 44: 1}
+
+    def test_history_delta_requires_the_last_acknowledged_snapshot(self):
+        tracker = VLLMBlockTracker()
+        initial = tracker.replace_retained_shard_rows(1, [11, 22])
+        current = tracker.update_retained_shard_rows(1, initial, [33], [11])
+        assert current
+        # A late RPC cannot undo a later update, even across a full refresh
+        # or when the same rank is assigned to a new worker.
+        assert tracker.update_retained_shard_rows(1, initial, [44], [22]) is None
+        assert tracker._live_shard_masks == {22: 2, 33: 2}
+        replaced = tracker.replace_retained_shard_rows(1, [55])
+        assert tracker.update_retained_shard_rows(1, current, [66], [55]) is None
+        assert tracker._live_shard_masks == {55: 2}
+        tracker.unregister_rank(1)
+        tracker.register_rank(1)
+        assert tracker.update_retained_shard_rows(1, replaced, [11], []) is None
+        assert not tracker._live_shard_masks
+
     def test_live_queries_restore_own_snapshots(self):
         tracker = VLLMBlockTracker()
         # 11: only the caller's snapshot. 22: the caller's snapshot backs a

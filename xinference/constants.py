@@ -304,6 +304,18 @@ XINFERENCE_SYSTEM_SETTINGS_PATH = os.environ.get(
 
 XINFERENCE_PD_LOAD_ROUTING = parse_env_bool("XINFERENCE_PD_LOAD_ROUTING", True)
 XINFERENCE_PREFILL_ROUTING = parse_env_bool("XINFERENCE_PREFILL_ROUTING", True)
+
+
+def xl_prefill_routing_enabled() -> bool:
+    return parse_env_bool("XINFERENCE_XL_PREFILL_ROUTING", default=True)
+
+
+def xl_prefill_reselect_enabled() -> bool:
+    return xl_prefill_routing_enabled() and parse_env_bool(
+        "XINFERENCE_XL_PREFILL_RESELECT", default=True
+    )
+
+
 XINFERENCE_TOKEN_ROUTER_ENABLED = parse_env_bool(
     "XINFERENCE_TOKEN_ROUTER_ENABLED", True
 )

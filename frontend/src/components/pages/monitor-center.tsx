@@ -15,7 +15,9 @@ import { useGlobal } from '@/contexts/global-context';
 import { useI18n } from '@/contexts/i18n-context';
 import { MONITOR_DASHBOARD_TABS, REFRESH, TIME_RANGES } from '@/constants/monitor';
 import { useMenuAuth } from '@/hooks/use-menu-auth';
+import { resolveMonitorDashboard } from '@/lib/monitor-dashboard';
 import { cn } from '@/lib/utils';
+import request from '@/lib/request';
 import { MonitorConfigDialog } from './monitor-config-dialog';
 
 type TimeRangeValue = {
@@ -178,7 +180,7 @@ function TimeRangePicker({
 const MonitorCenter = () => {
   const { clusterUIConfig, globalReady, fetchGlobalAfterAuth, clusterAuth } = useGlobal();
   const { isAdmin } = useMenuAuth();
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const { theme } = useTheme();
   const [timeRange, setTimeRange] = useState<TimeRangeValue>(DEFAULT_TIME_RANGE);
   const [grafanaRefresh, setGrafanaRefresh] = useState(DEFAULT_GRAFANA_REFRESH);
@@ -187,6 +189,50 @@ const MonitorCenter = () => {
   const [activeTab, setActiveTab] = useState<string>('overview');
   const [configOpen, setConfigOpen] = useState(false);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  // An iframe cannot send the Web UI's Authorization header. Only the bundled
+  // same-origin proxy needs a temporary, path-scoped browser session.
+  const bundled = clusterUIConfig.grafana_bundled;
+  const [sessionReady, setSessionReady] = useState<boolean | null>(null);
+  useEffect(() => {
+    if (!globalReady || !bundled) {
+      setSessionReady(null);
+      return;
+    }
+    let cancelled = false;
+    let hasSession = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const renew = async () => {
+      let next = 60000;
+      try {
+        // Check the iframe's cookie before replacing it. The bearer-authenticated
+        // POST can succeed even when the dashboard has already received a 401.
+        const previous = hasSession
+          ? await fetch('/grafana/api/health', {
+              cache: 'no-store',
+              signal: AbortSignal.timeout(5000),
+            })
+          : null;
+        if (cancelled) return;
+        await request.post('/v1/cluster/monitor_session', undefined, { suppressGlobalError: true });
+        if (cancelled) return;
+        hasSession = true;
+        setSessionReady(true);
+        if (previous && !previous.ok) setRefreshKey((key) => key + 1);
+      } catch {
+        hasSession = false;
+        next = 5000;
+        if (!cancelled) setSessionReady(false);
+      } finally {
+        if (!cancelled) timer = setTimeout(renew, next);
+      }
+    };
+    void renew();
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [globalReady, bundled]);
 
   const TIME_RANGES_OPTIONS = useMemo(
     () => TIME_RANGES.map((item) => ({ label: t(item.labelKey), value: item.value })),
@@ -221,8 +267,9 @@ const MonitorCenter = () => {
       setActiveTab(visibleTabs[0].key);
     }
   }, [visibleTabs, activeTab]);
-  const currentUid =
+  const baseUid =
     dashboards[activeTab] || dashboards['overview'] || clusterUIConfig.grafana_dashboard_uid || '';
+  const { uid: currentUid, lang } = resolveMonitorDashboard(clusterUIConfig, baseUid, locale);
   const dashboardUrl = useMemo(() => {
     const { grafana_url, grafana_datasource, grafana_alert_datasource, cluster_name } =
       clusterUIConfig;
@@ -238,6 +285,10 @@ const MonitorCenter = () => {
       buildQueryParam('from', timeRange.from),
       buildQueryParam('to', timeRange.to),
     ];
+
+    if (lang) {
+      queryParams.push(buildQueryParam('lang', lang));
+    }
 
     if (grafana_datasource) {
       queryParams.push(buildQueryParam('var-datasource', grafana_datasource));
@@ -258,7 +309,7 @@ const MonitorCenter = () => {
     queryParams.push(buildQueryParam('_t', String(refreshKey)));
 
     return `${url}?${queryParams.join('&')}`;
-  }, [clusterUIConfig, theme, timeRange, grafanaRefresh, refreshKey, currentUid]);
+  }, [clusterUIConfig, theme, timeRange, grafanaRefresh, refreshKey, currentUid, lang]);
 
   const handleTimeRange = (value: TimeRangeValue) => {
     setTimeRange(value);
@@ -375,12 +426,22 @@ const MonitorCenter = () => {
             </Tabs>
           )}
           <div className="h-[calc(100vh-8rem)] min-h-[30rem]">
-            <iframe
-              key={`${activeTab}-${refreshKey}`}
-              src={dashboardUrl}
-              className="h-full w-full rounded-md border"
-              title="Grafana Monitoring"
-            />
+            {bundled && !sessionReady ? (
+              <div className="flex h-full items-center justify-center text-muted-foreground">
+                {sessionReady === null ? (
+                  <RotateCw className="size-5 animate-spin" />
+                ) : (
+                  t('monitorCenter.config.connectionFailed')
+                )}
+              </div>
+            ) : (
+              <iframe
+                key={`${activeTab}-${refreshKey}`}
+                src={dashboardUrl}
+                className="h-full w-full rounded-md border"
+                title="Grafana Monitoring"
+              />
+            )}
           </div>
         </>
       ) : (

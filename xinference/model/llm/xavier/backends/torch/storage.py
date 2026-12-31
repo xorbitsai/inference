@@ -25,6 +25,7 @@ if TYPE_CHECKING:
 
 
 class XavierCacheActor(xo.StatelessActor):
+    _protect_scale_in = False
     _namespace: Optional[str]
     _page_elements: int
     _store: Optional[SnapshotBackend]
@@ -221,6 +222,7 @@ class XavierCacheActor(xo.StatelessActor):
             self._backend_options,
             namespace=f"{self._deployment}-{namespace[:16]}",
             schema={"page": ((self._page_elements,), torch.float16)},
+            protect_scale_in=self._protect_scale_in,
             retain_prefetched_pages=not (
                 storage_format.get("engine") == "trt-llm"
                 and storage_format.get("shard") == "kv-heads"

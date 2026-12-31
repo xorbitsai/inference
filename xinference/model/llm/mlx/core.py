@@ -92,6 +92,8 @@ from ..utils import (
     generate_completion_chunk,
     get_context_length_from_config,
     normalize_response_format,
+    normalize_stop_sequences,
+    strip_empty_stop_strings,
     with_continuous_usage,
     with_prompt_reasoning,
 )
@@ -156,7 +158,7 @@ class _StopStringBuffer:
     """Withhold decoded suffixes that may become a request's stop string."""
 
     def __init__(self, stop: Optional[Union[str, List[str]]]) -> None:
-        self._stops = [stop] if isinstance(stop, str) else stop or []
+        self._stops = normalize_stop_sequences(stop)
         self._pending = ""
         self.stopped = False
 
@@ -1231,6 +1233,10 @@ class MLXModel(PrefillMixin, LLM, ChatModelMixin):
         max_tokens = max_tokens_field.default or XINFERENCE_MAX_TOKENS
         if not generate_config.get("max_tokens") and max_tokens:
             generate_config["max_tokens"] = max_tokens  # type: ignore
+        # An empty stop matches every output at offset zero and blocks family fallback.
+        stop = generate_config.get("stop")
+        if isinstance(stop, (str, list)):
+            generate_config["stop"] = strip_empty_stop_strings(stop)  # type: ignore
         return generate_config
 
     def prepare_reasoning_request(self, config: Dict) -> Dict:

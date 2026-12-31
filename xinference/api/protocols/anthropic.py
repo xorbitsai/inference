@@ -141,8 +141,9 @@ def _normalize_messages(
     *,
     budget: Optional[ContentBudget] = None,
     model: str = "",
+    require_prompt: bool = True,
 ) -> List[Dict[str, Any]]:
-    if not isinstance(raw_messages, list) or not raw_messages:
+    if not isinstance(raw_messages, list) or (require_prompt and not raw_messages):
         raise _invalid("Please specify at least one message")
 
     system_parts: List[str] = []
@@ -299,11 +300,15 @@ def _normalize_messages(
 
     if system_parts:
         normalized.insert(0, {"role": "system", "content": "\n".join(system_parts)})
-    if not normalized or normalized[-1].get("role") not in {
-        "user",
-        "assistant",
-        "tool",
-    }:
+    if require_prompt and (
+        not normalized
+        or normalized[-1].get("role")
+        not in {
+            "user",
+            "assistant",
+            "tool",
+        }
+    ):
         raise _invalid("Please specify the prompt")
     return normalized
 
@@ -389,13 +394,19 @@ def _parse_cache_control(
     controls: List[Dict[str, Any]] = []
     boundaries: List[Any] = []
     system = raw_body.get("system")
+    raw_messages = raw_body.get("messages") or []
+    inline_system_messages = [
+        message for message in raw_messages if message.get("role") == "system"
+    ]
     prefix_system = system
     prefix_tools = None
     for index, tool in enumerate(raw_body.get("tools") or []):
         if tool.get("cache_control") is not None:
             controls.append(tool["cache_control"])
             prefix_tools = _normalize_tools(raw_body["tools"][: index + 1])
-            boundaries.append((tool["cache_control"], system, None, prefix_tools))
+            boundaries.append(
+                (tool["cache_control"], system, inline_system_messages, prefix_tools)
+            )
     system_blocks = system if isinstance(system, list) else []
     for index, block in enumerate(system_blocks):
         if isinstance(block, dict) and block.get("cache_control") is not None:
@@ -404,29 +415,43 @@ def _parse_cache_control(
             # Chat templates may place tools after the system text. Do not
             # extend such a template's prefix past the marked system block.
             prefix_tools = []
-            boundaries.append(
-                (block["cache_control"], prefix_system, None, prefix_tools)
-            )
+            boundaries.append((block["cache_control"], prefix_system, [], prefix_tools))
     prefix = None
-    for index, message in enumerate(raw_body.get("messages") or []):
+    for index, message in enumerate(raw_messages):
         content = message.get("content")
         for block_index, block in enumerate(
             content if isinstance(content, list) else []
         ):
             if isinstance(block, dict) and block.get("cache_control") is not None:
                 controls.append(block["cache_control"])
-                prefix = [
-                    *raw_body["messages"][:index],
-                    {**message, "content": content[: block_index + 1]},
-                ]
+                if message.get("role") == "system":
+                    prefix = [
+                        *(
+                            item
+                            for item in raw_messages[:index]
+                            if item.get("role") == "system"
+                        ),
+                        {**message, "content": content[: block_index + 1]},
+                    ]
+                    prefix_tools = []
+                else:
+                    prefix = [
+                        *raw_messages[:index],
+                        {**message, "content": content[: block_index + 1]},
+                        *(
+                            item
+                            for item in raw_messages[index + 1 :]
+                            if item.get("role") == "system"
+                        ),
+                    ]
+                    prefix_tools = None
                 prefix_system = system
-                prefix_tools = None
                 boundaries.append(
                     (block["cache_control"], prefix_system, prefix, prefix_tools)
                 )
     if raw_body.get("cache_control") is not None:
         controls.append(raw_body["cache_control"])
-        prefix = raw_body.get("messages")
+        prefix = raw_messages
         prefix_system = system
         prefix_tools = None
         boundaries.append(
@@ -455,12 +480,6 @@ def _parse_cache_control(
     ):
         if has_images:
             prefix_messages = []
-        elif boundary is None:
-            prefix_messages = (
-                [{"role": "system", "content": _text_from_blocks(boundary_system)}]
-                if boundary_system
-                else []
-            )
         else:
             prefix_messages = _normalize_messages(
                 boundary_system,
@@ -468,6 +487,7 @@ def _parse_cache_control(
                 tool_names,
                 budget=budget,
                 model=raw_body["model"].strip(),
+                require_prompt=False,
             )
         checkpoint: Dict[str, Any] = {"messages": prefix_messages, "ttl": ttl}
         if boundary_tools is not None:

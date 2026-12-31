@@ -21,12 +21,29 @@ import pytest
 
 from ..cache_manager import EmbeddingCacheManager
 from ..core import create_embedding_model_instance
-from ..embed_family import EMBEDDING_ENGINES
+from ..embed_family import EMBEDDING_ENGINES, match_embedding
 from ..llama_cpp.core import XllamaCppEmbeddingModel
 from ..sentence_transformers.core import SentenceTransformerEmbeddingModel
 from ..vllm.core import VLLMEmbeddingModel
 
 MODEL = "bge-small-en-v1.5"
+
+
+@pytest.mark.parametrize(
+    "size,revision",
+    [
+        ("0.6B", "370f27d7550e0def9b39c1f16d3fbaa13aa67728"),
+        ("4B", "f4602530db1d980e16da9d7d3a70294cf5c190be"),
+        ("8B", "69d0e58a13e463cd99a9b83e3f5fee7c10265fab"),
+    ],
+)
+def test_qwen3_embedding_gguf_uses_eos_fixed_revision(size: str, revision: str):
+    name = f"Qwen3-Embedding-{size}"
+    family = match_embedding(name, model_format="ggufv2", download_hub="huggingface")
+    spec = family.model_specs[0]
+
+    # These official GGUFs declare last-token pooling and automatic EOS.
+    assert spec.model_revision == revision
 
 
 @pytest.mark.parametrize("enable_virtual_env", [False, True])
@@ -100,6 +117,10 @@ def test_virtualenv_marker_engine_is_still_accepted_and_cached():
         (None, None, None, "sentence_transformers"),
         ("ggufv2", "Q8_0", "llama.cpp", "llama.cpp"),
         ("pytorch", None, "vllm", "vllm"),
+        ("GGUFv2", "Q8_0", None, "llama.cpp"),
+        ("GGUFv2", "Q8_0", "llama.cpp", "llama.cpp"),
+        ("PyTorch", None, None, "sentence_transformers"),
+        ("PyTorch", None, "vllm", "vllm"),
     ],
 )
 def test_embedding_engine_uses_matched_spec_default(
@@ -140,6 +161,8 @@ def test_embedding_engine_uses_matched_spec_default(
     cache.assert_called_once_with()
     assert isinstance(model, classes[expected_engine])
     assert model.model_family.model_engine == expected_engine
+    if model_format:
+        assert model.model_family.model_specs[0].model_format == model_format.lower()
 
 
 @pytest.mark.parametrize("enable_virtual_env", [False, True])

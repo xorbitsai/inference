@@ -370,28 +370,40 @@ def test_reload_engine_validation_error_is_serializable(
 
 
 @pytest.mark.parametrize(
-    "engine,tp", [("vllm", "tensor_parallel_size"), ("sglang", "tp_size")]
+    "engine,tp,pp",
+    [
+        ("vllm", "tensor_parallel_size", 1),
+        ("sglang", "tp_size", 1),
+        ("sglang", "tp_size", 2),
+    ],
 )
 @pytest.mark.skipif(
     sys.platform == "win32", reason="Daemon process groups require POSIX"
 )
-def test_daemon_lifecycle(monkeypatch, engine, tp):
+def test_daemon_lifecycle(monkeypatch, engine, tp, pp):
     daemon = WeightCacheDaemon(
         engine,
         "/models/test",
-        {tp: 2, "launch_timeout": 300, "unused": None, "kv_cache_memory_bytes": 100},
+        {
+            tp: 2,
+            **({"pp_size": pp} if pp > 1 else {}),
+            "launch_timeout": 300,
+            "unused": None,
+            "kv_cache_memory_bytes": 100,
+        },
     )
     calls = []
     process = MagicMock(pid=1234)
     process.poll.return_value = None
 
+    def ready(rank):
+        (daemon.directory / f"gpu-{rank}.sock").touch()
+        (daemon.directory / f"gpu-{rank}.ready").write_text(f"pid={os.getpid()}\n")
+
     def spawn(command, **kwargs):
         calls.append((command, kwargs))
-        for rank in range(2):
-            (daemon.directory / f"gpu-{rank}.sock").touch()
-            import os
-
-            (daemon.directory / f"gpu-{rank}.ready").write_text(f"pid={os.getpid()}\n")
+        for rank in range(2 * pp - 1):
+            ready(rank)
         return process
 
     monkeypatch.setattr("xinference.model.llm.weight_cache.subprocess.Popen", spawn)
@@ -401,7 +413,13 @@ def test_daemon_lifecycle(monkeypatch, engine, tp):
     monkeypatch.setattr("psutil.process_iter", lambda attrs: [])
     monkeypatch.setattr("xinference.model.llm.weight_cache.socket.socket", MagicMock())
     monkeypatch.setenv("SGLANG_WEIGHT_CACHE_SOCKET_TEMPLATE", "previous")
-    daemon.start(timeout=1)
+    # The final PP rank starts late. Observing TP sockets alone must not
+    # release any client, including the initial serving engine.
+    with monkeypatch.context() as pending:
+        wait = MagicMock(side_effect=lambda _: ready(2 * pp - 1))
+        pending.setattr("xinference.model.llm.weight_cache.time.sleep", wait)
+        daemon.start(timeout=1)
+        wait.assert_called_once()
     config = json.loads((daemon.directory / "config.yaml").read_text())
     assert "launch_timeout" not in config and "unused" not in config
     command, options = calls[0]

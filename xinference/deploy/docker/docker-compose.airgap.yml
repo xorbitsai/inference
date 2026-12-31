@@ -20,8 +20,7 @@ networks:
 
 services:
   xinference:
-    networks:
-      - isolated
+    networks: !override [isolated, monitoring]
     ports: !reset []
 
   xinference-pypiserver:

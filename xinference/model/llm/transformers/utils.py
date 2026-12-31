@@ -37,7 +37,7 @@ from ....types import (
     max_tokens_field,
 )
 from ...scheduler.request import InferenceRequest
-from ..utils import get_context_length_from_config
+from ..utils import get_context_length_from_config, normalize_stop_sequences
 
 if TYPE_CHECKING:
     from ...llm.transformers.core import PytorchModel
@@ -187,7 +187,11 @@ def _get_completion(
 
 def _find_stop_sequence(text: str, stop_strings: List[str]) -> Optional[str]:
     """Return the earliest stop string present in decoded output."""
-    matches = [(text.find(stop), stop) for stop in stop_strings if text.find(stop) >= 0]
+    matches = [
+        (text.find(stop), stop)
+        for stop in normalize_stop_sequences(stop_strings)
+        if text.find(stop) >= 0
+    ]
     return min(matches)[1] if matches else None
 
 
@@ -205,7 +209,7 @@ def _hold_stop_prefix(text: str, stop_strings: Union[str, List[str]]) -> str:
     so a stop string can only start in it if the rest of it is a prefix of
     that stop string.
     """
-    stops = [stop_strings] if isinstance(stop_strings, str) else stop_strings
+    stops = normalize_stop_sequences(stop_strings)
     stable = len(text)
     for index in range(max(0, len(text) - 4), len(text)):
         if text[index] in " '":

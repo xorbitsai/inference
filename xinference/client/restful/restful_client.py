@@ -14,10 +14,22 @@
 import json
 from contextlib import contextmanager
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Dict, Iterator, List, Optional, Union
+from types import SimpleNamespace
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Dict,
+    Iterator,
+    List,
+    Mapping,
+    Optional,
+    Tuple,
+    Union,
+)
 from urllib.parse import quote
 
 import requests
+from requests.structures import CaseInsensitiveDict
 
 from ..common import (
     IMAGE_DOWNLOAD_TIMEOUT,
@@ -25,6 +37,7 @@ from ..common import (
     convert_float_to_int_or_str,
     encode_world_reference,
     is_http_url,
+    iter_image_form_fields,
     mesh_output_file,
     normalize_endpoint,
     read_file_input,
@@ -50,6 +63,130 @@ def _model_instance_path(model_uid: str, suffix: str = "") -> str:
     if "/" in model_uid:
         return f"/v1/model-instances{suffix}?model_uid={uid}"
     return f"/v1/models/{uid}{suffix}"
+
+
+class XinferenceAPIError(RuntimeError):
+    """Error raised for failed Xinference API requests."""
+
+    def __init__(
+        self,
+        prefix: str,
+        status_code: int,
+        message: str,
+        code: Optional[Union[str, int]] = None,
+        type: Optional[str] = None,
+        headers: Optional[Mapping[str, str]] = None,
+    ) -> None:
+        self._prefix = prefix
+        self.status_code = int(status_code)
+        self.code = code
+        self.type = type
+        self.message = message
+        self.headers: CaseInsensitiveDict = CaseInsensitiveDict(headers or {})
+        self.response = SimpleNamespace(
+            status_code=self.status_code, headers=self.headers
+        )
+        super().__init__(f"{prefix}, detail: {message}")
+
+    def __reduce__(self):
+        # Pass constructor args so unpickling restores response.headers.
+        return (
+            type(self),
+            (
+                self._prefix,
+                self.status_code,
+                self.message,
+                self.code,
+                self.type,
+                self.headers,
+            ),
+        )
+
+
+def _error_text(value: Any) -> Optional[str]:
+    return value if isinstance(value, str) and value.strip() else None
+
+
+def _error_code(value: Any) -> Optional[Union[str, int]]:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    return _error_text(value)
+
+
+def _error_message(
+    candidate: Any, include_validation_errors: bool = False
+) -> Optional[str]:
+    if isinstance(candidate, str):
+        return _error_text(candidate)
+    if isinstance(candidate, dict):
+        return _error_text(candidate.get("message")) or _error_text(
+            candidate.get("msg")
+        )
+    if include_validation_errors and isinstance(candidate, list):
+        messages = []
+        for item in candidate:
+            if isinstance(item, dict):
+                text = _error_text(item.get("msg"))
+                if text is not None:
+                    messages.append(text)
+        if messages:
+            return "; ".join(messages)
+    return None
+
+
+def _parse_error_payload(
+    payload: Any,
+) -> Tuple[Optional[str], Optional[Union[str, int]], Optional[str]]:
+    if not isinstance(payload, dict):
+        return None, None, None
+
+    error_candidate = payload.get("error")
+    detail_candidate = payload.get("detail")
+    message = _error_message(error_candidate)
+    if message is None:
+        message = _error_message(detail_candidate, include_validation_errors=True)
+    if message is None:
+        message = _error_message(payload)
+
+    code = None
+    error_type = None
+    for candidate in (error_candidate, detail_candidate, payload):
+        if isinstance(candidate, dict):
+            if code is None:
+                code = _error_code(candidate.get("code"))
+            if error_type is None:
+                error_type = _error_text(candidate.get("type"))
+    return message, code, error_type
+
+
+def _build_http_error(
+    prefix: str,
+    status_code: int,
+    reason: Optional[str],
+    headers: Mapping[str, str],
+    payload: Any = None,
+) -> XinferenceAPIError:
+    message, code, error_type = _parse_error_payload(payload)
+    fallback = f"HTTP {int(status_code)}"
+    if reason and reason.strip():
+        fallback = f"{fallback} {reason.strip()}"
+    return XinferenceAPIError(
+        prefix, status_code, message or fallback, code, error_type, headers
+    )
+
+
+def _http_error(prefix: str, response: requests.Response) -> XinferenceAPIError:
+    status, reason = int(response.status_code), response.reason
+    headers = CaseInsensitiveDict(response.headers)
+    try:
+        payload = response.json()
+    except (ValueError, TypeError, RecursionError, requests.RequestException):
+        payload = None
+    finally:
+        response.close()
+    return _build_http_error(prefix, status, reason, headers, payload)
 
 
 def _get_error_string(response: requests.Response) -> str:
@@ -336,8 +473,8 @@ class RESTfulImageModelHandle(RESTfulModelHandle):
     def image_to_image(
         self,
         image: Union[str, bytes, List[Union[str, bytes]]],
-        prompt: str,
-        negative_prompt: Optional[str] = None,
+        prompt: Union[str, List[str]],
+        negative_prompt: Optional[Union[str, List[str]]] = None,
         n: int = 1,
         size: Optional[str] = None,
         response_format: str = "url",
@@ -389,7 +526,7 @@ class RESTfulImageModelHandle(RESTfulModelHandle):
             "kwargs": json.dumps(kwargs),
         }
         files: List[Any] = []
-        for key, value in params.items():
+        for key, value in iter_image_form_fields(params):
             files.append((key, (None, value)))
 
         # Handle both single image and list of images
@@ -586,8 +723,8 @@ class RESTfulImageModelHandle(RESTfulModelHandle):
         self,
         image: Union[str, bytes],
         mask_image: Union[str, bytes],
-        prompt: str,
-        negative_prompt: Optional[str] = None,
+        prompt: Union[str, List[str]],
+        negative_prompt: Optional[Union[str, List[str]]] = None,
         n: int = 1,
         size: Optional[str] = None,
         response_format: str = "url",
@@ -644,7 +781,7 @@ class RESTfulImageModelHandle(RESTfulModelHandle):
             "kwargs": json.dumps(kwargs),
         }
         files: List[Any] = []
-        for key, value in params.items():
+        for key, value in iter_image_form_fields(params):
             files.append((key, (None, value)))
         files.append(("image", ("image", image, "application/octet-stream")))
         files.append(
@@ -1077,9 +1214,7 @@ class RESTfulChatModelHandle(RESTfulGenerateModelHandle):
         )
 
         if response.status_code != 200:
-            raise RuntimeError(
-                f"Failed to generate chat completion, detail: {_get_error_string(response)}"
-            )
+            raise _http_error("Failed to generate chat completion", response)
 
         if stream:
             return _streaming_response(response)
@@ -1453,9 +1588,7 @@ class Client:
 
         response = self.session.get(url, headers=self._headers)
         if response.status_code != 200:
-            raise RuntimeError(
-                f"Failed to list model, detail: {_get_error_string(response)}"
-            )
+            raise _http_error("Failed to list model", response)
 
         response_data = response.json()
         model_list = response_data["data"]
@@ -1888,9 +2021,7 @@ class Client:
         url = f"{self.base_url}{_model_instance_path(model_uid)}"
         response = self.session.get(url, headers=self._headers)
         if response.status_code != 200:
-            raise RuntimeError(
-                f"Failed to get the model description, detail: {_get_error_string(response)}"
-            )
+            raise _http_error("Failed to get the model description", response)
         desc = response.json()
 
         if desc["model_type"] == "LLM":
@@ -1994,9 +2125,7 @@ class Client:
         url = f"{self.base_url}{_model_instance_path(model_uid)}"
         response = self.session.get(url, headers=self._headers)
         if response.status_code != 200:
-            raise RuntimeError(
-                f"Failed to get the model description, detail: {_get_error_string(response)}"
-            )
+            raise _http_error("Failed to get the model description", response)
         return response.json()
 
     def register_model(

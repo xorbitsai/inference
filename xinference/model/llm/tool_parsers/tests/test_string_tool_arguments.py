@@ -261,7 +261,7 @@ def test_qwen_string_parameters_keep_whitespace():
     assert _streamed_arguments(chunks) == [expected]
 
 
-@pytest.mark.parametrize("parser_name", ["glm5", "minimax", "minimax-m3"])
+@pytest.mark.parametrize("parser_name", ["glm5", "minimax", "minimax-m3", "minicpm5"])
 def test_inline_string_parameters_keep_whitespace(parser_name):
     # These formats write a value inline, as "<arg_value>{value}</arg_value>" or
     # '<parameter name="k">{value}</parameter>', so no whitespace is markup.
@@ -280,6 +280,33 @@ def test_inline_string_parameters_keep_whitespace(parser_name):
 
     chunks = model._to_tool_completion_chunks(_chunks(text), tools=tools)
     assert _streamed_arguments(chunks) == [expected]
+
+
+@pytest.mark.parametrize("size", [1, 7, 1000])
+@pytest.mark.parametrize(
+    "raw, expected",
+    [
+        ("    return x", "    return x"),
+        ("done \n", "done \n"),
+        (" ", " "),
+        ("", ""),
+        # Whitespace around a CDATA block is layout, inside it is data.
+        ("\n<![CDATA[  a < b\n]]>\n", "  a < b\n"),
+    ],
+)
+def test_minicpm5_string_parameter_whitespace(raw, expected, size):
+    model = _model(MiniCPM5ToolParser)
+    text = _minicpm5([("count", " 3 "), ("content", raw)])
+    expected_args = {"count": 3, "content": expected}
+
+    result = model._post_process_completion(
+        None, "test-model", _completion(text), TOOLS
+    )
+    tool_calls = result["choices"][0]["message"]["tool_calls"]
+    assert json.loads(tool_calls[0]["function"]["arguments"]) == expected_args
+
+    chunks = model._to_tool_completion_chunks(_chunks(text, size), tools=TOOLS)
+    assert _streamed_arguments(chunks) == [expected_args]
 
 
 NULLABLE_SCHEMAS = {
@@ -573,7 +600,7 @@ def test_python_literals_follow_the_schema(parser_name, schema, text, expected):
 
 
 def test_minimax_m3_nested_python_literals_stay_text():
-    # The parser does not look up the schemas of nested elements.
+    # The schema of ``options`` does not describe its properties.
     output = _minimax([("options", "<mode>True</mode>")])
 
     result = _model(MiniMaxM3ToolParser)._post_process_completion(

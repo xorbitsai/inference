@@ -22,6 +22,8 @@ PROTOCOL_VERSION = 1
 INFERENCE_READS = {
     "get_model",
     "get_chat_model",
+    "large_prefill_event",
+    "reselect_prefill",
     "get_realtime_endpoint",
     "release_realtime_ticket",
     "abort_request",

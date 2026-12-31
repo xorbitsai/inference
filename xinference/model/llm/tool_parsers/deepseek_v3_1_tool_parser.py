@@ -83,6 +83,16 @@ class DeepseekV3_1ToolParser(ToolParser):
             position = trailing.end() if trailing else close
             yield head[1], arguments, head.start(), position
 
+    @staticmethod
+    def _parse_call_arguments(name: str, args_json: str) -> Optional[Dict[str, Any]]:
+        if not name.strip():
+            return None
+        try:
+            arguments = json.loads(args_json)
+        except json.JSONDecodeError:
+            return None
+        return arguments if isinstance(arguments, dict) else None
+
     def extract_tool_calls(
         self, model_output: str
     ) -> List[Tuple[Optional[str], Optional[str], Optional[Dict[str, Any]]]]:
@@ -132,8 +142,8 @@ class DeepseekV3_1ToolParser(ToolParser):
             tool_call_tuple: Tuple[
                 Optional[str], Optional[str], Optional[Dict[str, Any]]
             ]
-            try:
-                arguments = json.loads(args_json)
+            arguments = self._parse_call_arguments(name, args_json)
+            if arguments is not None:
                 # Key on the argument values too, so parallel calls to the same
                 # function with different arguments are not merged.
                 arguments_hashable = json.dumps(arguments, sort_keys=True)
@@ -142,7 +152,7 @@ class DeepseekV3_1ToolParser(ToolParser):
                     name,
                     arguments,
                 )
-            except json.JSONDecodeError:
+            else:
                 tool_call_tuple = (
                     f"<｜tool▁call▁begin｜>{name}<｜tool▁sep｜>{args_json}<｜tool▁call▁end｜>",
                     None,
@@ -279,10 +289,9 @@ class DeepseekV3_1ToolParser(ToolParser):
                     ),
                     self._CALL_END,
                 ):
-                    try:
-                        arguments = json.loads(args_json)
-                    except json.JSONDecodeError:
-                        # A matched call is complete; skip invalid JSON without
+                    arguments = self._parse_call_arguments(name, args_json)
+                    if arguments is None:
+                        # A matched call is complete; skip invalid payloads without
                         # losing other calls completed in this delta.
                         continue
                     new_tool_calls.append((None, name, arguments))
@@ -334,10 +343,9 @@ class DeepseekV3_1ToolParser(ToolParser):
             []
         )
         for name, args_json, _, _ in late:
-            try:
-                results.append((None, name, json.loads(args_json)))
-            except json.JSONDecodeError:
-                continue
+            arguments = self._parse_call_arguments(name, args_json)
+            if arguments is not None:
+                results.append((None, name, arguments))
         # Text the stream held back or that a block cut short hid: the part
         # outside the blocks that was not released yet, and never the markup of
         # a call that did not parse

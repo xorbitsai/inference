@@ -23,6 +23,10 @@ for SGLang CUDA Graph capture. Leave enough free memory for two serving engines.
 To test KV handoff, set XINFERENCE_TEST_KV_HANDOFF=1 and select
 test_gpu_kv_handoff. Run test_gpu_xavier_kv_handoff with TP or PP > 1
 to exercise Xavier with LMCache and verify a read after clearing the GPU cache.
+Run test_gpu_sglang_kv_handoff for SGLang with and without Xavier HiCache.
+Use the [False] case for SGLang MLA and GLM DSA without Xavier. SGLang
+0.5.23 rejects PP > 1 for DeepSeek-V4.1 before creating its KV pools.
+Run test_gpu_sglang_ipc_block_fp8_projection to verify the native MLA weight split.
 For mixed full and sliding attention, point the same
 model path at Gemma-3-1B-IT. For dense MLA use DeepSeek-V2-Lite-Chat, and
 for aligned Gated DeltaNet use Qwen3.5-0.8B in language-only mode.
@@ -52,6 +56,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import psutil
@@ -226,6 +231,69 @@ async def test_gpu_xavier_kv_handoff(tmp_path, deployment):
             ),
         ),
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(
+    os.getenv("XINFERENCE_TEST_KV_HANDOFF") != "1",
+    reason="Requires SGLang 0.5.23 and dedicated GPUs",
+)
+@pytest.mark.parametrize("xavier", [False, True])
+async def test_gpu_sglang_kv_handoff(tmp_path, xavier):
+    await _exercise_generation(
+        "sglang",
+        "local",
+        tmp_path,
+        handoff=True,
+        handoff_options={"enable_xavier": xavier},
+    )
+
+
+@pytest.mark.skipif(
+    os.getenv("XINFERENCE_TEST_KV_HANDOFF") != "1",
+    reason="Requires SGLang 0.5.23 and a dedicated GPU",
+)
+@pytest.mark.parametrize(
+    "architecture", ["GlmMoeDsaForCausalLM", "DeepseekV3ForCausalLM"]
+)
+def test_gpu_sglang_ipc_block_fp8_projection(monkeypatch, architecture):
+    torch = pytest.importorskip("torch")
+    if not torch.cuda.is_available() or torch.version.hip:
+        pytest.skip("Requires CUDA")
+    if pytest.importorskip("sglang").__version__.split("+")[0] != "0.5.23":
+        pytest.skip("Requires the SGLang 0.5.23 weight loader")
+
+    # Exercise the native dequantized projection path on every GPU generation.
+    monkeypatch.setenv("SGLANG_USE_DEEPGEMM_BMM", "0")
+    from sglang.srt.models.deepseek_common.deepseek_weight_loader import (
+        DeepseekV2WeightLoaderMixin,
+    )
+
+    from xinference.model.llm.sglang import kv_layout
+
+    model = type(architecture, (DeepseekV2WeightLoaderMixin,), {})()
+    model.quant_config = SimpleNamespace(weight_block_size=[128, 128])
+    weight = torch.ones((512, 512), device="cuda").to(torch.float8_e4m3fn)
+    scale = torch.arange(1, 17, device="cuda", dtype=torch.float32).view(4, 4)
+    attn = SimpleNamespace(
+        kv_b_proj=SimpleNamespace(weight=weight, weight_scale_inv=scale),
+        qk_nope_head_dim=128,
+        v_head_dim=128,
+        w_kc=None,
+        w_vc=None,
+        w_scale=None,
+    )
+    model.model = SimpleNamespace(
+        start_layer=1, end_layer=2, layers=[None, SimpleNamespace(self_attn=attn)]
+    )
+    kv_layout._load_weights(lambda _: model, None)
+    assert scale.format_ue8m0 is False
+    expected = (
+        scale.repeat_interleave(128, 0).repeat_interleave(128, 1).view(2, 256, 512)
+    )
+    torch.testing.assert_close(attn.w_kc.float(), expected[:, :128])
+    torch.testing.assert_close(attn.w_vc.float(), expected[:, 128:].transpose(1, 2))
+    assert weight.float().eq(1).all()
 
 
 async def _exercise_generation(
@@ -463,13 +531,41 @@ async def _exercise_generation(
                     tp_size=tp,
                     attention_backend="triton",
                 )
-            if engine == "sglang" and graph:
+            if engine == "sglang" and graph and not handoff:
                 options.update(
                     cuda_graph_max_bs_decode=4,
                     cuda_graph_bs_decode=[1, 2, 4],
                     cuda_graph_backend_prefill="disabled",
                 )
-            if handoff:
+            if (
+                engine == "sglang"
+                and not handoff
+                and report["installations"]["source"]["engine"] == "0.5.23"
+            ):
+                # A shared pool must fit both contexts plus the incumbent stream.
+                options["max_total_tokens"] = 3 * options["context_length"] + 1024
+                if graph or target_python:
+                    options["mem_fraction_static"] = 0.65
+            if handoff and engine == "sglang":
+                options.update(
+                    pp_size=pp,
+                    page_size=64 if handoff_options["enable_xavier"] else 1,
+                    max_total_tokens=16384,
+                    context_length=4096,
+                    enable_cache_report=True,
+                    mem_fraction_static=float(
+                        os.getenv("XINFERENCE_TEST_KV_UTILIZATION", "0.55")
+                    ),
+                    **handoff_options,
+                )
+                if report["sparse"]:
+                    # SRT selects the indexer and compressed page sizes together
+                    # with the attention backend for the checkpoint and GPU.
+                    options.pop("page_size")
+                    options.pop("attention_backend")
+                if options["enable_xavier"]:
+                    options.update(hicache_ratio=0.5)
+            elif handoff:
                 options.pop("enforce_eager")
                 options.pop("kv_cache_memory_bytes")
                 if mib := os.getenv("XINFERENCE_TEST_KV_MIB"):
@@ -556,6 +652,168 @@ async def _exercise_generation(
                 report["stream_finished_at"] = time.time()
                 report["stream_done_marker"] = done
 
+            if handoff and engine == "sglang":
+                from xinference.core.supervisor import SupervisorActor
+
+                supervisor = await xo.actor_ref(
+                    address=address, uid=SupervisorActor.default_uid()
+                )
+                model = await supervisor.get_model(uid)
+                before = await model.export_model_generation({})
+                root = Path(before["cache"]["directory"]) / "sglang-kv"
+                handles = [(root / f"{i}.ipc").read_bytes() for i in range(tp * pp)]
+                payload = dict(body(), prompt="Test a reusable prefix. " * 128)
+
+                async def generate(suffix="", salt="tenant-1"):
+                    response = await http.post(
+                        endpoint + "/v1/completions",
+                        json=dict(
+                            payload, prompt=payload["prompt"] + suffix, cache_salt=salt
+                        ),
+                    )
+                    response.raise_for_status()
+                    return response.json()
+
+                first = expected = await generate()
+                branch = "A different suffix. " * 48
+                other = await generate(branch)
+                if mla or report["sparse"]:
+                    # MLA can use different attention kernels for long prefill
+                    # and a one-token extension. Compare each path to itself.
+                    expected = await generate()
+                    other = await generate(branch)
+                    assert (
+                        expected["usage"]["prompt_tokens_details"]["cached_tokens"]
+                        >= 512
+                    )
+                    assert (
+                        other["usage"]["prompt_tokens_details"]["cached_tokens"] >= 768
+                    )
+                url = endpoint + f"/v1/models/{uid}/reload"
+
+                async def finish():
+                    status = (await http.get(url)).json()
+                    return status if status["status"] in ("ready", "error") else None
+
+                invalid = await http.post(
+                    url, json={"python_executable": "/does/not/exist"}
+                )
+                invalid.raise_for_status()
+                rejected = await until(finish)
+                assert rejected["status"] == "error", rejected
+                assert (await model.export_model_generation({}))["kv_source"] == before[
+                    "kv_source"
+                ]
+                assert (await generate())["usage"]["prompt_tokens_details"][
+                    "cached_tokens"
+                ] >= 512
+
+                if v41:
+                    # This setting changes the V4.1 pool geometry. Check
+                    # preflight separately from the bad-offer rollback below.
+                    invalid = await http.post(
+                        url, json={"model_config": {"max_running_requests": 8}}
+                    )
+                    assert invalid.status_code == 400, invalid.text
+                    assert "Unsupported reload parameters" in invalid.text
+                    forward = {"schedule_conservativeness": 0.8}
+                    reverse = {"schedule_conservativeness": 1.0}
+                else:
+                    forward = {"max_running_requests": 8}
+                    reverse = {"max_running_requests": 4}
+                marker = root / before["kv_source"] / "inject-bad-offer"
+                marker.touch()
+                upgrade = {"model_config": forward}
+                if target_python:
+                    upgrade["python_executable"] = target_python
+                for failed in (True, False):
+                    if not failed:
+                        marker.unlink()
+                        await model.get_reload_status(probe=True, arm=True)
+                    response = await http.post(url, json=upgrade)
+                    response.raise_for_status()
+                    if not failed:
+
+                        async def waiting():
+                            status = await finish()
+                            if status is not None:
+                                raise AssertionError(
+                                    f"Reload finished before lending: {status}"
+                                )
+                            return (await model.get_reload_status(probe=True))[
+                                "ready_to_lend"
+                            ]
+
+                        await until(waiting)
+                        tasks.append(asyncio.create_task(stream()))
+                        await asyncio.wait_for(started.wait(), 25)
+                        await model.get_reload_status(probe=True, cutover=True)
+                    result = await until(finish)
+                    if failed:
+                        assert (
+                            result["status"] == "error"
+                            and "manifest mismatch" in result["error"]
+                        ), result
+                    else:
+                        assert result["status"] == "ready", result
+                        assert result["weights_reused"]
+                        assert result["kv_cache_ranks"] == tp * pp
+                        assert result["kv_cache_reused_blocks"] > 0
+                        assert not tasks[0].done()
+                    current = await generate()
+                    assert (
+                        current["choices"][0]["text"] == expected["choices"][0]["text"]
+                    )
+                    report["cached_tokens"] = current["usage"]["prompt_tokens_details"][
+                        "cached_tokens"
+                    ]
+                    assert report["cached_tokens"] >= 512
+                    fork = await generate(branch)
+                    assert fork["choices"][0]["text"] == other["choices"][0]["text"]
+                    assert (
+                        fork["usage"]["prompt_tokens_details"]["cached_tokens"] >= 768
+                    )
+                    assert handles == [
+                        (root / f"{i}.ipc").read_bytes() for i in range(tp * pp)
+                    ]
+                await asyncio.gather(*tasks)
+                await asyncio.wait_for(
+                    model.wait_for_generation_retirement(model.address, model.uid), 90
+                )
+                assert not (root / before["kv_source"]).exists()
+                # A second cutover reuses the original slot with a fresh
+                # generation. Exercise the reverse page offset after drain.
+                serving = await model.export_model_generation({})
+                assert serving["model_python_executable"] == target_python
+                assert (
+                    serving["python_executable"]
+                    == report["installations"]["target"]["python"]
+                )
+                response = await http.post(url, json={"model_config": reverse})
+                response.raise_for_status()
+                result = await until(finish)
+                assert result["status"] == "ready", result
+                assert result["kv_cache_ranks"] == tp * pp
+                assert result["kv_cache_reused_blocks"] > 0
+                await asyncio.wait_for(
+                    model.wait_for_generation_retirement(model.address, model.uid), 90
+                )
+                assert not (root / serving["kv_source"]).exists()
+                assert handles == [
+                    (root / f"{i}.ipc").read_bytes() for i in range(tp * pp)
+                ]
+                replay = await generate(branch)
+                assert replay["choices"][0]["text"] == other["choices"][0]["text"]
+                assert replay["usage"]["prompt_tokens_details"]["cached_tokens"] >= 768
+                cold = await generate(salt="tenant-2")
+                assert cold["usage"]["prompt_tokens_details"]["cached_tokens"] == 0
+                assert cold["choices"][0]["text"] == first["choices"][0]["text"]
+                latest = await model.export_model_generation({})
+                assert latest["kv_source"] != before["kv_source"]
+                assert latest["python_executable"] == serving["python_executable"]
+                (await http.delete(endpoint + f"/v1/models/{uid}")).raise_for_status()
+                report["passed"] = True
+                return
             if handoff:
                 report["requested_kv_bytes"] = options.get("kv_cache_memory_bytes")
 
@@ -696,6 +954,9 @@ async def _exercise_generation(
                     denied.status_code == 400
                     and "Unsupported reload parameters" in denied.text
                 )
+                report["capacity_denied"] = denied.json()
+            elif "kv_source" in report["before"]:
+                assert denied.status_code == 400 and "Unsupported" in denied.text
                 report["capacity_denied"] = denied.json()
             else:
                 denied.raise_for_status()
