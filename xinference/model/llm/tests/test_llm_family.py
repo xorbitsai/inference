@@ -3126,7 +3126,11 @@ def test_spark_x2_5_builtin_families_cover_official_hubs_and_formats():
     assert "chat_template" not in tokenizer.calls[0][1]
 
 
-def test_deepseek_v41_flash_1214_virtualenv_engines(monkeypatch):
+@pytest.mark.parametrize(
+    "name",
+    ["DeepSeek-V4.1-Flash", "DeepSeek-V4.1-Flash-1017", "DeepSeek-V4.1-Flash-1214"],
+)
+def test_deepseek_v41_flash_virtualenv_engines(monkeypatch, name):
     from ..llm_family import (
         LLM_ENGINES,
         check_engine_by_spec_parameters_with_virtual_env,
@@ -3134,7 +3138,6 @@ def test_deepseek_v41_flash_1214_virtualenv_engines(monkeypatch):
     from ..sglang.core import SGLANGVisionModel
     from ..vllm.core import VLLMMultiModel
 
-    name = "DeepSeek-V4.1-Flash-1214"
     monkeypatch.setitem(LLM_ENGINES, name, {})
     for engine, expected in (("vLLM", VLLMMultiModel), ("SGLang", SGLANGVisionModel)):
         assert (
@@ -3143,6 +3146,31 @@ def test_deepseek_v41_flash_1214_virtualenv_engines(monkeypatch):
             )
             is expected
         )
+    if name.endswith("-1017"):
+        with pytest.raises(ValueError):
+            check_engine_by_spec_parameters_with_virtual_env(
+                "SGLang", name, "ggufv2", 552, "UD-IQ1_M"
+            )
+
+
+@pytest.mark.parametrize(
+    "name,fmt,size,quant",
+    [
+        ("DeepSeek-V4-Flash", "pytorch", 284, "none"),
+        ("DeepSeek-V4-Pro", "pytorch", 1600, "none"),
+        ("DeepSeek-V4-Flash-0731", "fp8", 304, "fp8"),
+    ],
+)
+def test_deepseek_v4_sglang_virtualenv(monkeypatch, name, fmt, size, quant):
+    from ..llm_family import LLM_ENGINES
+    from ..llm_family import check_engine_by_spec_parameters_with_virtual_env as select
+    from ..sglang.core import SGLANGChatModel
+
+    monkeypatch.setitem(LLM_ENGINES, name, {})
+    assert select("SGLang", name, fmt, size, quant) is SGLANGChatModel
+    if fmt == "pytorch":
+        with pytest.raises(ValueError):
+            select("SGLang", name, "mlx", size, "4bit")
 
 
 def test_match_deepseek_v4_flash_0731():
@@ -3185,7 +3213,7 @@ def test_match_deepseek_v4_flash_0731():
     packages = family.virtualenv.packages
     assert 'vllm>=0.20.1 ; #engine# == "vllm"' in packages
     assert not any('#engine# == "Transformers"' in package for package in packages)
-    assert not any('#engine# == "SGLang"' in package for package in packages)
+    assert 'sglang>=0.5.23 ; #engine# == "sglang"' in packages
 
     preview = match_llm(
         "DeepSeek-V4-Flash",

@@ -71,6 +71,14 @@ def mlx_whisper_decoder(monkeypatch, request):
             sys.modules, "mlx_whisper", SimpleNamespace(transcribe=decoder)
         )
 
+    def decode_audio(audio, sample_rate):
+        # The real one needs FFmpeg.
+        with wave.open(io.BytesIO(audio), "rb") as wav:
+            assert wav.getframerate() == sample_rate
+            return np.zeros(wav.getnframes(), dtype=np.float32)
+
+    monkeypatch.setattr("xinference.model.audio.whisper_mlx.decode_audio", decode_audio)
+
     model = WhisperMLXModel(
         "test", "/unused", SimpleNamespace(multilingual=True), batch_size=3
     )
@@ -113,6 +121,7 @@ def test_mlx_whisper_decodes_complete_upload(
         assert result["task"] == task
         assert result["language"] == "en"
         assert result["segments"][0]["end"] == 0.1
+        assert result["duration"] == frame_count / 16000
     else:
         assert result == {"text": "hello"}
     expected = {
@@ -144,12 +153,13 @@ def test_mlx_whisper_word_timestamps(mlx_whisper_decoder):
         "segments": [{"words": words[:2]}, {"words": words[2:]}],
     }
     result = state.model.transcriptions(
-        _wav_upload(1600),
+        _wav_upload(48000),
         response_format="verbose_json",
         timestamp_granularities=["word"],
     )
     assert result["words"] == words
-    assert result["duration"] == 2.5
+    # The audio goes on after the last word.
+    assert result["duration"] == 3
     for word in result["words"]:
         assert type(word["start"]) is type(word["end"]) is float
 

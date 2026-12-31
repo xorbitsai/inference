@@ -211,6 +211,7 @@ SGLANG_SUPPORTED_CHAT_MODELS = [
     "Gemma3ForCausalLM",
     "DeepseekV2ForCausalLM",
     "DeepseekV3ForCausalLM",
+    "DeepseekV4ForCausalLM",
     "GlmMoeDsaForCausalLM",
     "Qwen3ForCausalLM",
     "Qwen3NextForCausalLM",
@@ -786,6 +787,7 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
         if self.model_family.has_architecture("BailingMoeV3ForCausalLM"):
             return LING3_FLASH_SGLANG_LAUNCH_TIMEOUT
         if self.model_family.has_architecture(
+            "DeepseekV4ForCausalLM",
             "DeepseekV41ForCausalLM",
             "GlmLoopForConditionalGeneration",
             "GlmMoeDsaForCausalLM",
@@ -2446,10 +2448,16 @@ class SGLANGChatModel(SGLANGModel):
             # different indexer layouts.
             if llm_family.model_name != "glm-5.3":
                 return False, "SGLang DSA support is limited to GLM-5.3"
-            if not _virtual_env_allows_missing_sglang():
-                installed = _get_sglang_version()
-                if installed is None or installed < Version("0.5.23"):
-                    return False, "GLM-5.3 requires SGLang >= 0.5.23"
+        if (
+            llm_family.has_architecture("GlmMoeDsaForCausalLM", "DeepseekV4ForCausalLM")
+            and not _virtual_env_allows_missing_sglang()
+        ):
+            installed = _get_sglang_version()
+            if installed is None or installed < Version("0.5.23"):
+                name = (
+                    "GLM-5.3" if llm_family.model_name == "glm-5.3" else "DeepSeek-V4"
+                )
+                return False, f"{name} requires SGLang >= 0.5.23"
         if "chat" not in llm_family.model_ability:
             return False, "SGLang chat engine requires chat ability"
         if llm_family.has_architecture(MINICPM5_MOE_ARCHITECTURE):
@@ -2522,7 +2530,9 @@ class SGLANGChatModel(SGLANGModel):
             in CHAT_TEMPLATE_TOOL_PARSER_GROUPS
         ):
             full_context_kwargs["tools"] = tools
-        if self.model_family.has_architecture(MINICPM5_MOE_ARCHITECTURE):
+        if self.model_family.has_architecture(
+            MINICPM5_MOE_ARCHITECTURE, "DeepseekV4ForCausalLM"
+        ):
             full_context_kwargs["tokenizer"] = self._get_tokenizer()
         full_prompt = self.get_full_context(
             messages, chat_template, **full_context_kwargs

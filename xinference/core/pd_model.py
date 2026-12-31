@@ -1106,6 +1106,10 @@ class PDModelActor(xo.StatelessActor):
             "Decision inference is unavailable for prefill/decode deployments"
         )
 
+    @rpc_context
+    def supports_execution_handle(self) -> bool:
+        return False
+
     @log_async(logger=logger)
     async def abort_request(self, request_id, block_duration=30, stream_uid=None):
         owner = self._request_owners.get(request_id)

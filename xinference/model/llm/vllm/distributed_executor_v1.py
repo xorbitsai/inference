@@ -254,7 +254,7 @@ class XinferenceDistributedExecutorV1(Executor):
 
         all_kwargs = []
         distributed_init_method = get_distributed_init_method(
-            self._pool_addresses[0].split(":", 1)[0], get_next_port()
+            self._pool_addresses[0].rsplit(":", 1)[0].strip("[]"), get_next_port()
         )
         for rank in range(world_size):
             local_rank = rank % (world_size // self._n_worker)

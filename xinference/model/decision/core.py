@@ -192,12 +192,17 @@ def match_decision_spec(
     if family is None:
         raise ValueError(f"Decision model {model_name!r} is not registered.")
 
+    # Match model formats case-insensitively, as the LLM, embedding and
+    # rerank matchers do.
+    requested_format = (
+        model_format.lower() if isinstance(model_format, str) else model_format
+    )
     candidates = [
         (engine, spec)
         for spec in family.model_specs
         for engine in spec.engines
         if (download_hub is None or download_hub == spec.model_hub)
-        and (model_format is None or model_format == spec.model_format)
+        and (model_format is None or requested_format == spec.model_format.lower())
         and (quantization is None or quantization.lower() == spec.quantization.lower())
         and (model_version is None or model_version == spec.cache_name)
     ]
