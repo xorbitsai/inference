@@ -139,7 +139,8 @@ class MiniCPM5ToolParser(ToolParser):
         # Streaming holds back an ending that may start a function tag.
         # When the stream ends there, it was plain text.
         held = text[len(self._completed_output(text)) :]
-        if self._FUNCTION_START in held:
+        if self._FUNCTION_OPEN_RE.match(held):
+            # A complete opening tag whose call never finished.
             return None
         return held or None
 

@@ -154,6 +154,8 @@ def test_character_streaming_matches_complete_tool_calls_with_text():
     "output",
     [
         "Use the <function keyword here.",
+        "Use <function",
+        'Use <function name=""',
         'Use the <function keyword. <function name="first">'
         '<param name="value">1</param></function> After',
     ],
@@ -184,3 +186,15 @@ def test_character_streaming_keeps_text_that_only_looks_like_a_tag(output):
     expected = parser.extract_tool_calls(output)
     assert content == "".join(text for text, name, _ in expected if name is None)
     assert calls == [(name, args) for _, name, args in expected if name is not None]
+
+
+def test_flush_drops_an_unfinished_call_after_a_complete_opening_tag():
+    parser = MiniCPM5ToolParser()
+
+    assert parser.flush_streaming_content('Use <function name="weather">') is None
+    assert (
+        parser.flush_streaming_content(
+            'Use <function name="weather"><param name="city">Beijing'
+        )
+        is None
+    )
