@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import json
 from abc import abstractmethod
 from pathlib import Path
 from typing import Any, AsyncIterator
@@ -84,6 +85,7 @@ class SGLangOmniModel(OmniModel):
 
 class SGLangMiniCPMO(SGLangOmniModel):
     architecture = "MiniCPMO"
+    family_name = "MiniCPM-o-4.5"
     supported_weights = {**OmniModel.supported_weights, "gptq": ("Int4",)}
     native_module = "models/minicpm_o/native_config.py"
     text = False
@@ -181,6 +183,70 @@ class SGLangMiniCPMO(SGLangOmniModel):
         )
 
 
+class SGLangMiniCPMO55(SGLangOmniModel):
+    architecture = "MiniCPMO"
+    family_name = "MiniCPM-o-5.5"
+    native_module = "models/minicpm_o/canvas_positions.py"
+    vision = True
+    unit_ms = 1000
+    output_rate = 24000
+
+    def _pipeline(self):
+        from sglang_omni.models.minicpm_o.native_config import (
+            MiniCPMODuplexPipelineConfig,
+            stages,
+        )
+
+        devices = getattr(self.model_family, "accelerators", None)
+        if (len(devices) if devices else self._get_cuda_count()) != 2:
+            raise ValueError("MiniCPM-o-5.5 on SGLang-Omni requires n_gpu=2")
+        if "stage_gpus" in self.config:
+            raise ValueError("MiniCPM-o-5.5 uses fixed TP2 stage placement")
+        # As in upstream's TP2 profile, perception and speech share rank 0,
+        # the Talker shares rank 1. Hybrid recurrent state cannot be restored
+        # from the radix cache.
+        pipeline = stages()
+        by_name = {stage.name: stage for stage in pipeline}
+        thinker, talker = by_name["thinker"], by_name["talker"]
+        thinker.gpu = [0, 1]
+        thinker.tp_size = thinker.engine.ep_size = 2
+        thinker.gpu_memory_fraction = 0.70
+        talker.gpu = 1
+        thinker.engine.disable_radix_cache = talker.engine.disable_radix_cache = True
+        sampling = {
+            "listen_speak_decision_mode": "binary",
+            "speak_threshold": 0.3,
+            "strict_unit": True,
+            "log_prob": True,
+            **self.config.get("sampling", {}),
+        }
+        if sampling.get("duplex_protocol") == "fc":
+            sampling.setdefault("greedy", True)
+            sampling.setdefault("force_listen_count", 0)
+            sampling.setdefault("max_new_tokens_per_unit", 24)
+        return MiniCPMODuplexPipelineConfig(
+            model_path=self.model_path,
+            reference_audio=str(Path(self.model_path) / "assets" / "ref_audio_en.wav"),
+            stages=pipeline,
+            mps="off",
+            speech={"dtype": "float16", **self.config.get("speech", {})},
+            sampling=sampling,
+            **self._session_options(),
+        )
+
+    def _bind_tools(self, names: tuple[str, ...]) -> None:
+        caps = self.deployment.capabilities
+        self.client_tools = (
+            self.config.get("sampling", {}).get("duplex_protocol") == "fc"
+        )
+        if self.client_tools and not getattr(caps, "accepts_client_tools", False):
+            raise ValueError("SGLang-Omni deployment lacks MiniCPM-o-5.5 FC support")
+        # Only the chat protocol consumes injected text on idle units.
+        self.text = self.update_instructions = (
+            not self.client_tools and caps.supports_text_injection
+        )
+
+
 class SGLangAmphionLive(SGLangOmniModel):
     architecture = "AmphionLive"
     initial_text_silence_ms = 2000
@@ -249,6 +315,27 @@ class SGLangSession(OmniSession):
         patch: dict[str, Any] = {"output_modalities": ["audio"]}
         if self.instructions:
             patch["instructions"] = self.instructions
+        if self.session_tools:
+            # FC uses tools to type-check arguments but does not render the
+            # schemas in the model prompt. Supply both parts of the protocol.
+            patch["tools"] = self.session_tools
+            schemas = json.dumps(
+                [
+                    {
+                        "type": "function",
+                        "function": {k: v for k, v in tool.items() if k != "type"},
+                    }
+                    for tool in self.session_tools
+                ],
+                ensure_ascii=False,
+            )
+            patch["sglang"] = {
+                "post_audio_instructions": (
+                    f"<tools>\n{schemas}\n</tools>\n"
+                    'Use <function name="NAME"><param name="KEY">VALUE</param></function> '
+                    "for function calls."
+                )
+            }
         await self.native.update(patch, "start")
         if self.native.state != "OPEN":
             raise RuntimeError("SGLang-Omni admission failed")
@@ -263,6 +350,10 @@ class SGLangSession(OmniSession):
         await self.native.append(block, self.units, None, f"audio-{self.units}")
 
     async def _insert(self, role: str, text: str) -> None:
+        if self.model.update_instructions:
+            # The 5.5 runtime orders injections at the current audio boundary.
+            await self._submit_control(self.native.create_item, role, text)
+            return
         # Wait for prior PCM outside the submission lock so a slow receipt
         # cannot block cancellation. Bound the whole wait, not each receipt.
         epoch = self.epoch

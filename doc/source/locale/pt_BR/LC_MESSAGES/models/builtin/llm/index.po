@@ -912,3 +912,6 @@ msgid ""
 msgstr ""
 "Tencent Hy4 é um modelo multimodal de mistura de especialistas com 774 "
 "bilhões de parâmetros no total e 49 bilhões ativos."
+
+msgid "Native full-duplex audio and visual interaction with optional client-side function calls. Use the realtime WebSocket endpoint."
+msgstr "Interação audiovisual nativa em duplex completo com chamadas opcionais de funções no cliente. Use o endpoint WebSocket em tempo real."

@@ -894,3 +894,6 @@ msgid ""
 "Tencent Hy4 is a multimodal mixture-of-experts model with 774B total and 49B"
 " active parameters."
 msgstr "腾讯 Hy4 是多模态混合专家模型，总参数量为 7740 亿，每次激活 490 亿参数。"
+
+msgid "Native full-duplex audio and visual interaction with optional client-side function calls. Use the realtime WebSocket endpoint."
+msgstr "原生全双工音视频交互，支持按需调用客户端函数。请使用实时 WebSocket 接口。"

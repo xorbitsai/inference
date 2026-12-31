@@ -1527,6 +1527,36 @@ print(json.dumps({"version": distribution.version}, sort_keys=True))
     return True
 
 
+def install_minicpmo_vocoder(
+    manager: Any,
+    package: str,
+    conf: Dict[str, Any],
+    cancel_event: Optional[threading.Event],
+) -> None:
+    """Install only the causal StepAudio2 code in the vLLM-Omni environment."""
+    python_path = resolve_virtualenv_python_path(manager)
+    if not python_path:
+        raise RuntimeError("MiniCPM-o vocoder installation requires a virtualenv")
+    uv = getattr(manager, "_get_uv_path", lambda: None)() or shutil.which("uv") or "uv"
+    result = _run_post_install_command(
+        [
+            uv,
+            "pip",
+            "install",
+            "--python",
+            python_path,
+            "--no-deps",
+            *build_uv_source_options(conf),
+            package,
+        ],
+        cancel_event,
+    )
+    if result.returncode:
+        raise RuntimeError(
+            f"Failed to install {package} for MiniCPM-o speech synthesis"
+        )
+
+
 def apply_flash_attn_wheel_post_install(
     model_name: Optional[str],
     flash_attn_packages: List[str],

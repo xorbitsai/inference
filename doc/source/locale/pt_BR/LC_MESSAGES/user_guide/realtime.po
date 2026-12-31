@@ -440,3 +440,12 @@ msgstr "No vLLM-Omni, use ``stage_overrides`` para limitar o contexto, o tamanho
 
 msgid "This example shares a 1.25 GiB KV pool across all calls and disables CUDA graphs on the Thinker. On two RTX 3090 Ti GPUs, 16 simultaneous audio calls passed a 15-second probe but timed out in a 60-second probe. Test the target call duration before choosing a session limit."
 msgstr "Este exemplo compartilha um pool KV de 1,25 GiB entre todas as chamadas e desativa os grafos CUDA no Thinker. Em duas GPUs RTX 3090 Ti, 16 chamadas de áudio simultâneas passaram no teste de 15 segundos, mas atingiram o tempo limite no teste de 60 segundos. Teste a duração prevista das chamadas antes de definir o limite de sessões."
+
+msgid "Use two GPUs on the same CUDA worker for the 35B-A3B BF16 model (for example, two H100 80 GB GPUs). Both engines split the Thinker across both GPUs and accept audio, images, video frames and interruptions."
+msgstr "Para o modelo 35B-A3B BF16, use duas GPUs no mesmo worker CUDA, por exemplo, duas H100 de 80 GB. Os dois mecanismos distribuem o Thinker entre as duas GPUs e aceitam áudio, imagens, quadros de vídeo e interrupções."
+
+msgid "vLLM-Omni supports up to eight sessions with this preset. It accepts tools at session start. SGLang-Omni defaults to two sessions and supports ``input.text`` and ``session.update`` in chat mode. For tools, launch SGLang-Omni with ``sampling={\"duplex_protocol\": \"fc\"}`` instead. Neither tool mode accepts typed input."
+msgstr "Com esse perfil, o vLLM-Omni admite até oito sessões e aceita ferramentas no início da sessão. O SGLang-Omni oferece duas sessões por padrão e permite ``input.text`` e ``session.update`` no modo de conversa. Para usar ferramentas, inicie o SGLang-Omni com ``sampling={\"duplex_protocol\": \"fc\"}``. Nenhum dos modos com ferramentas aceita texto digitado."
+
+msgid "Declare up to 16 functions with ``session_tools``. Validate each call and return ``tool.result`` with its ``call_id``. Keep streaming audio so the model can read the result on a later unit."
+msgstr "Declare até 16 funções com ``session_tools``. Valide cada chamada e retorne ``tool.result`` com o respectivo ``call_id``. Continue enviando áudio para que o modelo possa ler o resultado em uma unidade posterior."

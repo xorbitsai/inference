@@ -1249,6 +1249,37 @@ class DummyStatusGuardRef:
         return [] if info is None else info.replica_statuses
 
 
+@pytest.mark.parametrize("engine", ["vLLM-Omni", "SGLang-Omni"])
+def test_minicpmo55_vocoder_installation(tmp_path, monkeypatch, engine):
+    from ...model.llm.llm_family import match_llm
+    from .. import virtual_env_manager
+
+    family = match_llm("MiniCPM-o-5.5", "pytorch", 35, "none")
+    manager = DummyVirtualEnvManager()
+    manager.env_path = str(tmp_path / "venv")
+    monkeypatch.setattr(worker_module, "XINFERENCE_VIRTUAL_ENV_OFFLINE_INSTALL", False)
+    monkeypatch.setattr(
+        virtual_env_manager, "resolve_virtualenv_python_path", lambda _: "venv-python"
+    )
+    install = Mock(return_value=SimpleNamespace(returncode=0))
+    monkeypatch.setattr(virtual_env_manager, "_run_post_install_command", install)
+    WorkerActor._prepare_virtual_env(
+        manager,
+        family.virtualenv,
+        None,
+        model_engine=engine,
+        model_name=family.model_name,
+    )
+    packages, _ = manager.calls[0]
+    if engine == "vLLM-Omni":
+        assert not any(p.startswith("minicpmo-utils") for p in packages)
+        command, _ = install.call_args.args
+        assert command[-1] == "minicpmo-utils==2.0.2"
+        assert "--no-deps" in command and "venv-python" in command
+    else:
+        install.assert_not_called()
+
+
 def test_prepare_virtual_env_injects_engine_vars(tmp_path):
     manager = DummyVirtualEnvManager()
     manager.env_path = str(tmp_path / "venv")

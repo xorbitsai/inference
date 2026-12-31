@@ -391,3 +391,12 @@ msgstr "在 vLLM-Omni 上，可以使用 ``stage_overrides`` 限制 Thinker（``
 
 msgid "This example shares a 1.25 GiB KV pool across all calls and disables CUDA graphs on the Thinker. On two RTX 3090 Ti GPUs, 16 simultaneous audio calls passed a 15-second probe but timed out in a 60-second probe. Test the target call duration before choosing a session limit."
 msgstr "此範例讓所有通話共用 1.25 GiB 的 KV 快取池，並停用 Thinker 的 CUDA Graph。在兩張 RTX 3090 Ti 上，16 路並行語音通話通過了 15 秒測試，但在 60 秒測試中逾時。請依實際通話時長測試後再設定並行上限。"
+
+msgid "Use two GPUs on the same CUDA worker for the 35B-A3B BF16 model (for example, two H100 80 GB GPUs). Both engines split the Thinker across both GPUs and accept audio, images, video frames and interruptions."
+msgstr "35B-A3B BF16 模型需要同一個 CUDA Worker 上的兩張 GPU，例如兩張 80 GB 的 H100。兩種引擎都將 Thinker 分配到兩張卡上，支援音訊、圖片、視訊影格和即時中斷。"
+
+msgid "vLLM-Omni supports up to eight sessions with this preset. It accepts tools at session start. SGLang-Omni defaults to two sessions and supports ``input.text`` and ``session.update`` in chat mode. For tools, launch SGLang-Omni with ``sampling={\"duplex_protocol\": \"fc\"}`` instead. Neither tool mode accepts typed input."
+msgstr "此設定下 vLLM-Omni 最多支援 8 個工作階段，啟動工作階段時可宣告工具。SGLang-Omni 預設支援 2 個工作階段，對話模式支援 ``input.text`` 和 ``session.update``。若要使用工具，請在啟動 SGLang-Omni 時設定 ``sampling={\"duplex_protocol\": \"fc\"}``。兩種引擎的工具模式都不接受鍵盤輸入。"
+
+msgid "Declare up to 16 functions with ``session_tools``. Validate each call and return ``tool.result`` with its ``call_id``. Keep streaming audio so the model can read the result on a later unit."
+msgstr "透過 ``session_tools`` 最多可宣告 16 個函式。請驗證每次呼叫，並在回傳的 ``tool.result`` 中帶入原始 ``call_id``。持續傳送音訊，讓模型在後續單元讀取結果。"

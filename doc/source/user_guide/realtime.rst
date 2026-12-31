@@ -242,6 +242,36 @@ Use Python 3.12 and a CUDA worker. Choose one engine per replica. Xinference sta
 
 SGLang-Omni and vLLM-Omni use the native session capacity by default. Set ``max_sessions`` per replica at launch. SGLang-Omni sizes its pipeline for that count. vLLM-Omni requires a compatible preset. For example, ``replica=2, max_sessions=8`` allows up to 16 sessions if both GPUs sustain the load and no lower request or worker limit applies. New calls skip full replicas. Each call stays on its original replica.
 
+MiniCPM-o 5.5
+^^^^^^^^^^^^^
+
+Use two GPUs on the same CUDA worker for the 35B-A3B BF16 model (for example, two H100 80 GB GPUs). Both engines split the Thinker across both GPUs and accept audio, images, video frames and interruptions.
+
+vLLM-Omni supports up to eight sessions with this preset. It accepts tools at session start. SGLang-Omni defaults to two sessions and supports ``input.text`` and ``session.update`` in chat mode. For tools, launch SGLang-Omni with ``sampling={"duplex_protocol": "fc"}`` instead. Neither tool mode accepts typed input.
+
+.. code-block:: python
+
+   uid = client.launch_model(
+       model_name="MiniCPM-o-5.5", model_engine="vLLM-Omni",
+       model_format="pytorch", model_size_in_billions=35,
+       n_gpu=2, enable_virtual_env=True,
+   )
+
+Declare up to 16 functions with ``session_tools``. Validate each call and return ``tool.result`` with its ``call_id``. Keep streaming audio so the model can read the result on a later unit.
+
+.. code-block:: python
+
+   clock = {
+       "name": "get_time",
+       "description": "Get the current UTC time.",
+       "parameters": {"type": "object", "properties": {}},
+   }
+   with client.get_model(uid).connect(session_tools=[clock]) as ws:
+       print(json.loads(ws.recv())["capabilities"]["tool_names"])
+
+MiniCPM-o 4.5 / AmphionLive
+^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
 * **vLLM-Omni** + **MiniCPM-o-4.5** — audio, text, images, video, ``response.interrupt``.
 * **SGLang-Omni** + **MiniCPM-o-4.5** — audio, images, video, ``response.interrupt``.
 * **SGLang-Omni** + **AmphionLive-1.0** — audio, text, voice interruption. Set ``mode="delegation"`` and ``language="zh"`` at launch for Chinese tool calls.

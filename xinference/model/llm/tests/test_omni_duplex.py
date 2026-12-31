@@ -33,14 +33,14 @@ from ..core import create_llm_model_instance
 from ..duplex import TASK
 from ..llm_family import check_engine_by_spec_parameters_with_virtual_env, match_llm
 from ..omni.core import OmniModel
-from ..omni.sglang import SGLangAmphionLive, SGLangMiniCPMO
-from ..omni.vllm import VLLMMiniCPMO
+from ..omni.sglang import SGLangAmphionLive, SGLangMiniCPMO, SGLangMiniCPMO55
+from ..omni.vllm import VLLMMiniCPMO, VLLMMiniCPMO55
 from .test_full_duplex import _connection, _image
 
 
 def _gpu_model(cls, model_format="pytorch", **options):
     family = match_llm(
-        "AmphionLive-1.0" if cls is SGLangAmphionLive else "MiniCPM-o-4.5",
+        cls.family_name or "AmphionLive-1.0",
         model_format=model_format,
     )
     return cls("live-0", family, "/unused", options)
@@ -53,6 +53,11 @@ def test_omni_engine_discovery(monkeypatch):
             "MiniCPM-o-4.5",
             9,
             {"vLLM-Omni": VLLMMiniCPMO, "SGLang-Omni": SGLangMiniCPMO},
+        ),
+        (
+            "MiniCPM-o-5.5",
+            35,
+            {"vLLM-Omni": VLLMMiniCPMO55, "SGLang-Omni": SGLangMiniCPMO55},
         ),
         ("AmphionLive-1.0", "1_7", {"SGLang-Omni": SGLangAmphionLive}),
         ("AmphionLive-1.0", 4, {"SGLang-Omni": SGLangAmphionLive}),
@@ -76,6 +81,8 @@ def test_omni_engine_discovery(monkeypatch):
                 )
             else:
                 assert not isinstance(params, list)
+        if name == "MiniCPM-o-5.5":
+            assert not isinstance(result.get("Transformers"), list)
         for regular in ("vLLM", "SGLang"):
             if engines:
                 assert not isinstance(result.get(regular), list)
@@ -115,6 +122,7 @@ class _Handle:
         self.close = AsyncMock()
         self.append_audio = AsyncMock()
         self.append_text = AsyncMock()
+        self.create_item = AsyncMock()
         self.adapter = SimpleNamespace(
             input_lock=asyncio.Lock(), insert_message=AsyncMock()
         )
@@ -152,7 +160,7 @@ class _Handle:
         self.publish("sglang.input_audio.drained")
 
 
-def _vllm(monkeypatch, *handles):
+def _vllm(monkeypatch, *handles, cls=VLLMMiniCPMO):
     preset = MagicMock()
     preset.return_value.to_session_payload.return_value = {"model": "mini"}
     monkeypatch.setitem(
@@ -160,14 +168,14 @@ def _vllm(monkeypatch, *handles):
         "vllm_omni.clients.minicpmo_4_5",
         SimpleNamespace(create_duplex_session_config=preset),
     )
-    model = _gpu_model(VLLMMiniCPMO, max_sessions=len(handles))
+    model = _gpu_model(cls, max_sessions=len(handles))
     model.engine = SimpleNamespace(
         open_session=AsyncMock(side_effect=handles), model="mini"
     )
     return model, preset
 
 
-def _sglang(monkeypatch, cls, *, delegate=False):
+def _sglang(monkeypatch, cls, *, delegate=False, **options):
     handle = _Handle()
     for suffix, attrs in [
         ("control", {"ControlEvent": str}),
@@ -182,7 +190,7 @@ def _sglang(monkeypatch, cls, *, delegate=False):
             f"sglang_omni.serve.realtime.{suffix}",
             SimpleNamespace(**attrs),
         )
-    model = _gpu_model(cls)
+    model = _gpu_model(cls, **options)
     if delegate:
         monkeypatch.setattr(model, "_has_delegate_tokens", lambda: True)
         model._bind_tools(("delegate",))
@@ -197,6 +205,89 @@ async def _receive(ws):
     msg = await ws.receive_json(timeout=3)
     assert msg["event"] == "output", msg
     return msg["data"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cls", [VLLMMiniCPMO55, SGLangMiniCPMO55])
+async def test_minicpmo55_session_tools(monkeypatch, cls):
+    tool = {"name": "lookup", "parameters": {"type": "object", "properties": {}}}
+    if cls is VLLMMiniCPMO55:
+        handle = _Handle()
+        model, preset = _vllm(monkeypatch, handle, cls=cls)
+    else:
+        model, handle = _sglang(monkeypatch, cls, sampling={"duplex_protocol": "fc"})
+        model.deployment.capabilities = SimpleNamespace(accepts_client_tools=False)
+        with pytest.raises(ValueError, match="FC support"):
+            model._bind_tools(("delegate",))
+        model.deployment.capabilities = SimpleNamespace(accepts_client_tools=True)
+        model._bind_tools(("delegate",))
+    runtime = SimpleNamespace(limits=RealtimeLimits())
+    for invalid in (None, [tool, tool], [{**tool, "parameters": {"type": "array"}}]):
+        with pytest.raises(RealtimeError, match="tool"):
+            model.create_realtime_session(
+                _duplex_start({"session_tools": invalid}), runtime
+            )
+    async with _connection(model, session_tools=[tool]) as (_, ws):
+        expected = [{"type": "function", **tool}]
+        if cls is VLLMMiniCPMO55:
+            assert preset.call_args.kwargs["extra_body"]["realtime_tools"] == expected
+        else:
+            patch = handle.update.call_args.args[0]
+            assert patch["tools"] == expected
+            assert "lookup" in patch["sglang"]["post_audio_instructions"]
+        # An unconfigured voice chat on the same model must not inherit tools.
+        other = model.create_realtime_session(_duplex_start({}), runtime)
+        assert not other.capabilities["tools"]
+        assert "text" not in other.capabilities["input"]
+        await ws.send_bytes(bytes(32000))
+        call = {"name": "lookup", "arguments": "{}", "call_id": "c1"}
+        if cls is VLLMMiniCPMO55:
+            handle.publish(
+                "response.function_call_arguments.done", call_id="c1", arguments="{}"
+            )
+            handle.publish(
+                "response.output_item.done",
+                item={"type": "function_call", "status": "completed", **call},
+            )
+        else:
+            handle.publish("response.function_call_arguments.done", **call)
+        assert (await _receive(ws))["tool_calls"] == [{**call, "arguments": {}}]
+        handle.publish("response.output_audio.delta", delta="AAAA")
+        assert (await _receive(ws))["audio"] == "AAAA"
+        for _ in range(2):
+            await ws.send_json(
+                {"event": "tool.result", "call_id": "c1", "result": "ok"}
+            )
+        assert (await _receive(ws))["type"] == "tool.rejected"
+        if cls is VLLMMiniCPMO55:
+            handle.create_item.assert_awaited_once_with(
+                {"type": "function_call_output", "call_id": "c1", "output": "ok"}
+            )
+        else:
+            handle.answer_call.assert_awaited_once_with("c1", "ok")
+
+
+@pytest.mark.asyncio
+async def test_minicpmo55_sglang_chat_injection(monkeypatch):
+    model, handle = _sglang(monkeypatch, SGLangMiniCPMO55)
+    model.deployment.capabilities = SimpleNamespace(supports_text_injection=True)
+    model._bind_tools(("delegate",))
+    with pytest.raises(RealtimeError, match="tools are unavailable"):
+        model.create_realtime_session(
+            _duplex_start({"session_tools": []}),
+            SimpleNamespace(limits=RealtimeLimits()),
+        )
+    async with _connection(model) as (_, ws):
+        await ws.send_json({"event": "input.text", "text": "hello"})
+        await ws.send_json({"event": "session.update", "instructions": "speak English"})
+        await ws.send_bytes(bytes(32000))
+        async with asyncio.timeout(3):
+            while not handle.append.await_count:
+                await asyncio.sleep(0.005)
+        assert [call.args for call in handle.create_item.await_args_list] == [
+            ("user", "hello"),
+            ("system", "speak English"),
+        ]
 
 
 @pytest.mark.asyncio
@@ -597,6 +688,21 @@ def test_minicpmo_native_stage_placement(monkeypatch):
         SimpleNamespace(cuda=SimpleNamespace(device_count=lambda: 2)),
     )
     default = _gpu_model(SGLangMiniCPMO)._pipeline()
+    agent = _gpu_model(
+        SGLangMiniCPMO55, sampling={"duplex_protocol": "fc"}, max_sessions=4
+    )
+    agent.model_family.accelerators = ["6", "7"]
+    config55 = agent._pipeline()
+    perception, thinker, talker, speech = config55.stages
+    assert [perception.gpu, thinker.gpu, talker.gpu, speech.gpu] == [0, [0, 1], 1, 0]
+    assert thinker.tp_size == thinker.engine.ep_size == 2
+    assert thinker.engine.disable_radix_cache and talker.engine.disable_radix_cache
+    assert config55.sampling["duplex_protocol"] == "fc" and config55.sampling["greedy"]
+    assert config55.max_sessions == 4
+    assert config55.reference_audio.endswith("assets/ref_audio_en.wav")
+    agent.model_family.accelerators = ["5"]
+    with pytest.raises(ValueError, match="n_gpu=2"):
+        agent._pipeline()
     assert not hasattr(default, "max_sessions")
     assert _gpu_model(SGLangMiniCPMO, max_sessions="8")._pipeline().max_sessions == 8
     assert not hasattr(default, "stages")
@@ -706,12 +812,18 @@ def vllm_presets(monkeypatch, tmp_path):
         "minicpmo_4_5.yaml",
         "minicpmo_4_5_2device.yaml",
         "minicpmo_4_5_3gpu.yaml",
+        "minicpmo_5_5_audio.yaml",
     ):
         (directory / name).touch()
     return directory
 
 
 def test_vllm_presets_use_replica_local_devices(vllm_presets):
+    agent = _gpu_model(VLLMMiniCPMO55)
+    with pytest.raises(ValueError, match="n_gpu=2"):
+        agent._deploy_config()
+    agent.model_family.accelerators = ["1", "2"]
+    assert agent._deploy_config() == str(vllm_presets / "minicpmo_5_5_audio.yaml")
     model = _gpu_model(VLLMMiniCPMO)
     model.model_family.accelerators = ["4", "7"]
     dual = vllm_presets / "minicpmo_4_5_2device.yaml"
@@ -875,16 +987,18 @@ async def test_sglang_pipeline_start_and_shutdown(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "multi,options,expected",
+    "cls,multi,options,expected",
     [
-        (True, {}, 16),
-        (True, {"max_sessions": 8}, 8),
-        (False, {}, 1),
-        (False, {"max_sessions": 2}, None),
+        (VLLMMiniCPMO, True, {}, 16),
+        (VLLMMiniCPMO, True, {"max_sessions": 8}, 8),
+        (VLLMMiniCPMO, False, {}, 1),
+        (VLLMMiniCPMO, False, {"max_sessions": 2}, None),
+        (VLLMMiniCPMO55, True, {}, 8),
+        (VLLMMiniCPMO55, True, {"max_sessions": 4}, 4),
     ],
 )
 async def test_vllm_native_concurrency(
-    monkeypatch, vllm_presets, multi, options, expected
+    monkeypatch, vllm_presets, cls, multi, options, expected
 ):
     stages = {
         "0": {
@@ -895,19 +1009,23 @@ async def test_vllm_native_concurrency(
             "enforce_eager": True,
         }
     }
-    model = _gpu_model(VLLMMiniCPMO, stage_overrides=stages, **options)
+    model = _gpu_model(cls, stage_overrides=stages, **options)
     model.model_family.accelerators = ["4", "7"]
+    agent = cls is VLLMMiniCPMO55
     engine = SimpleNamespace(
         check_health=AsyncMock(),
         aclose=AsyncMock(),
-        duplex_session_config=SimpleNamespace(max_sessions=16),
+        duplex_session_config=SimpleNamespace(max_sessions=8 if agent else 16),
         duplex_capabilities=SimpleNamespace(
             supports_model_native_turn_policy=True,
             supports_input_processing_ack=True,
             supports_barge_in=True,
             supports_input_append=True,
             supports_multi_session_same_replica=multi,
-            optional_input_modalities={"text", "audio", "video"},
+            optional_input_modalities=(
+                {"audio", "video"} if agent else {"text", "audio", "video"}
+            ),
+            tool_mode="declared" if agent else "none",
         ),
     )
     constructor = MagicMock(return_value=engine)
@@ -924,8 +1042,15 @@ async def test_vllm_native_concurrency(
         assert model.realtime_session_limit == model.realtime_max_sessions == expected
     assert constructor.call_args.kwargs["stage_overrides"] == stages
     assert constructor.call_args.kwargs["deploy_config"] == str(
-        vllm_presets / "minicpmo_4_5_2device.yaml"
+        vllm_presets
+        / ("minicpmo_5_5_audio.yaml" if agent else "minicpmo_4_5_2device.yaml")
     )
+    if agent:
+        caps = model.get_realtime_capabilities()["tasks"][TASK]
+        assert caps["accepts_session_tools"] and not caps["tools"]
+        assert "text" not in caps["input"]
+        with pytest.raises(ValueError, match="max_sessions"):
+            _gpu_model(cls, max_sessions=9)
     await model._stop_engine()
 
 
