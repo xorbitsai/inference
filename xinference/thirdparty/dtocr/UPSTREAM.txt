@@ -1,0 +1,15 @@
+DT-OCR 1.0.0
+
+Repository: https://github.com/ant-research/DT-OCR
+Revision: 97f18cf764cf7c3f6322f330a3ba43e46e4d4b61
+Upstream directory: src/dtocr
+License: Apache-2.0 (see LICENSE and LEGAL.md)
+
+Xinference vendors the task prompts, PP-DocLayoutV4 detection and cropping,
+OTSL conversion, and page reconstruction utilities. The package initializer
+only exposes the version. Xinference removed standalone execution from
+layout/detector.py, kept Block and Page in schema.py, and retained only
+layout setup and page reconstruction in pipeline.py, adjusting its dependency
+error. The CLI, server, HTTP client, recognition scheduler and document I/O
+are omitted. Xinference supplies both recognition engines and PDF rendering.
+Model weights are downloaded separately.

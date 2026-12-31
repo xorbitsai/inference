@@ -900,3 +900,47 @@ LLM probabilities are normalized over the allowed answer labels, and
 ``diagnostics.label_mass`` reports the total model probability assigned to the
 allowed labels before normalization. Use it with ``argmax_is_label`` to interpret
 cases where the model favored a token outside the allowed answers.
+
+Recent generations
+==================
+
+The Web UI keeps text-to-image and text-to-video tasks that were started from a
+model page after the page is refreshed, or left and reopened. Tasks submitted
+through ``/v1/generation-tasks`` are recorded for any client session, including a
+client identified only by ``X-Generation-Session``; only the direct synchronous
+calls to ``/v1/images/generations`` and ``/v1/video/generations`` keep their
+contract and are not recorded.
+
+Records live in ``<XINFERENCE_HOME>/generations``: a SQLite database plus one
+directory per task for the generated media. They are scoped to the signed-in
+user, or to an anonymous browser profile when authentication is disabled. The
+browser keeps the owner id in IndexedDB and mirrors it to localStorage; when
+IndexedDB is unavailable the localStorage copy is used alone and is not written
+back, so clearing localStorage is enough to lose the link in that case while a
+working IndexedDB keeps it. Finished results expire after 24 hours by default;
+set ``XINFERENCE_GENERATION_TASK_RETENTION_SECONDS`` to change it.
+
+One task per owner, model and type may run at a time. Submitting the same
+``client_request_id`` with the same parameters replays the existing task instead
+of starting another one. A server restart marks tasks that were still running as
+interrupted: inference is not resumed, but their artifacts stay until expiry.
+
+**Stop** uses the engine's request-abort mechanism. It works for text-to-image
+backends that implement abort; no text-to-video backend implements it today, so
+the Stop control is hidden for video tasks and they run to completion. A Stop
+that arrives before the worker registers the request is remembered for
+``XINFERENCE_GENERATION_ABORT_BLOCK_DURATION`` seconds (default 300): the late
+dispatch is rejected, and the task settles ``cancelled`` rather than reporting
+that it cannot be stopped.
+
+The task store also owns those request ids on the public abort API. While a task
+is active, ``POST /v1/models/{model_uid}/requests/{request_id}/abort`` for its
+request id returns HTTP 409 and forwards nothing to the engine, because the
+engine abort would cancel the waiter the task still needs; stop the task with
+``POST /v1/generation-tasks/{task_id}/cancel`` instead. The ownership check is an
+in-memory lookup, so aborting an unrelated model never touches the generation
+history database.
+
+The history is stored on the API server, so a deployment that spreads requests
+over several API processes must route them to the same instance to see one
+consistent list.

@@ -131,6 +131,8 @@ def _ocr_api(model_ref):
     api._auth_service = None
     api._uid_to_model_name = {}
     api._running_tasks = weakref.WeakValueDictionary()
+    api._request_handles = {}
+    api._execution_handles = {}
 
     supervisor = MagicMock()
     supervisor.get_model = AsyncMock(return_value=model_ref)

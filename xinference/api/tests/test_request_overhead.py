@@ -184,7 +184,6 @@ def test_lifespan_collects_new_cycles_and_restores_gc_state(mode):
     # instead of changing the test runner's heap or mocking collection away.
     script = r"""
 import asyncio, gc, sys, weakref
-from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from xinference.api import restful_api
 
@@ -196,8 +195,10 @@ if mode == "already-frozen":
     gc.collect()
     gc.freeze()
 was_enabled, frozen_before = gc.isenabled(), gc.get_freeze_count()
-api = SimpleNamespace(_cluster_metrics_task=None,
-    _close_elasticsearch_client=AsyncMock(), _close_token_router_client=AsyncMock())
+api = restful_api.RESTfulAPI.__new__(restful_api.RESTfulAPI)
+api._close_elasticsearch_client = AsyncMock()
+api._close_token_router_client = AsyncMock()
+gateway_client = api._gateway_client = AsyncMock()
 class Cycle:
     pass
 initialized = Cycle()
@@ -206,7 +207,7 @@ initialized_ref = weakref.ref(initialized)
 async def run():
     global initialized
     try:
-        async with restful_api.RESTfulAPI._lifespan(api, None):
+        async with api._lifespan(None):
             assert gc.get_freeze_count() > 0
             assert gc.isenabled() == was_enabled
             del initialized
@@ -225,6 +226,8 @@ async def run():
     assert (gc.get_freeze_count() > 0) == (frozen_before > 0)
     api._close_elasticsearch_client.assert_awaited_once()
     api._close_token_router_client.assert_awaited_once()
+    gateway_client.aclose.assert_awaited_once()
+    assert api._gateway_client is None
     if frozen_before:
         gc.unfreeze()  # The external owner ends its own lifetime.
     gc.collect()

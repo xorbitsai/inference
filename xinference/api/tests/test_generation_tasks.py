@@ -2,6 +2,7 @@
 import asyncio
 import base64
 import json
+import os
 import time
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
@@ -441,6 +442,26 @@ async def test_noop_abort_keeps_slot_until_engine_finishes(tmp_path, monkeypatch
         api._cancel_running_task.assert_not_called()
         assert result["status"] == "cancelling"
         assert result["error"] == "abort_unsupported"
+
+        # A public abort of a task-owned request id is rejected instead of
+        # cancelling the waiter the task still needs.
+        async def receive():
+            return {"type": "http.request", "body": b"{}", "more_body": False}
+
+        public = Request(
+            {
+                "type": "http",
+                "method": "POST",
+                "path": "/v1/models/uid/requests/rid/abort",
+                "headers": [],
+                "query_string": b"",
+            },
+            receive,
+        )
+        with pytest.raises(restful_api.HTTPException) as rejected:
+            await api.abort_request(public, task["model_uid"], task["request_id"])
+        assert rejected.value.status_code == 409
+        api._cancel_running_task.assert_not_called()
         assert (
             await client.post(BASE, json=_payload("text_to_video"))
         ).status_code == 409
@@ -522,7 +543,8 @@ async def test_background_request_events(tmp_path, monkeypatch, prompt, status):
             assert "/v1/images/generations" in call.args[0].values()
         audit = api._record_admin_audit.call_args
         assert audit.args[0].state.audit_identity["user"] == "alice"
-        assert audit.args[1] == status
+        # The audit vocabulary stays success/error, not task status strings.
+        assert audit.args[1] == ("success" if status == "success" else "error")
 
 
 async def test_reconcile_keeps_live_generation(tmp_path, monkeypatch):
@@ -769,3 +791,311 @@ async def test_shutdown_cancel_keeps_completed_result(tmp_path, monkeypatch):
             await asyncio.sleep(0.01)
         assert row["status"] == "succeeded"
         assert json.loads(row["artifacts"])
+
+
+async def test_generation_store_uses_wal(tmp_path, monkeypatch):
+    async with _client(tmp_path, monkeypatch) as (client, api, *_):
+        await client.get(BASE)  # start the store
+        store = api._app.state.generation_tasks.store
+        with store.connect() as db:
+            mode = db.execute("PRAGMA journal_mode").fetchone()[0]
+        assert mode.lower() == "wal"
+
+
+async def test_stop_passes_abort_block_duration(tmp_path, monkeypatch):
+    async with _client(tmp_path, monkeypatch) as (client, api, started, release, _):
+        seen = {}
+
+        async def abort(request, model_uid, request_id):
+            seen.update(await request.json())
+            seen["task_abort"] = getattr(request.state, "generation_abort", False)
+            return JSONResponse({"msg": "DONE"})
+
+        api.abort_request = abort
+        task = (await client.post(BASE, json=_payload())).json()
+        await asyncio.wait_for(started.wait(), timeout=5)
+        await client.post(f"{BASE}/{task['task_id']}/cancel")
+        assert seen["task_abort"] is True
+        assert (
+            seen["block_duration"] == routes.XINFERENCE_GENERATION_ABORT_BLOCK_DURATION
+        )
+
+
+async def test_cancel_classification_failure_is_interrupted(tmp_path, monkeypatch):
+    async with _client(tmp_path, monkeypatch) as (client, api, started, release, _):
+        jobs = api._app.state.generation_tasks
+        task = (await client.post(BASE, json=_payload())).json()
+        await asyncio.wait_for(started.wait(), timeout=5)
+        real_get = jobs.store.get
+
+        def broken(owner, task_id):
+            raise routes.sqlite3.OperationalError("busy")
+
+        # A failed classification read must not turn a Stop into a failure.
+        jobs.store.get = broken
+        try:
+            jobs.invocations[task["task_id"]].cancel()
+            await asyncio.sleep(0.05)
+        finally:
+            jobs.store.get = real_get
+        for _ in range(200):
+            with jobs.store.connect() as db:
+                row = db.execute(
+                    "SELECT status FROM tasks WHERE task_id=?", (task["task_id"],)
+                ).fetchone()
+            if row["status"] not in ("running", "cancelling"):
+                break
+            await asyncio.sleep(0.01)
+        assert row["status"] == "interrupted"
+
+
+async def test_outcome_logging_failure_keeps_result(tmp_path, monkeypatch, caplog):
+    async with _client(tmp_path, monkeypatch) as (client, api, started, release, _):
+        jobs = api._app.state.generation_tasks
+        release.set()
+
+        async def broken(*args):
+            raise RuntimeError("log backend down")
+
+        monkeypatch.setattr(jobs, "_record_outcome", broken)
+        task = (await client.post(BASE, json=_payload())).json()
+        done = await _wait_for_status(client, f"{BASE}/{task['task_id']}", "succeeded")
+        assert done["artifacts"] and not done["error"]
+        # The awaited path reports the failure inline; the done callback must not
+        # add a second report of the same exception.
+        failures = [
+            record
+            for record in caplog.records
+            if "Failed to log generation outcome" in record.getMessage()
+        ]
+        assert len(failures) == 1
+
+
+async def test_public_abort_of_task_owned_request_is_rejected(tmp_path, monkeypatch):
+    async with _client(tmp_path, monkeypatch) as (client, api, started, release, calls):
+        from xinference.api import restful_api
+
+        # The engine abort cancels the worker-side RPC task, so it must never be
+        # forwarded for a request id that a generation task owns: text-to-image
+        # keeps the id in its kwargs and would lose its detached await.
+        abort = AsyncMock(return_value={"msg": "DONE"})
+        monkeypatch.setattr(restful_api, "actor_call", abort)
+        api._cancel_running_task = Mock()
+        api.abort_request = restful_api.RESTfulAPI.abort_request.__get__(api)
+        task = (await client.post(BASE, json=_payload("text_to_image"))).json()
+        await asyncio.wait_for(started.wait(), timeout=5)
+
+        async def receive():
+            return {"type": "http.request", "body": b"{}", "more_body": False}
+
+        public = Request(
+            {
+                "type": "http",
+                "method": "POST",
+                "path": "/v1/models/uid/requests/rid/abort",
+                "headers": [],
+                "query_string": b"",
+            },
+            receive,
+        )
+        with pytest.raises(restful_api.HTTPException) as rejected:
+            await api.abort_request(public, task["model_uid"], task["request_id"])
+        assert rejected.value.status_code == 409
+        abort.assert_not_called()
+        api._cancel_running_task.assert_not_called()
+
+        # The rejected public abort leaves the task's result intact.
+        release.set()
+        done = await _wait_for_status(client, f"{BASE}/{task['task_id']}", "succeeded")
+        assert done["artifacts"] and not done["error"]
+        assert len(calls) == 1
+
+
+async def test_public_abort_of_other_models_never_reads_the_generation_store(
+    tmp_path, monkeypatch
+):
+    async with _client(tmp_path, monkeypatch) as (client, api, *_):
+        from xinference.api import restful_api
+
+        await client.get(BASE)  # start the store
+        jobs = api._app.state.generation_tasks
+        abort = AsyncMock(return_value={"msg": "DONE"})
+        monkeypatch.setattr(restful_api, "actor_call", abort)
+        api._cancel_running_task = Mock()
+        api.abort_request = restful_api.RESTfulAPI.abort_request.__get__(api)
+
+        def broken_connect():
+            raise AssertionError("abort must not query the generation history")
+
+        # Ownership is an in-memory lookup, so an LLM/audio/embedding abort cannot
+        # wait on, or fail because of, a broken history database.
+        monkeypatch.setattr(jobs.store, "connect", broken_connect)
+
+        async def receive():
+            return {"type": "http.request", "body": b"{}", "more_body": False}
+
+        public = Request(
+            {
+                "type": "http",
+                "method": "POST",
+                "path": "/v1/models/uid/requests/rid/abort",
+                "headers": [],
+                "query_string": b"",
+            },
+            receive,
+        )
+        response = await api.abort_request(public, "llm-uid", "rid")
+        assert response.status_code == 200
+        abort.assert_awaited_once()
+        api._cancel_running_task.assert_called_once()
+
+
+async def test_stop_before_dispatch_is_not_reported_as_unsupported(
+    tmp_path, monkeypatch
+):
+    async with _client(tmp_path, monkeypatch) as (client, api, started, release, _):
+        from xinference.api import restful_api
+
+        # The worker has not registered the request yet, so the engine abort is a
+        # NO_OP even though it installed the cancel tombstone.
+        monkeypatch.setattr(
+            restful_api, "actor_call", AsyncMock(return_value={"msg": "NO_OP"})
+        )
+        api._cancel_running_task = Mock()
+        api.abort_request = restful_api.RESTfulAPI.abort_request.__get__(api)
+        task = (await client.post(BASE, json=_payload("text_to_image"))).json()
+        await asyncio.wait_for(started.wait(), timeout=5)
+
+        result = (await client.post(f"{BASE}/{task['task_id']}/cancel")).json()
+        # The tombstone rejects the late dispatch, so the row settles `cancelled`;
+        # reporting `abort_unsupported` here would contradict that terminal state.
+        assert result["status"] == "cancelling"
+        assert result["error"] is None
+
+
+async def test_request_ownership_is_registered_before_the_row_commits(
+    tmp_path, monkeypatch
+):
+    async with _client(tmp_path, monkeypatch) as (client, api, started, release, _):
+        await client.get(BASE)  # start the store
+        jobs = api._app.state.generation_tasks
+        real_create = jobs.store.create
+        seen = {}
+
+        def spy(owner, client_id, kind, name, params, request_id):
+            # A list poll can observe the committed row while create() is still
+            # removing expired artifacts, so ownership must already be visible.
+            seen["owned"] = jobs.owns_request(request_id, params["model"])
+            seen["request_id"] = request_id
+            return real_create(owner, client_id, kind, name, params, request_id)
+
+        monkeypatch.setattr(jobs.store, "create", spy)
+        task = (await client.post(BASE, json=_payload())).json()
+        assert seen["owned"] is True
+        assert task["request_id"] == seen["request_id"]
+
+
+async def test_public_abort_is_scoped_by_model_uid(tmp_path, monkeypatch):
+    async with _client(tmp_path, monkeypatch) as (client, api, started, release, _):
+        from xinference.api import restful_api
+
+        abort = AsyncMock(return_value={"msg": "DONE"})
+        monkeypatch.setattr(restful_api, "actor_call", abort)
+        api._cancel_running_task = Mock()
+        api.abort_request = restful_api.RESTfulAPI.abort_request.__get__(api)
+        task = (await client.post(BASE, json=_payload("text_to_image"))).json()
+        await asyncio.wait_for(started.wait(), timeout=5)
+
+        async def receive():
+            return {"type": "http.request", "body": b"{}", "more_body": False}
+
+        public = Request(
+            {
+                "type": "http",
+                "method": "POST",
+                "path": "/v1/models/other/requests/rid/abort",
+                "headers": [],
+                "query_string": b"",
+            },
+            receive,
+        )
+        # Same request-id string, different model: that abort is not about our task
+        # and must still reach the engine.
+        response = await api.abort_request(public, "other-model", task["request_id"])
+        assert response.status_code == 200
+        abort.assert_awaited_once()
+        api._cancel_running_task.assert_called_once()
+
+
+async def test_abandoned_outcome_error_is_retrieved(tmp_path, monkeypatch, caplog):
+    monkeypatch.setattr(routes, "SHUTDOWN_EXECUTOR_TIMEOUT", 0.1)
+    async with _client(tmp_path, monkeypatch) as (client, api, started, release, _):
+        jobs = api._app.state.generation_tasks
+        entered, gate = asyncio.Event(), asyncio.Event()
+
+        async def outcome(*args):
+            entered.set()
+            await gate.wait()
+            raise RuntimeError("log backend down")
+
+        task = (await client.post(BASE, json=_payload())).json()
+        await asyncio.wait_for(started.wait(), timeout=5)
+        monkeypatch.setattr(jobs, "_record_outcome", outcome)
+        release.set()
+        await asyncio.wait_for(entered.wait(), timeout=5)
+        # Shutdown abandons the executor while the outcome write is still
+        # pending, so only the done callback can retrieve the later failure.
+        await asyncio.wait_for(jobs.close(), timeout=2)
+        gate.set()
+
+        def logged() -> bool:
+            return any(
+                "Failed to log generation outcome" in record.getMessage()
+                for record in caplog.records
+            )
+
+        for _ in range(200):
+            with jobs.store.connect() as db:
+                row = db.execute(
+                    "SELECT status, artifacts FROM tasks WHERE task_id=?",
+                    (task["task_id"],),
+                ).fetchone()
+            if logged() and row["status"] not in ("running", "cancelling"):
+                break
+            await asyncio.sleep(0.01)
+        # The done callback retrieved the error of the abandoned outcome task...
+        assert logged()
+        # ...and the terminal write still committed the finished result.
+        assert row["status"] == "succeeded"
+        assert json.loads(row["artifacts"])
+
+
+async def test_cleanup_sweeps_orphan_artifact_directories(tmp_path, monkeypatch):
+    async with _client(tmp_path, monkeypatch) as (client, api, *_):
+        await client.get(BASE)  # start the store
+        store = api._app.state.generation_tasks.store
+        old = time.time() - 2 * 3600
+
+        # A crash between create()'s delete commit and the rmtree leaves this
+        # behind; so does a failed rmtree in _remove().
+        orphan = store.root / "orphan"
+        orphan.mkdir()
+        (orphan / "0.png").write_bytes(PNG)
+        os.utime(orphan, (old, old))
+
+        # A directory whose row still exists belongs to a live task.
+        live, _ = store.create(
+            "owner", "one", "text_to_image", "demo", {"model": "uid"}
+        )
+        artifacts = store.root / live["task_id"]
+        artifacts.mkdir()
+        os.utime(artifacts, (old, old))
+
+        # A directory inside the grace window may belong to a create in flight.
+        recent = store.root / "recent"
+        recent.mkdir()
+
+        store.cleanup(60)
+        assert not orphan.exists()
+        assert artifacts.exists()
+        assert recent.exists()
