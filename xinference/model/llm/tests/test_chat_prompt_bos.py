@@ -187,6 +187,32 @@ async def test_sglang_chat_prompt_has_one_bos(family_name, add_bos):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "family_name, load_error",
+    [
+        ("llama-3.1-instruct", OSError),
+        ("llama-3-instruct", OSError),
+        ("llama-3-instruct", None),  # It loads, but it cannot encode.
+    ],
+)
+async def test_sglang_chat_does_not_need_a_local_tokenizer(family_name, load_error):
+    tokenizer = _tokenizer()
+    tokenizer.encode = Mock(side_effect=RuntimeError)
+    model = _model(SGLANGChatModel, family_name, tokenizer)
+    model._engine = object()
+    model._prefill_tokenizer = None
+    model._prefill_tokenizer_lock = asyncio.Lock()
+    model._get_tokenizer = Mock(return_value=tokenizer, side_effect=load_error)
+
+    prompt = await _chat_prompt(model)
+
+    # The SGLang server encodes the rendered text.
+    chat_template = model.model_family.chat_template
+    assert prompt == model.get_full_context(MESSAGES, chat_template)
+    model._get_tokenizer.assert_called_once()
+
+
+@pytest.mark.asyncio
 async def test_sglang_chat_prompt_rendered_with_a_tokenizer_has_one_bos():
     tokenizer = _tokenizer()
     model = _model(SGLANGChatModel, "MiniCPM5-15B-A2.5B", tokenizer)
