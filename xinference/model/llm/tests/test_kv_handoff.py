@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import pytest
 
 from ..vllm.kv_handoff import (
+    SUPPORTED_VLLM_VERSIONS,
     KVPool,
     LivePartition,
     configure,
@@ -117,10 +118,11 @@ def test_all_tensor_and_pipeline_ranks_required(tmp_path, error):
         assert partition.lend(target.name)["blocks"] == 0
 
 
-def test_handoff_preserves_native_execution_defaults(monkeypatch):
+@pytest.mark.parametrize("version", ["0.34.0", "0.35.0", "0.36.0", "0.36.0+cu130"])
+def test_handoff_preserves_native_execution_defaults(monkeypatch, version):
     monkeypatch.setattr(sys, "platform", "linux")
     config = {}
-    configure(config, "0.34.0")
+    configure(config, version)
     assert "kv_cache_memory_bytes" not in config
     assert "enable_extensible_kv_cache" not in config
     assert config["enable_prefix_caching"]
@@ -139,9 +141,10 @@ def test_handoff_preserves_native_execution_defaults(monkeypatch):
         prefix_caching_hash_algo="xxhash",
     ).items():
         with pytest.raises(ValueError):
-            configure({**config, key: value}, "0.34.0")
-    with pytest.raises(ValueError):
-        configure(config, "0.35.0")
+            configure({**config, key: value}, version)
+    for unsupported in ("0.33.0", "0.35.0rc1", "0.35.1", "0.36.1", "0.37.0"):
+        with pytest.raises(ValueError):
+            configure({}, unsupported)
 
 
 def test_profiled_pool_preserves_asymmetric_stage_sizes_and_waits_for_all(tmp_path):
@@ -181,9 +184,10 @@ def test_profiled_pool_never_publishes_partial_allocation(tmp_path):
 def handoff_engine(monkeypatch):
     if (
         sys.platform != "linux"
-        or pytest.importorskip("vllm").__version__.split("+")[0] != "0.34.0"
+        or pytest.importorskip("vllm").__version__.split("+")[0]
+        not in SUPPORTED_VLLM_VERSIONS
     ):
-        pytest.skip("Requires the Linux vLLM 0.34.0 worker API")
+        pytest.skip("Requires a supported Linux vLLM worker API")
     from vllm.compilation.backends import CompilerManager
 
     from ..vllm import kv_handoff_engine
@@ -337,7 +341,7 @@ def test_lower_budget_ignores_persisted_startup_plan(
     monkeypatch.setattr(
         startup_plan,
         "compute_plan_fingerprint",
-        lambda config, rank, world: hash_config(config.cache_config),
+        lambda config, rank, world, *transport: hash_config(config.cache_config),
     )
 
     def init(self, vllm_config):
@@ -345,6 +349,7 @@ def test_lower_budget_ignores_persisted_startup_plan(
         self.cache_config = vllm_config.cache_config
         self.rank = 0
         self.parallel_config = SimpleNamespace(world_size=1)
+        self._pp_transport = None
         self.init_snapshot = SimpleNamespace(free_memory=24 * 1024**3)
 
     monkeypatch.setattr(handoff_engine.gpu_worker.Worker, "__init__", init)
@@ -423,6 +428,13 @@ def check_handoff_layout(tmp_path, handoff_engine):
     return check
 
 
+@pytest.fixture
+def legacy_specs(handoff_engine):
+    if handoff_engine._LAYER_CONFIGS:
+        pytest.skip("vLLM 0.34 embeds the allocation policy in the tensor spec")
+
+
+@pytest.mark.usefixtures("legacy_specs")
 def test_full_and_sliding_handoff_layouts(handoff_engine, check_handoff_layout):
     import torch
 
@@ -433,6 +445,7 @@ def test_full_and_sliding_handoff_layouts(handoff_engine, check_handoff_layout):
     check_handoff_layout("Gemma3ForCausalLM", {"sliding_window": 512}, full, sliding)
 
 
+@pytest.mark.usefixtures("legacy_specs")
 def test_dense_mla_and_aligned_gdn(handoff_engine, check_handoff_layout):
     from dataclasses import replace
 
@@ -484,6 +497,7 @@ def test_dense_mla_and_aligned_gdn(handoff_engine, check_handoff_layout):
         assert not supports(replace(gdn, **kwargs))
 
 
+@pytest.mark.usefixtures("legacy_specs")
 def test_sparse_mla_validates_each_layer_and_model(
     handoff_engine, check_handoff_layout
 ):
@@ -533,6 +547,108 @@ def test_sparse_mla_validates_each_layer_and_model(
         assert not h._supports_handoff(spec, glm)
 
 
+def test_layer_manager_policies(handoff_engine, check_handoff_layout):
+    from dataclasses import replace
+
+    import torch
+
+    h = handoff_engine
+    if not h._LAYER_CONFIGS:
+        pytest.skip("Requires vLLM 0.35+ layer configs")
+
+    args = dict(block_size=64, num_kv_heads=1, head_size=512, dtype=torch.bfloat16)
+    full = h.FullAttentionManager.layer_config
+    sliding = h.SlidingWindowManager.layer_config
+    dense = h.AttentionSpec(**args)
+    window = sliding(dense, sliding_window=512)
+    check_handoff_layout(
+        "Gemma3ForCausalLM", {"sliding_window": 512}, full(dense), window
+    )
+    assert not h._supports_handoff(replace(window, is_draft=True))
+    assert not h._supports_handoff(
+        sliding(dense, sliding_window=512, extra_retained_tokens=1)
+    )
+    assert not h._supports_handoff(h.CircularBufferManager.layer_config(dense))
+
+    gdn = h.MambaSpec(
+        block_size=512,
+        shapes=((64, 3), (4, 16, 16)),
+        dtypes=(torch.bfloat16, torch.float32),
+        mamba_type=h.MambaAttentionBackendEnum.GDN_ATTN,
+    )
+    recurrent = h.MambaManager.layer_config
+    check_handoff_layout(
+        "Qwen3_5ForConditionalGeneration",
+        {"text_config": {"layer_types": ["linear_attention", "full_attention"]}},
+        recurrent(gdn, enable_prefix_caching=True),
+        full(dense),
+        language_model_only=True,
+    )
+    assert not h._supports_handoff(recurrent(gdn))
+    assert not h._supports_handoff(
+        recurrent(gdn, enable_prefix_caching=True, num_speculative_blocks=1)
+    )
+    assert not h._supports_handoff(
+        recurrent(replace(gdn, tp_replicated=True), enable_prefix_caching=True)
+    )
+
+
+def test_layer_manager_sparse_mla(handoff_engine, check_handoff_layout):
+    from dataclasses import replace
+
+    import torch
+
+    h = handoff_engine
+    if not h._LAYER_CONFIGS:
+        pytest.skip("Requires vLLM 0.35+ layer configs")
+    from vllm.v1.kv_cache_interface import KVCacheGroup, SparseCacheRole
+
+    args = dict(block_size=64, num_kv_heads=1, head_size=512, dtype=torch.bfloat16)
+    full = h.FullAttentionManager.layer_config
+    sliding = h.SlidingWindowManager.layer_config
+    dense = h.AttentionSpec(**args)
+    v41, glm = "DeepseekV41ForCausalLM", "GlmMoeDsaForCausalLM"
+    mla = h.MLAAttentionSpec(**args)
+    assert h._supports_handoff(full(mla))
+    keys = replace(mla, cache_role=SparseCacheRole.INDEXER)
+    latent = replace(
+        mla,
+        cache_role=SparseCacheRole.SPARSE,
+        topk_buffer_width=2048,
+        is_index_group_leader=True,
+    )
+    check_handoff_layout(
+        glm,
+        dict(kv_lora_rank=512, index_topk=2048, index_head_dim=128),
+        full(latent),
+        full(keys),
+        model_name="glm-5.3",
+    )
+    assert not h._supports_handoff(full(keys), v41)
+    compressed = replace(mla, model_version="deepseek_v4", tokens_per_state=2)
+    group = KVCacheGroup.from_layers(
+        {"kv": full(compressed), "index": full(replace(mla, tokens_per_state=2))}
+    )
+    assert h._group_kind(group) == "mla_attention"
+    assert h._supports_group(group, v41)
+    assert not h._supports_group(group, glm)
+    assert not h._supports_group(replace(group, host_resident=True), v41)
+    assert h._supports_group(replace(group, kv_cache_specs={}), v41)
+    group.kv_cache_specs["index"] = replace(mla, tokens_per_state=4)
+    assert not h._supports_group(group, v41)
+    for layer in (
+        sliding(
+            replace(mla, model_version="deepseek_v4"),
+            sliding_window=128,
+            bounded_replay=True,
+        ),
+        h.CircularBufferManager.layer_config(dense),
+    ):
+        assert h._supports_handoff(layer, v41)
+        assert not h._supports_handoff(layer, glm)
+        assert not KVCacheGroup.from_layers({"state": layer}).prefix_cacheable
+
+
 def test_unsupported_attention_never_joins_a_live_pool(
     handoff_engine, monkeypatch, tmp_path
 ):
@@ -540,20 +656,40 @@ def test_unsupported_attention_never_joins_a_live_pool(
     worker = object.__new__(handoff_engine.HandoffWorker)
     worker._path = tmp_path
     worker.vllm_config = SimpleNamespace(
-        model_config=SimpleNamespace(architecture="unknown")
+        model_config=SimpleNamespace(architecture="unknown"),
+        compilation_config=SimpleNamespace(static_forward_context={}),
     )
     specs = {"layer": object()}
-    monkeypatch.setattr(base, "get_kv_cache_spec", lambda self: specs)
+    getter = (
+        "get_kv_cache_layer_configs"
+        if hasattr(base, "get_kv_cache_layer_configs")
+        else "get_kv_cache_spec"
+    )
+    monkeypatch.setattr(base, getter, lambda self: specs)
     monkeypatch.setattr(base, "determine_available_memory", lambda self: 8192)
-    assert worker.get_kv_cache_spec() is specs
+    assert getattr(worker, getter)() is specs
     assert (tmp_path / "unsupported").is_file()
     assert worker.determine_available_memory() == 8192
     assert not list(tmp_path.glob("*.bytes"))
     (tmp_path / "unsupported").unlink()
     (tmp_path / "source").touch()
     with pytest.raises(ValueError, match="cannot share"):
-        worker.get_kv_cache_spec()
+        getattr(worker, getter)()
     assert not (tmp_path / "unsupported").exists()
+
+    if handoff_engine._LAYER_CONFIGS:
+        import torch
+
+        mla = handoff_engine.MLAAttentionSpec(
+            block_size=64, num_kv_heads=1, head_size=576, dtype=torch.bfloat16
+        )
+        specs["layer"] = handoff_engine.FullAttentionManager.layer_config(mla)
+        assert getattr(worker, getter)() is specs
+        worker.vllm_config.compilation_config.static_forward_context["layer"] = (
+            SimpleNamespace(non_causal_multi_token_decode=True)
+        )
+        with pytest.raises(ValueError, match="cannot share"):
+            getattr(worker, getter)()
 
 
 def test_aliased_layout_verifies_group_ownership(handoff_engine, tmp_path, monkeypatch):
@@ -565,10 +701,23 @@ def test_aliased_layout_verifies_group_ownership(handoff_engine, tmp_path, monke
     worker._path = tmp_path
     worker._used = 64
     worker._raw = torch.arange(worker._used, dtype=torch.uint8)
-    groups = [
-        SimpleNamespace(layer_names=[name], kv_cache_spec=object())
-        for name in ("full", "sliding")
-    ]
+    modern = handoff_engine._LAYER_CONFIGS
+    if modern:
+        from vllm.v1.kv_cache_interface import KVCacheGroup
+
+        def group(name, spec):
+            layer = handoff_engine.FullAttentionManager.layer_config(spec)
+            return KVCacheGroup.from_layers({name: layer})
+
+        dense = handoff_engine.AttentionSpec(
+            block_size=16, num_kv_heads=1, head_size=64, dtype=torch.float16
+        )
+        groups = [group(name, dense) for name in ("full", "sliding")]
+    else:
+        groups = [
+            SimpleNamespace(layer_names=[name], kv_cache_spec=object())
+            for name in ("full", "sliding")
+        ]
     worker.model_runner = SimpleNamespace(
         kv_cache_config=SimpleNamespace(kv_cache_groups=groups),
         kernel_block_sizes=[16, 16],
@@ -602,26 +751,41 @@ def test_aliased_layout_verifies_group_ownership(handoff_engine, tmp_path, monke
         shapes=((4, 4),),
         dtypes=(torch.float32,),
         mamba_type=handoff_engine.MambaAttentionBackendEnum.GDN_ATTN,
-        mamba_cache_mode="align",
+        **({} if modern else dict(mamba_cache_mode="align")),
     )
-    groups[1].kv_cache_spec = state
-    fingerprint = layout()
-    groups[1].kv_cache_spec = replace(state, shapes=((2, 8),))
-    assert layout() != fingerprint
+    if modern:
+        layer = handoff_engine.MambaManager.layer_config(
+            state, enable_prefix_caching=True
+        )
+        groups[1] = KVCacheGroup.from_layers({"sliding": layer})
+        fingerprint = layout()
+        groups[1].kv_cache_specs["sliding"] = replace(state, shapes=((2, 8),))
+        assert layout() != fingerprint
+        groups[1].kv_cache_specs["sliding"] = state
+        groups[1].manager_config = layer.manager_config.replace_params(
+            enable_prefix_caching=False
+        )
+        assert layout() != fingerprint
+    else:
+        groups[1].kv_cache_spec = state
+        fingerprint = layout()
+        groups[1].kv_cache_spec = replace(state, shapes=((2, 8),))
+        assert layout() != fingerprint
 
     # Packed MLA caches can alias the same bytes with different logical
     # index/latent interpretations. Check the layer, not just the group.
     mla = handoff_engine.MLAAttentionSpec(
         block_size=16, num_kv_heads=1, head_size=132, dtype=torch.uint8
     )
-    packed = handoff_engine.UniformTypeKVCacheSpecs(
-        block_size=16, kv_cache_specs={"sliding": mla}
-    )
-    groups[1].kv_cache_spec = packed
+    if modern:
+        groups[1] = group("sliding", mla)
+    else:
+        groups[1].kv_cache_spec = handoff_engine.UniformTypeKVCacheSpecs(
+            block_size=16, kv_cache_specs={"sliding": mla}
+        )
     fingerprint = layout()
-    groups[1].kv_cache_spec = replace(
-        packed, kv_cache_specs={"sliding": replace(mla, tokens_per_state=2)}
-    )
+    packed = groups[1] if modern else groups[1].kv_cache_spec
+    packed.kv_cache_specs["sliding"] = replace(mla, tokens_per_state=2)
     assert layout() != fingerprint
 
 
@@ -825,12 +989,15 @@ def test_failed_fence_stops_executor_and_engine_loop(
         parallel_config=SimpleNamespace(enable_fault_tolerance=False)
     )
     replies = [Mock() for _ in range(4)]
+    # vLLM 0.36 tags each worker response with the RPC sequence number.
+    call_id = (1,) if hasattr(executor, "_next_rpc_id") else ()
     for rank, reply in enumerate(replies):
-        reply.dequeue.return_value = (WorkerProc.ResponseStatus.SUCCESS, rank)
+        reply.dequeue.return_value = (*call_id, WorkerProc.ResponseStatus.SUCCESS, rank)
     if failure == "timeout":
         replies[0].dequeue.side_effect = TimeoutError
     elif failure == "rank":
         replies[0].dequeue.return_value = (
+            *call_id,
             WorkerProc.ResponseStatus.FAILURE,
             "CUDA error",
         )
@@ -1010,9 +1177,14 @@ def test_lend_preserves_queued_prefill_admission(handoff_engine, tmp_path, tp, p
 
     # After one 512-token chunk, the second cold prompt still needs all
     # 3,840 tokens admitted even though prefill is chunked.
-    spec = handoff_engine.FullAttentionSpec(
-        block_size=16, num_kv_heads=1, head_size=64, dtype=torch.float16
-    )
+    args = dict(block_size=16, num_kv_heads=1, head_size=64, dtype=torch.float16)
+    if handoff_engine._LAYER_CONFIGS:
+        from vllm.v1.kv_cache_interface import KVCacheGroup
+
+        layer = FullAttentionManager.layer_config(handoff_engine.AttentionSpec(**args))
+        spec = KVCacheGroup.from_layers({"layer": layer})
+    else:
+        spec = handoff_engine.FullAttentionSpec(**args)
     manager = FullAttentionManager(spec, old, True, 0, 16)
     old.get_new_blocks(512 // 16)
     needed = manager.get_num_blocks_to_allocate(
@@ -1502,16 +1674,22 @@ def test_hybrid_active_prefix_skips_null_and_unconfirmed_blocks(handoff_engine):
         num_computed_tokens=96,
         num_in_flight_tokens=17,
     )
-    sliding = handoff_engine.SlidingWindowSpec(
-        block_size=32,
-        num_kv_heads=1,
-        head_size=64,
-        dtype=torch.float16,
-        sliding_window=32,
-    )
-    cap = sliding.max_admission_blocks_per_request(
-        max_in_flight_tokens=32, max_model_len=1024
-    )
+    if handoff_engine._LAYER_CONFIGS:
+        manager = handoff_engine.SlidingWindowManager
+        cap = manager.max_admission_blocks(
+            manager.config(sliding_window=32), 32, 32, 1024
+        )
+    else:
+        sliding = handoff_engine.SlidingWindowSpec(
+            block_size=32,
+            num_kv_heads=1,
+            head_size=64,
+            dtype=torch.float16,
+            sliding_window=32,
+        )
+        cap = sliding.max_admission_blocks_per_request(
+            max_in_flight_tokens=32, max_model_len=1024
+        )
     scheduler = SimpleNamespace(
         running=[request],
         max_model_len=1024,

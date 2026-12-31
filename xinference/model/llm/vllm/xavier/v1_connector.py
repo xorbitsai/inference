@@ -138,11 +138,7 @@ def _group_spec(group):
     # vLLM 0.35 moved the block size and prefix policy onto KVCacheGroup
     # and replaced the single spec with per-layer specs. Hybrid prefixes
     # validate the manager policy and layer layout in their own connector.
-    if hasattr(group, "kv_cache_spec"):
-        return group.kv_cache_spec
-    if group.manager_cls.__name__ in ("FullAttentionManager", "MambaManager"):
-        return group
-    raise ValueError(f"Unsupported Xavier KV cache manager: {group.manager_cls}")
+    return getattr(group, "kv_cache_spec", group)
 
 
 async def _turn_loop() -> None:
@@ -516,13 +512,29 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         )
         self._block_size = vllm_config.cache_config.block_size
         self._cache_dtype = vllm_config.cache_config.cache_dtype
-        self._recurrent_groups = {
-            i
-            for i, group in enumerate(kv_cache_config.kv_cache_groups)
-            if hasattr(_group_spec(group), "mamba_cache_mode")
-            or getattr(getattr(group, "manager_cls", None), "__name__", "")
-            == "MambaManager"
-        }
+        self._recurrent_groups = set()
+        for i, group in enumerate(kv_cache_config.kv_cache_groups):
+            if hasattr(group, "kv_cache_spec"):
+                if hasattr(group.kv_cache_spec, "mamba_cache_mode"):
+                    self._recurrent_groups.add(i)
+                continue
+            manager = group.manager_cls.__name__
+            if manager == "MambaManager":
+                self._recurrent_groups.add(i)
+            elif manager != "FullAttentionManager" and not (
+                # V4.1 reconstructs these groups locally after a prefix hit.
+                # Never index their pages by a shared snapshot's block hashes.
+                self._shards_snapshots
+                and self._xavier_config.get("role") == "hybrid"
+                and self._xavier_config.get("gpu_cache_bytes") is None
+                and getattr(vllm_config.model_config, "architecture", None)
+                == "DeepseekV41ForCausalLM"
+                and manager in ("SlidingWindowManager", "CircularBufferManager")
+                and not group.prefix_cacheable
+            ):
+                raise ValueError(
+                    f"Unsupported Xavier KV cache manager: {group.manager_cls}"
+                )
         if (
             self._recurrent_groups
             and not shared_recurrent_prefix

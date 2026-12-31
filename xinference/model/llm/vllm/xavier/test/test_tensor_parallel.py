@@ -1068,7 +1068,10 @@ def test_single_worker_layer_names_are_unchanged(connector):
     assert connector._shard_args() == ()
 
 
-def test_only_prefix_cacheable_groups_are_shared(connector_module, shared_config):
+@pytest.mark.parametrize("layer_configs", [False, True])
+def test_only_prefix_cacheable_groups_are_shared(
+    connector_module, shared_config, layer_configs
+):
     # A ring buffer holds one block per request; vLLM rebuilds it and the
     # replayed sliding window after a prefix hit.
     caches = _groups(
@@ -1076,6 +1079,22 @@ def test_only_prefix_cacheable_groups_are_shared(connector_module, shared_config
         (["latent", "index"], _spec()),
         (["window"], _spec(prefix_cacheable=False, block_size=32)),
     )
+    if layer_configs:
+        for group, manager in zip(
+            caches.kv_cache_groups,
+            ("CircularBufferManager", "FullAttentionManager", "SlidingWindowManager"),
+        ):
+            group.manager_cls = type(manager, (), {})
+            group.block_size = group.kv_cache_spec.block_size
+            group.prefix_cacheable = group.kv_cache_spec.prefix_cacheable
+            del group.kv_cache_spec
+        with pytest.raises(ValueError, match="Unsupported Xavier"):
+            connector_module.XavierConnector(shared_config, None, caches)
+        shared_config.model_config.architecture = "DeepseekV41ForCausalLM"
+        caches.kv_cache_groups[2].prefix_cacheable = True
+        with pytest.raises(ValueError, match="Unsupported Xavier"):
+            connector_module.XavierConnector(shared_config, None, caches)
+        caches.kv_cache_groups[2].prefix_cacheable = False
     instance = connector_module.XavierConnector(shared_config, None, caches)
     try:
         shared = torch.zeros(8, 2, 4)
