@@ -672,7 +672,8 @@ def test_minimax_factory_selects_native_checkpoint(
         enable_virtual_env=False,
     )
     assert isinstance(model, VLLMImageModel)
-    assert model.model_ability == ["text2image"]
+    assert model.model_ability == ["text2image", "image2image"]
+    assert model.model_family.to_description()["model_ability"] == model.model_ability
     assert cached[0].model_hub == hub
     assert cached[0].model_revision == revision
     assert cached[0].cache_name == f"MiniMax-H3-Image-vllm--{hub}--{revision}"
@@ -1312,6 +1313,7 @@ async def test_minimax_multiple_outputs_use_single_image_requests(
 
     class Omni:
         def generate(self, prompt, *, sampling_params_list):
+            assert prompt == {"prompt": "a teapot"}
             params = sampling_params_list[0]
             assert params.num_outputs_per_prompt == 1
             assert params.num_inference_steps == 6
@@ -1329,6 +1331,93 @@ async def test_minimax_multiple_outputs_use_single_image_requests(
     assert len(result["data"]) == len(calls) == 2
     if expected is not None:
         assert [call.seed for call in calls] == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("count", [1, 16])
+async def test_minimax_edit_dispatches_ordered_references(
+    fake_vllm_omni_sampling_params, fake_vllm_omni_messages, count
+):
+    model = VLLMDiffusionModel(
+        "minimax-vllm", "/native", model_spec=_get_spec("MiniMax-H3-Image")
+    )
+    model._model = _FakeOmni()
+    engine = model._model.engine
+    references = [Image.new("RGB", (64, 32), (i, 0, 0)) for i in range(count)]
+    task = asyncio.create_task(
+        model.image_to_image(
+            references[0],
+            prompt=["paint a mural"],
+            reference_images=references[1:],
+            negative_prompt=" ",
+            response_format="b64_json",
+            n=2,
+            seed=[17, 23],
+        )
+    )
+    try:
+        for index, seed in enumerate((17, 23)):
+            await _wait_for_requests(engine, index + 1)
+            request = engine.requests[index]
+            assert request["prompt"] == {
+                "prompt": "paint a mural",
+                "multi_modal_data": {"image": references},
+            }
+            [params] = request["sampling_params_list"]
+            assert (params.width, params.height) == (64, 32)
+            assert params.num_outputs_per_prompt == 1
+            assert params.num_inference_steps == 6
+            assert params.guidance_scale == 1
+            assert params.seed == seed
+            engine.output_queue.put(
+                _FakeOutputMessage(
+                    request_id=request["request_id"],
+                    engine_outputs=_FakeEngineOutputs(images=[references[0]]),
+                    finished=True,
+                )
+            )
+        result = await asyncio.wait_for(task, timeout=5)
+        assert len(result["data"]) == 2
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "options,match",
+    [
+        ({"image": []}, "1 to 16"),
+        ({"reference_images": [Image.new("RGB", (32, 32))] * 16}, "1 to 16"),
+        ({"reference_images": ["reference.png"]}, "1 to 16"),
+        ({"image": Image.new("RGB", (31, 32))}, "32 pixels"),
+        ({"image": Image.new("RGB", (257, 32))}, "8:1"),
+        ({"prompt": " "}, "prompt"),
+        ({"negative_prompt": "blur"}, "negative_prompt"),
+        ({"num_inference_steps": 7}, "num_inference_steps"),
+        ({"guidance_scale": 2}, "guidance_scale"),
+        ({"seed": True}, "seed"),
+        ({"size": "0x32"}, "Invalid image size"),
+    ],
+)
+async def test_minimax_rejects_invalid_edits_before_inference(options, match):
+    model = VLLMDiffusionModel(
+        "minimax-vllm", "/native", model_spec=_get_spec("MiniMax-H3-Image")
+    )
+    model._model = types.SimpleNamespace(generate=Mock())
+    request = {"image": Image.new("RGB", (64, 32)), "prompt": "paint a mural"}
+    with pytest.raises(InvalidModelRequestError, match=match):
+        await model.image_to_image(**{**request, **options})
+    model._model.generate.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_vllm_rejects_edit_for_text_only_model():
+    model = VLLMDiffusionModel("uid", "/path", model_spec=_get_spec("Z-Image"))
+    with pytest.raises(
+        InvalidModelRequestError, match="does not support image editing"
+    ):
+        await model.image_to_image(Image.new("RGB", (32, 32)), prompt="a fox")
 
 
 @pytest.mark.asyncio
