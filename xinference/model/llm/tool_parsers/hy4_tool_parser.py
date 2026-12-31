@@ -6,11 +6,12 @@ from . import register_tool_parser
 from .abstract_tool_parser import (
     ToolParser,
     find_outside_tagged_values,
+    output_truncated_var,
     prompt_opens_reasoning_var,
     request_tool_state_var,
     request_tools_var,
 )
-from .argument_stream import ArgumentStart, tagged_string_start
+from .argument_stream import requested_tool
 
 ToolEvent = tuple[Optional[str], Optional[str], Optional[dict[str, Any]]]
 
@@ -23,9 +24,20 @@ class Hy4ToolParser(ToolParser):
     _group_end = "</tool_calls:opensource>"
     _call = "<tool_call:opensource>"
     _end = "</tool_call:opensource>"
+    _value = "<arg_value:opensource>"
+    _value_end = "</arg_value:opensource>"
     _think_end = "</think:opensource>"
     _markers = (_group, _call, _group_end)
     _marker = re.compile("|".join(map(re.escape, _markers)))
+    # A new argument header can reveal a missing value terminator even
+    # across complete zero-argument calls. A bare value tag is still data.
+    _call_header = r"\s*<tool_call:opensource>\s*[^<>\s][^<>]*"
+    _sibling_argument = re.compile(
+        rf"(?:{_call_header}</tool_call:opensource>)*"
+        rf"{_call_header}"
+        r"<arg_key:opensource>[^<>]+</arg_key:opensource>\s*"
+        r"<arg_value:opensource>"
+    )
     _argument = re.compile(
         r"<arg_key:opensource>([^<>]+)</arg_key:opensource>\s*"
         r"<arg_value:opensource>(.*?)</arg_value:opensource>\s*",
@@ -34,15 +46,7 @@ class Hy4ToolParser(ToolParser):
 
     @staticmethod
     def _is_declared_tool(name: str) -> bool:
-        tools = request_tools_var.get()
-        # Standalone parser callers may not provide a request context.
-        if tools is None:
-            return True
-        for tool in tools:
-            function = tool.get("function", tool) if isinstance(tool, dict) else None
-            if isinstance(function, dict) and function.get("name") == name:
-                return True
-        return False
+        return request_tools_var.get() is None or requested_tool(name)
 
     def _parse_call(self, block: str) -> ToolEvent:
         body = block[len(self._call) : -len(self._end)].strip()
@@ -61,6 +65,21 @@ class Hy4ToolParser(ToolParser):
             pos = match.end()
         return None, name, arguments
 
+    def _next_call(self, text: str, pos: int, end: int) -> int:
+        """Find a sibling before the closing tag, skipping literal XML in values."""
+        sibling = text.find(self._call, pos, end)
+        while sibling >= 0:
+            opening = text.find(self._value, pos, sibling)
+            if opening < 0:
+                return sibling
+            closing = text.find(self._value_end, opening + len(self._value), end)
+            if closing < 0:
+                return -1
+            pos = closing + len(self._value_end)
+            if pos > sibling:
+                sibling = text.find(self._call, pos, end)
+        return -1
+
     def _scan(self, text: str, pos: int, final: bool) -> tuple[list[ToolEvent], int]:
         events: list[ToolEvent] = []
         while match := self._marker.search(text, pos):
@@ -74,15 +93,22 @@ class Hy4ToolParser(ToolParser):
                 text,
                 self._end,
                 pos,
-                "<arg_value:opensource>",
-                "</arg_value:opensource>",
+                self._value,
+                self._value_end,
                 self._call,
                 final,
+                recovery_pattern=self._sibling_argument,
             )
             if end < 0:
                 if final:
                     events.append((text[start:], None, None))
                 return events, start
+            sibling = self._next_call(text, pos, end)
+            if sibling >= 0:
+                # Only the sibling owns this closing tag.
+                events.append((text[start:sibling], None, None))
+                pos = sibling
+                continue
             pos = end + len(self._end)
             events.append(self._parse_call(text[start:pos]))
         right = len(text)
@@ -137,38 +163,10 @@ class Hy4ToolParser(ToolParser):
             state["hy4_progress"] = (len(text), pos)
         return events
 
-    _arg_open = re.compile(
-        r"\s*<arg_key:opensource>(?P<key>[^<>]+)</arg_key:opensource>\s*<arg_value:opensource>"
-    )
+    # A missing value terminator or a duplicate key can invalidate a call
+    # after its first argument. Emit each validated call at its closing tag
+    # so a rejected frame never claims a wire index or leaks argument deltas.
     handles_tool_call_marker = True
-
-    def locate_argument_start(self, text: str) -> Optional[ArgumentStart]:
-        # Only the unconsumed frame may own an argument reader. Looking for
-        # the last tag in the full output could select a call in reasoning.
-        state = request_tool_state_var.get()
-        if not state or "hy4_progress" not in state:
-            return None
-        _, pos = state["hy4_progress"]
-        if pos < 0 or not text.startswith(self._call, pos):
-            return None
-        body = pos + len(self._call)
-        start = text.find("<", body)
-        if start < 0:
-            return None
-        name = text[body:start].strip()
-        if not name or not self._is_declared_tool(name):
-            return None
-        return tagged_string_start(
-            text,
-            start,
-            name,
-            self._arg_open,
-            "</arg_value:opensource>",
-            lambda completed: self._parse_call(
-                self._call + name + completed + self._end
-            )[2]
-            or {},
-        )
 
     def extract_tool_calls_streaming(
         self, previous_text: list[str], current_text: str, delta_text: str
@@ -178,10 +176,13 @@ class Hy4ToolParser(ToolParser):
             or None
         )
 
-    def flush_streaming_content(self, text: str) -> Optional[str]:
-        return (
-            "".join(
-                content or "" for content, _, _ in self._stream(text, len(text), True)
-            )
-            or None
-        )
+    def flush_streaming_tool_calls(
+        self, text: str, finish_reason: str
+    ) -> list[ToolEvent]:
+        # A missing value terminator can hide a complete sibling until EOF.
+        # Return both text and calls in their original order.
+        token = output_truncated_var.set(finish_reason == "length")
+        try:
+            return self._stream(text, len(text), True)
+        finally:
+            output_truncated_var.reset(token)

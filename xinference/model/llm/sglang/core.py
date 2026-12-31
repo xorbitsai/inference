@@ -1851,7 +1851,7 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
                     "Forced tool choice cannot be combined with json_schema"
                 )
             if not anthropic and config.get("response_format"):
-                raise ValueError(
+                raise InvalidModelRequestError(
                     "Forced tool choice cannot be combined with response_format"
                 )
             return await self._forced_tool_chat(messages, config, request_id)

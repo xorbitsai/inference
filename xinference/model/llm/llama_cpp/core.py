@@ -519,7 +519,8 @@ class XllamaCppModel(LLM, ChatModelMixin):
         elif self._is_linux():
             llamacpp_model_config.setdefault("n_gpu_layers", -1)
         llamacpp_model_config.setdefault(
-            "reasoning_content", self.model_family.model_name == "Hy4"
+            "reasoning_content",
+            self.model_family.has_architecture("HYV4VLForConditionalGeneration"),
         )
 
         return llamacpp_model_config

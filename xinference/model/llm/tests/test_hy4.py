@@ -195,7 +195,9 @@ def test_hy4_tool_arguments_and_parallel_stream():
             assert events == expected
     finally:
         request_tools_var.reset(token)
-    assert parser.flush_streaming_content("hello<tool_ca") == "<tool_ca"
+    assert parser.flush_streaming_tool_calls("hello<tool_ca", "stop") == [
+        ("<tool_ca", None, None)
+    ]
     unfinished = "<tool_call:opensource>lookup"
     assert parser.extract_tool_calls(unfinished) == [(unfinished, None, None)]
     assert parser.extract_tool_calls("<tool_call>text</tool_call>") == [
@@ -851,6 +853,7 @@ async def test_hy4_sglang_rejects_conflicting_schema(choice, schema):
     "mode", ["json_object", "schema", "schema_", "required", "named", "native"]
 )
 async def test_hy4_vllm_guided_defaults(mode, monkeypatch):
+    from copy import deepcopy
     from unittest.mock import AsyncMock
 
     from packaging.version import Version
@@ -902,6 +905,7 @@ async def test_hy4_vllm_guided_defaults(mode, monkeypatch):
             "choices": [{"index": 0, "text": text, "finish_reason": "stop"}],
         }
     )
+    original = deepcopy(config)
     await model.async_chat([{"role": "user", "content": "time?"}], config)
     options = model.async_generate.await_args.args[1]
     params = model._sanitize_generate_config(dict(options))
@@ -912,5 +916,229 @@ async def test_hy4_vllm_guided_defaults(mode, monkeypatch):
         assert params["guided_json_object"] is True
     else:
         assert params["guided_json"] == ({} if mode == "native" else schema)
-    assert config["guided_json_object"] is False
-    assert "guided_json" in config
+    assert config == original
+
+
+@pytest.mark.parametrize("size", [1, 17, 1024])
+@pytest.mark.parametrize("case", ["missing", "duplicate", "truncated", "valid"])
+def test_hy4_stream_frame_recovery(size, case):
+    model = ChatModelMixin()
+    model.tool_parser = Hy4ToolParser()
+    tools = [
+        *TOOLS,
+        {
+            "type": "function",
+            "function": {
+                "name": "write",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"code": {"type": "string"}},
+                },
+            },
+        },
+    ]
+    field = (
+        "<arg_key:opensource>code</arg_key:opensource>" "<arg_value:opensource>hello"
+    )
+    first = "<tool_call:opensource>write" + field
+    if case in ("valid", "duplicate"):
+        first += "</arg_value:opensource>"
+    if case == "duplicate":
+        first += field + "</arg_value:opensource>"
+    text = "<tool_calls:opensource>" + first
+    if case != "truncated":
+        first += "</tool_call:opensource>"
+        text = (
+            "<tool_calls:opensource>"
+            + first
+            + "<tool_call:opensource>time</tool_call:opensource>"
+            "</tool_calls:opensource>"
+        )
+    state, history, choices = {}, [""], []
+
+    def feed(part, finish=None):
+        chunk = {
+            "id": "hy4",
+            "model": "hy4",
+            "choices": [
+                {"index": 0, "delta": {"content": part}, "finish_reason": finish}
+            ],
+        }
+        for result in model._post_process_completion_chunks(
+            None,
+            "hy4",
+            chunk,
+            previous_texts=history,
+            tool_call_state=state,
+            tools=tools,
+        ):
+            choices.extend(result["choices"])
+
+    for offset in range(0, len(text), size):
+        feed(text[offset : offset + size])
+    if case == "valid":
+        assert any(c["delta"].get("tool_calls") for c in choices)
+    feed("", "length" if case == "truncated" else "stop")
+    content = "".join(c["delta"].get("content") or "" for c in choices)
+    calls = [t for c in choices for t in c["delta"].get("tool_calls") or []]
+    assert content == ("" if case == "valid" else first)
+    expected = [] if case == "truncated" else ["time"]
+    if case == "valid":
+        expected.insert(0, "write")
+    assert [t["function"]["name"] for t in calls] == expected
+    if calls:
+        assert calls[-1]["function"]["arguments"] == "{}"
+    assert [t["index"] for t in calls] == list(range(len(expected)))
+    assert choices[-1]["finish_reason"] == ("tool_calls" if expected else "length")
+
+
+@pytest.mark.parametrize("size", [1, 17, 1024])
+@pytest.mark.parametrize(
+    "case",
+    [
+        "truncated",
+        "missing_close",
+        "literal",
+        "xml_example",
+        "next_with_args",
+        "one_sibling",
+        "two_siblings",
+    ],
+)
+def test_hy4_frame_boundaries(hy4_direct, size, case):
+    import json
+
+    sibling = "<tool_call:opensource>time</tool_call:opensource>"
+    first = (
+        "<tool_call:opensource>write<arg_key:opensource>code</arg_key:opensource>"
+        "<arg_value:opensource>hello"
+    )
+    if case == "missing_close":
+        first += "</arg_value:opensource>"
+    else:
+        first += "</tool_call:opensource>"
+    text = first + sibling
+    suffix = "<arg_value:opensource>example" if case == "xml_example" else ""
+    if case in ("literal", "xml_example"):
+        text += suffix + "</arg_value:opensource></tool_call:opensource>"
+    elif case in ("next_with_args", "one_sibling", "two_siblings"):
+        count = {"next_with_args": 0, "one_sibling": 1, "two_siblings": 2}[case]
+        separator = "\n" if count == 2 else ""
+        text = (
+            first
+            + (separator + sibling) * count
+            + separator
+            + "<tool_call:opensource>write<arg_key:opensource>code</arg_key:opensource>"
+            "<arg_value:opensource>next</arg_value:opensource></tool_call:opensource>"
+        )
+    finish = "length" if case == "truncated" else "stop"
+
+    class Source:
+        finish_reason = finish
+
+        def __iter__(self):
+            for offset in range(0, len(text), size):
+                yield text[offset : offset + size]
+
+    hy4_direct.build_streaming_iter = Mock(return_value=(Source(), 3))
+    tools = [
+        *TOOLS,
+        {
+            "type": "function",
+            "function": {
+                "name": "write",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"code": {"type": "string"}},
+                },
+            },
+        },
+    ]
+    for stream in (False, True):
+        result = hy4_direct.build_direct_chat_result(
+            [{"role": "user", "content": "hi"}],
+            {
+                "tools": tools,
+                "stream": stream,
+                "chat_template_kwargs": {"enable_thinking": False},
+            },
+        )
+        choices = (
+            [c for chunk in result for c in chunk["choices"]]
+            if stream
+            else result["choices"]
+        )
+        messages = [c["delta" if stream else "message"] for c in choices]
+        content = "".join(m.get("content") or "" for m in messages)
+        calls = [t["function"] for m in messages for t in m.get("tool_calls") or []]
+        if case == "truncated":
+            assert not calls and content == text
+            assert choices[-1]["finish_reason"] == "length"
+        elif case in ("next_with_args", "one_sibling", "two_siblings"):
+            assert choices[-1]["finish_reason"] == "tool_calls"
+            assert content.strip() == first
+            assert [call["name"] for call in calls] == ["time"] * count + ["write"]
+            arguments = [json.loads(call["arguments"]) for call in calls]
+            assert arguments == [{}] * count + [{"code": "next"}]
+        else:
+            assert choices[-1]["finish_reason"] == "tool_calls"
+            assert len(calls) == 1
+            if case in ("literal", "xml_example"):
+                assert not content and calls[0]["name"] == "write"
+                assert json.loads(calls[0]["arguments"]) == {
+                    "code": "hello</tool_call:opensource>" + sibling + suffix
+                }
+            else:
+                assert content == first and calls[0]["name"] == "time"
+
+
+def _assert_hy4_bad_request(error):
+    from ....api.restful_api import InferenceRequestRejected, RESTfulAPI
+
+    with pytest.raises(InferenceRequestRejected) as rejected:
+        RESTfulAPI.handle_request_limit_error(error)
+    assert rejected.value.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_hy4_sglang_invalid_response_format():
+    from ....core.exceptions import InvalidModelRequestError
+    from ..sglang.core import SGLANGVisionModel
+
+    model = object.__new__(SGLANGVisionModel)
+    model.model_family = get_llm_family_by_name("Hy4")
+    model.prepare_parse_reasoning_content(True, enable_thinking=True)
+    with pytest.raises(InvalidModelRequestError, match="response_format") as error:
+        await model.async_chat(
+            [{"role": "user", "content": "time?"}],
+            {
+                "tools": TOOLS,
+                "tool_choice": "required",
+                "response_format": {"type": "json_object"},
+            },
+        )
+    _assert_hy4_bad_request(error.value)
+
+
+@pytest.mark.parametrize("kind", ["video_url", "audio_url"])
+def test_hy4_transformers_unsupported_media(hy4_direct, kind):
+    from ....core.exceptions import InvalidModelRequestError
+
+    part = {"type": kind, kind: {"url": "https://example.org/media"}}
+    with pytest.raises(InvalidModelRequestError, match="image_url") as error:
+        hy4_direct.build_inputs_from_messages([{"role": "user", "content": [part]}], {})
+    _assert_hy4_bad_request(error.value)
+
+
+def test_hy4_llama_custom_name_reasoning_default():
+    from copy import deepcopy
+
+    from ..llama_cpp.core import XllamaCppModel
+
+    model = object.__new__(XllamaCppModel)
+    family = deepcopy(get_llm_family_by_name("Hy4"))
+    family.model_name = "hy4-finetune"
+    model.model_family = family
+    assert model._sanitize_model_config({})["reasoning_content"] is True
+    config = model._sanitize_model_config({"reasoning_content": False})
+    assert config["reasoning_content"] is False

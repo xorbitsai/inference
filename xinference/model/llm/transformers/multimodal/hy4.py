@@ -253,7 +253,9 @@ class Hy4Model(PytorchMultiModalModel):
                 if part["type"] == "image":
                     part["image"] = _decode_image(part["image"])
                 elif part["type"] != "text":
-                    raise ValueError("Hy4 supports text and image_url inputs")
+                    raise InvalidModelRequestError(
+                        "Hy4 supports text and image_url inputs"
+                    )
         return self._processor.apply_chat_template(
             processed,
             add_generation_prompt=True,

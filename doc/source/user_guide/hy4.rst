@@ -101,9 +101,14 @@ Use ``tool_choice="auto"`` to let Hy4 decide whether to call a tool.
 To select a specific function, pass
 ``tool_choice={"type": "function", "function": {"name": "weather"}}``.
 Validate names and arguments before executing calls in your application.
-Request structured JSON separately. With automatic tool selection, a JSON
-constraint disables tool parsing in the Hy4 vLLM, SGLang and Transformers
-adapters.
+Request structured JSON separately. With automatic tool selection, the
+Hy4 vLLM, SGLang and Transformers adapters remove tool definitions before
+rendering the prompt and disable tool parsing for JSON output. This also
+applies to native JSON constraints on vLLM and SGLang.
+
+When streaming automatic tool calls, Xinference sends each Hy4 XML call
+after its closing tag has been validated. Malformed calls are returned as
+text so they cannot corrupt the arguments of a later call.
 
 Image input
 -----------
