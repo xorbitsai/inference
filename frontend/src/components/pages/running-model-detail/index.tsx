@@ -37,6 +37,7 @@ import {
   getDefaultModelAbility,
   getPrimaryModelAbilities,
   isExternalModel,
+  isRoutedModel,
   isTokenRouterModel,
   isVirtualModel,
   transformRunningModelDetail,
@@ -102,6 +103,13 @@ function ModelDetails({
             <DetailItem label={t('runningModels.modelKind')} value={t('providers.external')} />
             {model.provider_name && (
               <DetailItem label={t('providers.name')} value={model.provider_name} />
+            )}
+          </>
+        ) : isRoutedModel(model) ? (
+          <>
+            <DetailItem label={t('runningModels.modelKind')} value={t('modelServices.routed')} />
+            {model.strategy && (
+              <DetailItem label={t('routing.strategy')} value={t('routing.' + model.strategy)} />
             )}
           </>
         ) : tokenRouterModel ? (
@@ -376,7 +384,7 @@ const RunningModelDetail: FC<RunningModelDetailProps> = ({ modelUid, service = f
       {model && (
         <div className="flex h-full flex-col gap-5">
           <ModelDetails model={model} modelUid={modelUid} runtime={runtime} />
-          {isExternalModel(model) && (
+          {(isExternalModel(model) || isRoutedModel(model)) && (
             <p className="text-sm text-muted-foreground">{t('providers.privacy')}</p>
           )}
           {!routerCanServe && (

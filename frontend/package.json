@@ -12,7 +12,7 @@
     "test:benchmarks": "node --require ./scripts/register-test-typescript.cjs --test src/components/pages/benchmarks/benchmarks.integration.test.tsx",
     "test:chat-reasoning": "node --require ./scripts/register-test-typescript.cjs --test src/components/pages/running-model-detail/panels/chat-reasoning.integration.test.tsx",
     "test:address-utils": "node --test src/components/pages/running-model/address-utils.test.mjs",
-    "test:providers": "node --require ./scripts/register-test-typescript.cjs --test src/components/pages/providers/provider.test.ts src/components/pages/providers/provider-editor.integration.test.tsx src/lib/eventStream.test.ts",
+    "test:providers": "node --require ./scripts/register-test-typescript.cjs --test src/components/pages/providers/provider.test.ts src/components/pages/model-services/chat-routes.test.ts src/components/pages/model-services/chat-routes.integration.test.tsx src/components/pages/providers/provider-editor.integration.test.tsx src/lib/eventStream.test.ts",
     "test:permissions": "node --require ./scripts/register-test-typescript.cjs --test src/contexts/global-permissions.integration.test.tsx",
     "test:auth-bans": "node --require ./scripts/register-test-typescript.cjs --test src/lib/request.integration.test.tsx src/lib/auth-storage.test.ts src/lib/auth-refresh.integration.test.ts src/contexts/app-init.integration.test.tsx",
     "test:catalog-refresh": "node --require ./scripts/register-test-typescript.cjs --test src/components/pages/launch-model/catalog-refresh.integration.test.tsx",

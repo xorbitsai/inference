@@ -171,6 +171,7 @@ function mount(modelUid?: string, services = false) {
 beforeEach(async () => {
   localStorage.clear();
   menuAuth.hasModelsRead = true;
+  menuAuth.isAdmin = false;
   navigations.length = 0;
   globalContext.clusterAuth.auth = false;
   globalContext.clusterUIConfig = { auth_advanced: true, token_router_enabled: true };
@@ -205,6 +206,7 @@ beforeEach(async () => {
   request.get = async <T,>(url: string) => {
     reads.push(url);
     if (failReads.has(url)) throw new Error('temporary failure');
+    if (url === '/v1/routed_models') return structuredClone({ data: routeConfigs }) as T;
     if (url === '/v1/token_routers') return structuredClone(routeConfigs) as T;
     if (url === '/v1/models') return structuredClone({ data: models }) as T;
     if (url === '/v1/models/instances') return structuredClone(instances) as T;
@@ -1112,4 +1114,73 @@ it('does not expose route management when the cluster feature is disabled', asyn
   assert.equal(button('modelServices.createRouted'), undefined);
   assert.ok(!reads.some((url) => url.includes('token_routers')));
   assert.ok(host.querySelector('article'));
+});
+
+const liveChatRoute = {
+  id: 'routed:chat',
+  model_name: 'routed:chat',
+  model_kind: 'virtual',
+  virtual_model_type: 'routed',
+  strategy: 'local_first',
+  model_type: 'LLM',
+  model_ability: ['chat'],
+};
+
+it('keeps public chat routes usable without access to management or Token Router', async () => {
+  globalContext.clusterAuth.auth = true;
+  globalContext.clusterUIConfig.token_router_enabled = false;
+  models = [liveChatRoute];
+  instances = [];
+  await renderPage(<ModelServices initialRouted />);
+  assert.equal(button('modelServices.routed')?.getAttribute('aria-pressed'), 'true');
+  assert.match(host.textContent!, /routing.local_first/);
+  assert.ok(button('runningModels.tryApi'));
+  assert.ok(button('launchModel.chat'));
+  assert.equal(button('modelServices.createRouted'), undefined);
+  assert.equal(button('routing.test'), undefined);
+  assert.equal(button('common.operation routed:chat'), undefined);
+  assert.doesNotMatch(host.textContent!, /routerRuntimeSummary/);
+  assert.ok(!reads.some((url) => url.includes('token_routers') || url.includes('routed_models')));
+});
+
+it('manages local-first and fallback independently of the Token Router feature', async () => {
+  globalContext.clusterAuth.auth = true;
+  globalContext.clusterUIConfig.token_router_enabled = false;
+  menuAuth.isAdmin = true;
+  models = [liveChatRoute];
+  instances = [];
+  routeConfigs = [
+    {
+      id: 'chat',
+      strategy: 'local_first',
+      primary: 'primary',
+      fallback: 'external:backup',
+      enabled: true,
+      revision: 'v1',
+    },
+    {
+      id: 'off',
+      strategy: 'fallback',
+      targets: [{ model: 'a' }, { model: 'b' }],
+      enabled: false,
+      revision: 'v2',
+    },
+  ];
+  await renderPage(<ModelServices initialRouted />);
+  assert.ok(reads.includes('/v1/routed_models'));
+  assert.ok(!reads.some((url) => url.includes('token_routers')));
+  assert.equal(host.querySelectorAll('article').length, 2);
+  assert.match(host.textContent!, /external:backup/);
+  assert.ok(button('routing.test'));
+  assert.ok(button('common.operation routed:off'));
+  assert.doesNotMatch(
+    host.querySelector('article[aria-label="routed:off"]')!.textContent!,
+    /routing.test|runningModels.tryApi|routerRuntimeSummary/
+  );
+  await act(async () => button('modelServices.createRouted')!.click());
+  const dialog = document.querySelector('[role="dialog"]')!;
+  assert.match(dialog.textContent!, /routing.local_first/);
+  assert.match(dialog.textContent!, /routing.fallback/);
+  assert.doesNotMatch(dialog.textContent!, /tokenRouter.title/);
+  assert.deepEqual(posts, []);
 });

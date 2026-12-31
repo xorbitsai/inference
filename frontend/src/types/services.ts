@@ -261,6 +261,7 @@ export interface RunningModelItem {
   model_engine?: string;
   model_kind?: string;
   virtual_model_type?: string;
+  strategy?: 'local_first' | 'fallback';
   provider_name?: string;
   router_uid?: string;
   router_status?: string;
@@ -307,6 +308,7 @@ export interface RunningModelDetail {
   model_engine?: string;
   model_kind?: string;
   virtual_model_type?: string;
+  strategy?: 'local_first' | 'fallback';
   provider_name?: string;
   router_uid?: string;
   router_status?: string;
