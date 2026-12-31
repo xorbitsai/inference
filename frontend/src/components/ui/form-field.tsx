@@ -65,6 +65,9 @@ function FormField({
   normalize,
 }: FormFieldProps) {
   const { t } = useI18n();
+  // Associate the visible label with the control without forcing every call site
+  // to supply an id: the label gets an id and the child an aria-labelledby.
+  const labelId = React.useId();
   const fieldKey = getNamePathString(name);
   const {
     form,
@@ -172,7 +175,14 @@ function FormField({
     childOnChange?.(nextValueOrEvent, ...args);
   };
   const mergedPlaceholder = placeholder || label;
+  const childProps = children.props as {
+    'aria-label'?: string;
+    'aria-labelledby'?: string;
+  };
+  // Never override a name the control already advertises.
+  const labelledBy = label && !childProps['aria-label'] && !childProps['aria-labelledby'];
   const child = React.cloneElement(children, {
+    ...(labelledBy && { 'aria-labelledby': labelId }),
     [valuePropName]: value,
     error: Boolean(error),
     onChange: handleChange,
@@ -193,6 +203,7 @@ function FormField({
       >
         {label && (
           <label
+            id={labelId}
             className={cn(
               'text-sm font-medium flex items-center gap-1',
               layout === 'horizontal' && 'shrink-0'

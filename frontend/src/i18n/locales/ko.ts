@@ -2119,6 +2119,7 @@ const ko = {
     from: '시작',
     to: '종료',
     clear: '지우기',
+    refreshInterval: '새로 고침 간격',
     today: '오늘',
     weekDays: {
       sun: '일',

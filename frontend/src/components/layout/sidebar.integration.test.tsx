@@ -529,8 +529,14 @@ it('keeps generation history and account controls outside the page action bar', 
   assert.ok(header.textContent?.includes('Recent generations'));
   assert.ok(host.querySelector('main header')?.textContent?.includes('Create task'));
   assert.ok(!host.querySelector('main')?.textContent?.includes('Recent generations'));
-  const account = header.querySelector<HTMLButtonElement>('[aria-label="alice"]')!;
+  const account = header.querySelector<HTMLButtonElement>(
+    '[aria-label^="preferences.accountSettings"]'
+  )!;
   assert.equal(account.getAttribute('aria-expanded'), 'false');
+  // A disclosure over the account panel, not an ARIA menu: the panel is a plain
+  // container of links, so no menu popup role is advertised.
+  assert.equal(account.getAttribute('aria-haspopup'), null);
+  assert.equal(account.getAttribute('aria-controls'), 'account-menu-panel');
   await act(async () => account.click());
   assert.equal(account.getAttribute('aria-expanded'), 'true');
   assert.equal(
@@ -549,10 +555,20 @@ it('keeps generation history and account controls outside the page action bar', 
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
   });
   assert.equal(account.getAttribute('aria-expanded'), 'false');
+  assert.equal(document.getElementById('account-menu-panel')?.hasAttribute('hidden'), true);
 });
 
 async function openPassword() {
-  const button = host.querySelector<HTMLButtonElement>(
+  const account = host.querySelector<HTMLButtonElement>(
+    '[aria-label^="preferences.accountSettings"]'
+  )!;
+  if (account.getAttribute('aria-expanded') !== 'true') {
+    await act(async () => account.click());
+  }
+  const panel = document.getElementById('account-menu-panel');
+  assert.ok(panel);
+  assert.equal(panel.hasAttribute('hidden'), false);
+  const button = panel.querySelector<HTMLButtonElement>(
     '[aria-label="userManagement.changePassword"]'
   );
   assert.ok(button);

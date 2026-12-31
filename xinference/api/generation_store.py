@@ -20,6 +20,12 @@ from fastapi import HTTPException
 
 logger = logging.getLogger(__name__)
 ACTIVE = ("running", "cancelling")
+# create() removes an expired row's directory after the delete commits, so a
+# crash in between leaves a directory no row points at; _remove() leaves one
+# behind when its rmtree fails before the DELETE. cleanup() sweeps those, but
+# only once they are older than this window, so a directory whose commit is
+# still in flight is never removed.
+ORPHAN_DIRECTORY_GRACE_SECONDS = 3600.0
 
 
 class GenerationStore:
@@ -49,6 +55,9 @@ class GenerationStore:
     @contextmanager
     def connect(self) -> Iterator[sqlite3.Connection]:
         db = sqlite3.connect(self.database)
+        # Match the other repository stores: readers should not block the
+        # single writer while a generation is being committed.
+        db.execute("PRAGMA journal_mode=WAL")
         db.row_factory = sqlite3.Row
         try:
             with db:
@@ -56,12 +65,21 @@ class GenerationStore:
         finally:
             db.close()
 
-    def create(self, owner: str, client_id: str, kind: str, name: str, params: dict):
+    def create(
+        self,
+        owner: str,
+        client_id: str,
+        kind: str,
+        name: str,
+        params: dict,
+        request_id: Optional[str] = None,
+    ):
         payload = json.dumps(
             params, sort_keys=True, ensure_ascii=False, allow_nan=False
         )
         digest = hashlib.sha256((kind + payload).encode()).hexdigest()
         task_id = uuid.uuid4().hex
+        expired: Optional[str] = None
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             existing = db.execute(
@@ -76,8 +94,10 @@ class GenerationStore:
                 # The cleaner runs once a minute. An expired row is already gone
                 # from the caller's view, so retrying the submission must be
                 # admitted instead of returning 404 or 409 from the create route.
-                shutil.rmtree(self.root / existing["task_id"], ignore_errors=True)
-                db.execute("DELETE FROM tasks WHERE task_id=?", (existing["task_id"],))
+                # Artifacts are removed after the transaction commits so the write
+                # lock is not held across filesystem work.
+                expired = existing["task_id"]
+                db.execute("DELETE FROM tasks WHERE task_id=?", (expired,))
                 existing = None
             if existing:
                 if existing["digest"] != digest or existing["model_name"] != name:
@@ -100,7 +120,7 @@ class GenerationStore:
                         name,
                         kind,
                         payload,
-                        uuid.uuid4().hex,
+                        request_id or uuid.uuid4().hex,
                         time.time(),
                         "running",
                         os.getpid(),
@@ -110,6 +130,8 @@ class GenerationStore:
                 raise HTTPException(
                     409, "A generation is already active for this model"
                 )
+        if expired is not None:
+            shutil.rmtree(self.root / expired, ignore_errors=True)
         return self.get(owner, task_id), True
 
     def get(self, owner: str, task_id: str) -> Dict[str, Any]:
@@ -224,6 +246,39 @@ class GenerationStore:
                 except psutil.AccessDenied:
                     continue
                 self.finish(row["task_id"], "interrupted", ttl)
+        self._sweep_orphan_directories()
+
+    def _sweep_orphan_directories(self) -> None:
+        """Remove artifact directories that no row references any more.
+
+        ``create`` drops an expired row's directory after its transaction
+        commits, so the process can die in between; ``_remove`` drops the
+        directory before its ``DELETE`` and leaves it behind when the ``rmtree``
+        fails. Without this sweep those bytes would stay until someone cleaned
+        them up by hand.
+        """
+        with self.connect() as db:
+            live = {row[0] for row in db.execute("SELECT task_id FROM tasks")}
+        cutoff = time.time() - ORPHAN_DIRECTORY_GRACE_SECONDS
+        try:
+            entries = list(self.root.iterdir())
+        except OSError:
+            logger.warning("Could not scan generation artifacts at %s", self.root)
+            return
+        for directory in entries:
+            if not directory.is_dir() or directory.name in live:
+                continue
+            try:
+                if directory.stat().st_mtime > cutoff:
+                    continue
+            except OSError:
+                continue
+            try:
+                shutil.rmtree(directory)
+            except OSError:
+                logger.warning(
+                    "Could not remove orphan generation artifacts at %s", directory
+                )
 
     def save_media(self, task_id: str, body: bytes, kind: str) -> list:
         directory = self.root / task_id

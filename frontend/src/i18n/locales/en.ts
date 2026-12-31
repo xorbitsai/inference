@@ -2330,6 +2330,7 @@ const en = {
     from: 'From',
     to: 'To',
     clear: 'Clear',
+    refreshInterval: 'Refresh interval',
     today: 'Today',
     weekDays: {
       sun: 'Sun',

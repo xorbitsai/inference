@@ -565,6 +565,7 @@ export default function AuditCenter() {
             </Tooltip>
           </TooltipProvider>
           <Select
+            aria-label={t('common.refreshInterval')}
             value={refreshInterval}
             onChange={(value) => setRefreshInterval(Number(value || 0))}
             options={LOG_REFRESH_OPTIONS.map((option) => ({
@@ -1056,6 +1057,7 @@ function FilterSelect({
     <div className="space-y-2">
       <Label>{label}</Label>
       <Select
+        aria-label={label}
         value={value}
         placeholder={placeholder}
         onChange={onChange}

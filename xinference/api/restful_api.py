@@ -5900,6 +5900,14 @@ class RESTfulAPI(CancelMixin):
             raise HTTPException(status_code=500, detail=str(e))
 
     async def create_images(self, request: Request) -> Response:
+        """Generate images for a direct call or a detached generation task.
+
+        ``GenerationTasks`` reuses this handler with a synthetic ASGI request
+        whose path is rewritten to ``/v1/images/generations`` and whose state
+        carries the model request id and audit identity. Keep the request-scoped
+        reads (``request.json()``, ``request.state``) and the response shape
+        compatible with that reuse.
+        """
         try:
             body = TextToImageRequest.parse_obj(await request.json())
         except RecursionError:
@@ -6774,6 +6782,12 @@ class RESTfulAPI(CancelMixin):
             raise HTTPException(status_code=500, detail=str(e))
 
     async def create_videos(self, request: Request) -> Response:
+        """Generate videos for a direct call or a detached generation task.
+
+        Same contract as :meth:`create_images`: the generation task store reuses
+        this handler through a synthetic request whose path is
+        ``/v1/video/generations``.
+        """
         try:
             body = TextToVideoRequest.parse_obj(await request.json())
         except RecursionError:
@@ -8195,6 +8209,33 @@ class RESTfulAPI(CancelMixin):
             raise HTTPException(
                 status_code=400, detail="block_duration must be a number"
             )
+        # A detached generation owns its local invocation until its own Stop, or
+        # the engine, settles it. Probe ownership *before* forwarding the abort:
+        # the engine abort cancels the worker-side RPC task, so a public abort of
+        # a task-owned request id would drop the task's waiter and settle a
+        # running text-to-image task as interrupted with no artifacts.
+        aborting_task = getattr(request.state, "generation_abort", False)
+        # Tests build RESTfulAPI instances with object.__new__, so neither `_app`
+        # nor its state can be assumed to exist here.
+        generations = getattr(
+            getattr(getattr(self, "_app", None), "state", None),
+            "generation_tasks",
+            None,
+        )
+        owned = False
+        if not aborting_task and generations is not None:
+            # An in-memory lookup: no database connection, so an abort of an
+            # LLM/audio/embedding request can neither wait on nor fail because of
+            # the generation history store.
+            owned = generations.owns_request(request_id, model_uid)
+        if owned:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "The request belongs to a generation task; stop the task "
+                    "instead of aborting its request id"
+                ),
+            )
         try:
             logger.info(
                 "Abort request with model uid: %s, request id: %s, block duration: %s",
@@ -8212,11 +8253,9 @@ class RESTfulAPI(CancelMixin):
                 _rpc_correlation_id=get_model_request_id(request),
                 _rpc_operation_request_id=request_id,
             )
-            # Detached generations own their local invocation until the engine
-            # confirms cancellation. Other callers keep the existing API behavior.
-            if (
-                not getattr(request.state, "generation_abort", False)
-                or res.get("msg") == "DONE"
+            # Other callers keep the existing API behavior.
+            if (not aborting_task and not owned) or (
+                aborting_task and res.get("msg") == "DONE"
             ):
                 self._cancel_running_task(request_id, block_duration)
             return JSONResponse(content=res)

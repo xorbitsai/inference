@@ -2233,6 +2233,7 @@ const zh = {
     from: '开始',
     to: '结束',
     clear: '清除',
+    refreshInterval: '刷新间隔',
     today: '今天',
     weekDays: {
       sun: '日',

@@ -463,9 +463,7 @@ export function Sidebar() {
             </button>
           ) : (
             <span className="truncate py-1.5" title={'v' + clusterVersion.version}>
-              {collapsed
-                ? 'v' + clusterVersion.version.split('.')[0]
-                : 'v' + clusterVersion.version}
+              {'v' + clusterVersion.version}
             </span>
           )}
         </div>

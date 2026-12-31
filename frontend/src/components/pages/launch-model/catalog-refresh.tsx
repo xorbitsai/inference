@@ -81,6 +81,7 @@ function RefreshControls({ modelType, onModelTypeChange, onRefreshed }: CatalogR
     <div className="relative z-20 mb-1 flex shrink-0 flex-wrap items-center justify-end gap-2">
       <div className="flex">
         <Select
+          aria-label={t('launchModel.modelType')}
           value={modelType}
           onChange={(value) => onModelTypeChange(value as RequestModelType)}
           options={updateOptions}

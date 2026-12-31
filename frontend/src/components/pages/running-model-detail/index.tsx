@@ -217,7 +217,10 @@ const RunningModelDetail: FC<RunningModelDetailProps> = ({ modelUid }) => {
       }
       const ability =
         input.type === 'text_to_image' ? ModelAbility.Text2image : ModelAbility.Text2video;
-      if (!model.model_ability.includes(ability)) return;
+      if (!model.model_ability.includes(ability)) {
+        toast.error(t('generations.modelMismatch'));
+        return;
+      }
       setSelectAbility(ability);
       chosenUid.current = modelUid;
       setReuse(input);
@@ -339,6 +342,7 @@ const RunningModelDetail: FC<RunningModelDetailProps> = ({ modelUid }) => {
         <div className="flex min-w-0 items-center gap-2">
           {abilityOptions.length > 1 && (
             <Select
+              aria-label={t('launchModel.modelAbility')}
               className="min-w-0 flex-1 sm:w-40 sm:flex-none"
               allowClear={false}
               options={abilityOptions}

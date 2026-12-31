@@ -2135,6 +2135,7 @@ const ja = {
     from: '開始',
     to: '終了',
     clear: 'クリア',
+    refreshInterval: '更新間隔',
     today: '今日',
     weekDays: {
       sun: '日',
