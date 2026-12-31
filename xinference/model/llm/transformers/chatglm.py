@@ -285,6 +285,11 @@ class ChatglmPytorchChatModel(PytorchChatModel):
                     content = {"name": metadata.strip(), "content": content}
         return content
 
+    def get_lora_name(self, req: InferenceRequest) -> Optional[str]:
+        # Chats call generate() themselves, next to the scheduler. A completion
+        # must not switch the LoRA under them, so all requests use the first one.
+        return self._peft_model[0].lora_name if self._peft_model else None
+
     @torch.inference_mode()
     def _stream_chat(self, inputs, tools, **kwargs):
         from transformers import TextIteratorStreamer

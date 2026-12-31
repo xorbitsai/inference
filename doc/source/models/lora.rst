@@ -82,3 +82,5 @@ Note
 * For LLM chat models, currently only LoRA models are supported that do not change the prompt style.
 
 * When using GPU, both LoRA and its base model occupy the same devices.
+
+* On the Transformers engine, ``enable_prefix_cache`` has no effect if a model has more than one LoRA.

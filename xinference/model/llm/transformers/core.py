@@ -104,6 +104,7 @@ class PytorchModel(LLM):
     # Multimodal models set this to True: their regular path is direct chat, so
     # batching is only enabled when the chunked prefill engine works.
     _require_chunked_batching = False
+    _peft_model: Optional[List[LoRA]] = None
 
     def __init__(
         self,
@@ -271,6 +272,18 @@ class PytorchModel(LLM):
                 logger.info(
                     f"PEFT adaptor '{peft_model.lora_name}' successfully loaded for model '{self.model_uid}'."
                 )
+
+    def get_lora_name(self, req: InferenceRequest) -> Optional[str]:
+        """Name of the LoRA that ``req`` runs with, None if no LoRA is loaded."""
+        if not self._peft_model:
+            return None
+        lora_name = (req.generate_config or {}).get("lora_name")
+        return lora_name or self._peft_model[0].lora_name
+
+    def _activate_lora(self, req: InferenceRequest) -> None:
+        lora_name = self.get_lora_name(req)
+        if lora_name and lora_name != self._model.active_adapter:
+            self._model.set_adapter(lora_name)
 
     def apply_bnb_quantization(
         self, kwargs: Optional[Dict[str, Any]] = None
@@ -705,11 +718,13 @@ class PytorchModel(LLM):
     def chunked_forward(self, specs: List[Tuple[InferenceRequest, int]]):
         if self._chunked_engine is None:  # pragma: no cover - defensive
             raise RuntimeError("chunked prefill engine is not initialised")
+        self._activate_lora(specs[0][0])
         return self._chunked_engine.run_batch(specs)
 
     def chunked_launch(self, specs: List[Tuple[InferenceRequest, int]]):
         if self._chunked_engine is None:  # pragma: no cover - defensive
             raise RuntimeError("chunked prefill engine is not initialised")
+        self._activate_lora(specs[0][0])
         return self._chunked_engine.launch_batch(specs)
 
     def chunked_finish(self, pending):
@@ -1072,6 +1087,11 @@ class PytorchModel(LLM):
                     )
                 if r.is_prefill:
                     # check some generate params
+                    lora_name = self.get_lora_name(r)
+                    if lora_name and lora_name not in self._model.peft_config:
+                        r.stopped = True
+                        r.error_msg = f"LoRA `{lora_name}` is not loaded"
+                        continue
                     max_src_len = get_max_src_len(self.get_context_len(), r)  # type: ignore
                     if max_src_len < 0:
                         r.stopped = True
@@ -1152,6 +1172,10 @@ class PytorchModel(LLM):
         from .utils import batch_inference_one_step
 
         self.prepare_batch_inference(req_list)
+        active_requests = [r for r in req_list if not r.stopped]
+        if active_requests:
+            # The scheduler only batches requests that share the same LoRA.
+            self._activate_lora(active_requests[0])
         batch_inference_one_step(
             self, req_list, self.model_uid, self._model, self._tokenizer
         )

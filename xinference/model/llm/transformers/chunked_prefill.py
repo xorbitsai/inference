@@ -435,6 +435,9 @@ class ChunkedPrefillEngine:
             if (
                 bool(self._config.get("enable_prefix_cache", False))
                 and not self._traits.has_sliding
+                # Cached prefixes are looked up by token ids only, but their
+                # key/value states depend on the LoRA that computed them.
+                and len(getattr(self._model_obj, "_peft_model", None) or []) < 2
             ):
                 assert self._pool is not None
                 self._prefix_cache = PrefixCache(
