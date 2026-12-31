@@ -1068,6 +1068,68 @@ def test_single_worker_layer_names_are_unchanged(connector):
     assert connector._shard_args() == ()
 
 
+@pytest.mark.parametrize(
+    "role,gpu_bytes,allowed",
+    [
+        ("hybrid", None, True),
+        ("hybrid", 0, False),
+        ("prefill", None, False),
+        ("decode", None, False),
+    ],
+)
+def test_cacheable_sliding_group_requires_cpu_snapshots(
+    connector_module, shared_config, role, gpu_bytes, allowed
+):
+    shared_config.kv_transfer_config.get_from_extra_config = lambda *a: {
+        "rank": 1,
+        "role": role,
+        "gpu_cache_bytes": gpu_bytes,
+    }
+    window = _spec()
+    window.manager_cls = type("SlidingWindowManager", (), {})
+    caches = SimpleNamespace(num_blocks=8, kv_cache_groups=[window])
+    if not allowed:
+        with pytest.raises(ValueError, match="Unsupported Xavier KV cache manager"):
+            connector_module.XavierConnector(shared_config, None, caches)
+        return
+    instance = connector_module.XavierConnector(shared_config, None, caches)
+    instance.shutdown()
+
+
+def test_cpu_snapshots_store_full_and_sliding_groups(shared_config):
+    vllm = pytest.importorskip("vllm")
+    if vllm.__version__.split("+")[0] not in ("0.35.0", "0.36.0"):
+        pytest.skip("Requires vLLM 0.35/0.36 KV cache groups")
+    from vllm.distributed.kv_transfer.kv_connector.v1.base import KVConnectorRole
+    from vllm.v1.core.single_type_kv_cache_manager import (
+        FullAttentionManager,
+        SlidingWindowManager,
+    )
+    from vllm.v1.kv_cache_interface import AttentionSpec, KVCacheGroup
+
+    from ..v1_connector import XavierConnector, XavierConnectorMetadata
+
+    shared_config.parallel_config.tensor_parallel_size = 2
+    shared_config.model_config.architecture = "Gemma3ForCausalLM"
+    spec = AttentionSpec(
+        block_size=16, num_kv_heads=1, head_size=64, dtype=torch.float16
+    )
+    window = SlidingWindowManager.layer_config(spec, sliding_window=512)
+    groups = [
+        KVCacheGroup.from_layers({"full": FullAttentionManager.layer_config(spec)}),
+        KVCacheGroup.from_layers({"window": window}),
+    ]
+    caches = SimpleNamespace(num_blocks=8, kv_cache_groups=groups)
+    instance = XavierConnector(shared_config, KVConnectorRole.SCHEDULER, caches)
+    try:
+        meta = XavierConnectorMetadata()
+        instance._add_store_request(meta, "r", list(range(33)), [[1, 2], [3, 4]])
+        (store,) = meta.store_requests
+        assert store.block_ids_by_group == [[1, 2], [3, 4]]
+    finally:
+        instance.shutdown()
+
+
 @pytest.mark.parametrize("layer_configs", [False, True])
 def test_only_prefix_cacheable_groups_are_shared(
     connector_module, shared_config, layer_configs

@@ -512,6 +512,15 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         )
         self._block_size = vllm_config.cache_config.block_size
         self._cache_dtype = vllm_config.cache_config.cache_dtype
+        cpu_snapshots = (
+            self._shards_snapshots
+            and self._xavier_config.get("role") == "hybrid"
+            and self._xavier_config.get("gpu_cache_bytes") is None
+        )
+        v41 = (
+            getattr(vllm_config.model_config, "architecture", None)
+            == "DeepseekV41ForCausalLM"
+        )
         self._recurrent_groups = set()
         for i, group in enumerate(kv_cache_config.kv_cache_groups):
             if hasattr(group, "kv_cache_spec"):
@@ -521,20 +530,27 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
             manager = group.manager_cls.__name__
             if manager == "MambaManager":
                 self._recurrent_groups.add(i)
-            elif manager != "FullAttentionManager" and not (
-                # V4.1 reconstructs these groups locally after a prefix hit.
-                # Never index their pages by a shared snapshot's block hashes.
-                self._shards_snapshots
-                and self._xavier_config.get("role") == "hybrid"
-                and self._xavier_config.get("gpu_cache_bytes") is None
-                and getattr(vllm_config.model_config, "architecture", None)
-                == "DeepseekV41ForCausalLM"
+                continue
+            if manager == "FullAttentionManager":
+                continue
+            if (
+                cpu_snapshots
+                and not v41
+                and manager == "SlidingWindowManager"
+                and group.prefix_cacheable
+            ):
+                continue
+            # V4.1 reconstructs these private groups locally after a prefix hit.
+            if (
+                cpu_snapshots
+                and v41
                 and manager in ("SlidingWindowManager", "CircularBufferManager")
                 and not group.prefix_cacheable
             ):
-                raise ValueError(
-                    f"Unsupported Xavier KV cache manager: {group.manager_cls}"
-                )
+                continue
+            raise ValueError(
+                f"Unsupported Xavier KV cache manager: {group.manager_cls}"
+            )
         if (
             self._recurrent_groups
             and not shared_recurrent_prefix
