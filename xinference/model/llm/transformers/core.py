@@ -655,7 +655,7 @@ class PytorchModel(LLM):
         """Whether this adapter's prompt preparation fits chunked batching.
 
         The default tokenizer hook only accepts plain string prompts.  Chat
-        adapters that return message lists (custom prefill inputs, e.g. Gemma3)
+        adapters that return message lists (custom prefill inputs, e.g. Gemma4)
         must override ``build_prompt_token_ids`` as well; otherwise the chunked
         path would fail on the first request and the model keeps the legacy
         batching implementation.

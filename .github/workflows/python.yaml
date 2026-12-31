@@ -1009,6 +1009,7 @@ jobs:
         run: |
           pytest -vv --timeout=600 \
             xinference/model/llm/transformers/tests/test_chunked_prefill.py \
+            xinference/model/llm/transformers/tests/test_gemma3.py \
             xinference/model/llm/transformers/tests/test_prefill_sdpa.py \
             xinference/model/scheduler/tests
 
