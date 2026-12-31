@@ -1674,6 +1674,21 @@ def _encode_embeddings_base64(embedding: Union[bytes, str]) -> str:
     return json.dumps(result)
 
 
+def _validate_launch_string_fields(payload: dict) -> None:
+    """Answer 400 when a launch field that must be a string is something else.
+
+    A non-string ``model_uid`` reached ``strip()`` or a dict lookup and failed
+    with a 500 that repeated the Python error.
+    """
+    for name in ("model_uid", "model_name", "model_type", "model_engine"):
+        value = payload.get(name)
+        if value is not None and not isinstance(value, str):
+            raise HTTPException(
+                status_code=400,
+                detail=f"Invalid input. The `{name}` field must be a string.",
+            )
+
+
 def _validate_replica(value: Any) -> int:
     """Validate and convert the ``replica`` field from a JSON payload.
 
@@ -3500,6 +3515,7 @@ class RESTfulAPI(CancelMixin):
         self, request: Request, wait_ready: bool = Query(True)
     ) -> JSONResponse:
         payload = await _read_json_object(request)
+        _validate_launch_string_fields(payload)
         requested_uid = payload.get("model_uid")
         model_name = payload.get("model_name")
         model_engine = payload.get("model_engine")
@@ -3923,6 +3939,7 @@ class RESTfulAPI(CancelMixin):
         self, request: Request, wait_ready: bool = Query(True)
     ) -> JSONResponse:
         payload = await _read_json_object(request)
+        _validate_launch_string_fields(payload)
         requested_uid = payload.get("model_uid")
         model_engine = payload.get("model_engine")
         model_type = payload.get("model_type")
