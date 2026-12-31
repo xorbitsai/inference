@@ -679,7 +679,7 @@ async def test_restore_preserves_history_or_defaults_missing_v1_route(
     source, _ = supervisor_snapshot
     newer_routes = {
         "_xavier_history_mapping": {"pd": [MagicMock(address="history:1234")]},
-        "_lost_replica_workers": {("lost", 0): "worker:1234"},
+        "_lost_replica_workers": {("lost", 0): {"worker:1234"}},
         "_recovering_replicas": {("lost", 0): "worker:1234"},
     }
     for name, routes in newer_routes.items():

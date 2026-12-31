@@ -795,10 +795,12 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         # get_cluster_metrics_data() and translated into the
         # xinference:model_unexpected_termination gauge in the API process.
         self._unexpected_down_replicas: Dict[Tuple[str, int], str] = {}
-        # Address of the Worker that lost each of them, and of the restarted
-        # Worker that is loading one again (see claim_lost_replica).
-        self._lost_replica_workers: Dict[Tuple[str, int], str] = {}
+        # The Workers that lost a replica (none once it was deleted or launched
+        # again), and the restarted Worker that is loading it again.
+        self._lost_replica_workers: Dict[Tuple[str, int], Set[str]] = {}
         self._recovering_replicas: Dict[Tuple[str, int], str] = {}
+        # Models and replicas that are being deleted.
+        self._deleting_uids: Set[str] = set()
         self._replica_autoscalers: Dict[str, Any] = {}
         self._retired_xavier_models: Set[str] = set()
         # None withholds a full service graph. A replica ID marks a staged
@@ -1304,7 +1306,9 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 if any(wr.address == worker_address for wr in worker_refs):
                     key = (base_uid, replica_idx)
                     self._unexpected_down_replicas[key] = m_name
-                    self._lost_replica_workers[key] = worker_address
+                    self._lost_replica_workers.setdefault(key, set()).add(
+                        worker_address
+                    )
         if collected:
             logger.warning(
                 "Replicas down due to worker failure. worker: %s, replicas: %s",
@@ -1458,32 +1462,66 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             for key, name in self._unexpected_down_replicas.items()
             if key[0] != model_uid
         }
+        SupervisorActor._cancel_claims(self, model_uid)
 
     def claim_lost_replica(self, worker_address: str, replica_model_uid: str) -> bool:
         """Let a restarted Worker load a replica again that it lost.
 
-        The model UID stays reserved until the Worker registers what it has
-        loaded, or is gone. The Worker asks again before it registers, because
-        the model may have been deleted meanwhile.
+        The model UID stays reserved until the Worker registers again, or is
+        gone. The registration checks the claim once more, because the replica
+        may have been deleted or replaced meanwhile.
         """
-        if replica_model_uid in self._replica_model_uid_to_worker:
-            return self.can_recover_model(worker_address, replica_model_uid)
         key = self._get_model_uid_and_replica_index(replica_model_uid)
-        if key is None or key not in self._unexpected_down_replicas:
+        if key is None or not self._claim_is_valid(worker_address, replica_model_uid):
             return False
-        if self._recovering_replicas.get(key) == worker_address:
-            return True
-        if (
-            # The model was launched again later and lost by another Worker.
-            self._lost_replica_workers.get(key) != worker_address
+        if key[0] not in self._model_uid_to_replica_info and (
+            key not in self._lost_replica_workers
             # Autostart relaunches its own models, and a first launch that
             # never finished was already reported as failed.
             or key[0] in self._autostart_model_states
             or key[0] in self._initial_model_launches
         ):
             return False
+        self._lost_replica_workers.setdefault(key, set()).add(worker_address)
         self._recovering_replicas[key] = worker_address
         return True
+
+    def _claim_is_valid(self, worker_address: str, replica_model_uid: str) -> bool:
+        """Whether a lost replica was neither deleted nor replaced since."""
+        if replica_model_uid in self._replica_model_uid_to_worker:
+            # It is back already, or runs on another Worker now.
+            return self.can_recover_model(worker_address, replica_model_uid)
+        key = parse_replica_model_uid(replica_model_uid)
+        return (
+            # Nothing is known about it if the Supervisor was restarted too.
+            worker_address in self._lost_replica_workers.get(key, {worker_address})
+            and self._deleting_uids.isdisjoint((key[0], replica_model_uid))
+            # It is being added again.
+            and key not in self._replicas_loading
+        )
+
+    def _cancel_claims(self, model_uid: str, replica_id: Optional[int] = None) -> None:
+        """Keep restarted Workers from bringing back what was lost until now."""
+        lost = self.__dict__.setdefault("_lost_replica_workers", {})
+        if replica_id is not None:
+            # Its Worker may have restarted without having registered yet.
+            lost[(model_uid, replica_id)] = set()
+            return
+        for key in lost:
+            if key[0] == model_uid:
+                lost[key] = set()
+                # A new launch does not have to wait for the Worker.
+                self._recovering_replicas.pop(key, None)
+
+    @contextmanager
+    def _refuse_claims(self, uid: str) -> Iterator[None]:
+        """Keep restarted Workers from adding what is being deleted."""
+        deleting = self.__dict__.setdefault("_deleting_uids", set())
+        deleting.add(uid)
+        try:
+            yield
+        finally:
+            deleting.discard(uid)
 
     def _check_model_not_recovering(self, model_uid: str) -> None:
         for (uid, _), address in getattr(self, "_recovering_replicas", {}).items():
@@ -1492,16 +1530,22 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                     f"Model is being recovered on worker {address}, uid: {model_uid}"
                 )
 
-    def _finish_worker_recovery(self, worker_address: str) -> Set[str]:
-        """Release the claims of a Worker and return their model UIDs."""
-        finished = [
+    def _finish_worker_recovery(
+        self, worker_address: str, rejected: Collection[str] = ()
+    ) -> Set[str]:
+        """Release the claims of a Worker and return the models it affects.
+
+        A rejected replica stays claimed until the Worker has stopped it.
+        """
+        kept = {parse_replica_model_uid(uid) for uid in rejected}
+        claims = {
             key
             for key, address in self._recovering_replicas.items()
             if address == worker_address
-        ]
-        for key in finished:
+        }
+        for key in claims - kept:
             del self._recovering_replicas[key]
-        return {model_uid for model_uid, _ in finished}
+        return {model_uid for model_uid, _ in claims | kept}
 
     def _rebuild_worker_replica_state(
         self,
@@ -7783,15 +7827,22 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
 
         replica_info = self._model_uid_to_replica_info.get(model_uid, None)
         if replica_info is None:
+            recovering = {
+                key: address
+                for key, address in self._recovering_replicas.items()
+                if key[0] == model_uid
+            }
             # A restarted Worker must not bring back a model deleted meanwhile.
             self._clear_unexpected_down_replicas(model_uid)
-            if any(uid == model_uid for uid, _ in self._recovering_replicas):
-                return
+            # It has to stop its replica before the model can be launched again.
+            self._recovering_replicas.update(recovering)
             if model_uid in getattr(self, "_retired_xavier_models", ()):
                 return
             autoscaler = getattr(self, "_replica_autoscalers", {}).pop(model_uid, None)
             if autoscaler is not None:
                 autoscaler.close()
+                return
+            if recovering:
                 return
             if suppress_exception:
                 return
@@ -7805,10 +7856,11 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             )
 
         rep_model_uids = list(self._iter_active_replica_model_uids(model_uid))
-        results = await asyncio.gather(
-            *(_terminate_one_model(rep_uid) for rep_uid in rep_model_uids),
-            return_exceptions=True,
-        )
+        with SupervisorActor._refuse_claims(self, model_uid):
+            results = await asyncio.gather(
+                *(_terminate_one_model(rep_uid) for rep_uid in rep_model_uids),
+                return_exceptions=True,
+            )
         errors = [r for r in results if isinstance(r, Exception)]
         if errors and not suppress_exception:
             raise errors[0]
@@ -8020,9 +8072,10 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             except Exception:
                 for result in reversed(results):
                     try:
-                        await self._terminate_model_replica(
-                            model_uid, result["replica_id"], suppress_exception=True
-                        )
+                        with self._refuse_claims(result["replica_model_uid"]):
+                            await self._terminate_model_replica(
+                                model_uid, result["replica_id"], suppress_exception=True
+                            )
                     except Exception:
                         logger.warning(
                             "Failed to roll back replica %s after scale-up failure",
@@ -8077,6 +8130,10 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         autoscaler = getattr(self, "_replica_autoscalers", {}).get(model_uid)
         reserved = autoscaler.draining if autoscaler is not None else set()
         reserved = reserved.union(replica_info.unconfirmed_xavier)
+        # A restarted Worker is loading these again.
+        reserved = reserved.union(
+            index for uid, index in self._recovering_replicas if uid == model_uid
+        )
         new_replica_id = max(reserved.union(replica_info.active_replica_ids)) + 1
         new_replica_uid = build_replica_model_uid(model_uid, new_replica_id)
 
@@ -8433,9 +8490,11 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         async with self._get_model_replica_lock(model_uid):
             SupervisorActor._check_manual_autoscaling(self, model_uid)
             SupervisorActor._check_manual_replica_drain_idle(self, model_uid)
-            return await self._terminate_model_replica(
-                model_uid, replica_id, suppress_exception
-            )
+            replica_model_uid = build_replica_model_uid(model_uid, replica_id)
+            with SupervisorActor._refuse_claims(self, replica_model_uid):
+                return await self._terminate_model_replica(
+                    model_uid, replica_id, suppress_exception
+                )
 
     def _check_manual_drain_released(self, model_uid: str) -> None:
         """Keep a model UID reserved until its drain cleanup has finished.
@@ -9646,6 +9705,9 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             if replica_info is not None:
                 replica_info.pending_xavier_ready = True
             return 0
+        SupervisorActor._cancel_claims(
+            self, model_uid, replica_id if remaining_replica_count else None
+        )
         await self._status_guard_ref.update_instance_info(
             model_uid,
             {
@@ -9902,7 +9964,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         ):
             return
         self._unexpected_down_replicas[(base_uid, replica_idx)] = m_name
-        # The Worker gave up on it, so nobody loads it again after a restart.
+        # The Worker gave up on it, so its restart does not bring the model back.
         getattr(self, "_lost_replica_workers", {}).pop(parsed, None)
         logger.warning(
             "Replica down: worker exhausted auto-recover limit. "
@@ -12063,7 +12125,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         _xinference_control_context=None,
         *,
         incarnation: Optional[str] = None,
-    ):
+    ) -> List[str]:
         if _xinference_control_context is not None:
             from .control_session import ControlContext, ControlSessionRejected
 
@@ -12172,7 +12234,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 exc_info=True,
             )
 
-        await SupervisorActor._restore_worker_inventory(
+        rejected = await SupervisorActor._restore_worker_inventory(
             self,
             worker_ref,
             replica_states=replica_states,
@@ -12196,6 +12258,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 worker_address, worker_ref, metadata_generation
             )
         self._schedule_autostart()
+        return rejected
 
     async def _filter_worker_inventory(self, worker_ref, normalized):
         control = getattr(self, "_controller_control", None)
@@ -12223,9 +12286,9 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         *,
         apply_filter=True,
         incarnation: Optional[str] = None,
-    ):
+    ) -> List[str]:
         with SupervisorActor._reserve_drain_worker_updates(self, worker_ref.address):
-            await SupervisorActor._apply_worker_inventory(
+            return await SupervisorActor._apply_worker_inventory(
                 self,
                 worker_ref,
                 replica_states=replica_states,
@@ -12242,12 +12305,17 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         *,
         apply_filter=True,
         incarnation: Optional[str] = None,
-    ):
-        """Apply one reported Worker snapshot through normal registration cleanup."""
+    ) -> List[str]:
+        """Apply one reported Worker snapshot through normal registration cleanup.
+
+        Returns the claimed replicas that were not published. The Worker must
+        stop them.
+        """
         worker_address = worker_ref.address
         normalized = self._normalize_replica_states(
             replica_states=replica_states, replica_model_uids=replica_model_uids
         )
+        claimed = [row["replica_model_uid"] for row in normalized if row.get("claimed")]
         if apply_filter:
             normalized = await SupervisorActor._filter_worker_inventory(
                 self, worker_ref, normalized
@@ -12331,6 +12399,15 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 return key and (key[0] in retired_models or key[0] in superseded)
 
             normalized = [row for row in normalized if not retired(row)]
+        # A restarted Worker has loaded these again.
+        normalized = [
+            row
+            for row in normalized
+            if not row.get("claimed")
+            or self._claim_is_valid(worker_address, row["replica_model_uid"])
+        ]
+        published = {row.get("replica_model_uid") for row in normalized}
+        rejected = [uid for uid in claimed if uid not in published]
         self._rebuild_worker_replica_state(worker_ref, normalized, preserve=superseded)
         # The reported model actors may have replaced the ones a pending lookup
         # reached, so every replayed replica starts a new instance.
@@ -12400,10 +12477,11 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         await self._rebuild_worker_status_guard_state(
             worker_address, normalized, superseded=superseded
         )
-        base_uids_affected |= self._finish_worker_recovery(worker_address)
+        base_uids_affected |= self._finish_worker_recovery(worker_address, rejected)
         await self._reconcile_affected_model_statuses(
             base_uids_affected, superseded=superseded
         )
+        return rejected
 
     def _restore_replica_autoscalers(self, normalized):
         for row in normalized:

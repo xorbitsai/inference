@@ -2852,6 +2852,17 @@ async def test_whole_model_delete_rejects_claimed_scale_in_before_sibling_rpc(
 
 
 @pytest.mark.asyncio
+async def test_scale_up_reserves_id_of_recovering_replica():
+    args = {"n_gpu": None, "n_worker": 1}
+    worker = _FakeScaleWorker("worker-0:9978", args)
+    supervisor = _make_supervisor([worker], args)
+    supervisor._recovering_replicas = {("demo", 1): worker.address}
+    result = await supervisor._add_model_replica("demo")
+    assert result["replica_id"] == 2
+    assert supervisor._model_uid_to_replica_info["demo"].active_replica_ids == [0, 2]
+
+
+@pytest.mark.asyncio
 async def test_scale_up_reserves_retiring_id_missing_from_worker_replay():
     args = {"n_gpu": None, "n_worker": 1}
     worker = _FakeScaleWorker("worker-0:9978", args)

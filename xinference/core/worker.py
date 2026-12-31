@@ -1594,6 +1594,11 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         self._pending_recovery_launch_args: Dict[str, Dict] = {}
         self._recovering_gpu_placements: Dict[str, List[int]] = {}
         self._startup_recovery_lock = asyncio.Lock()
+        # Replicas that startup recovery loads again, until the Supervisor takes
+        # them back. True once they have loaded.
+        self._claimed_replicas: Dict[str, bool] = {}
+        self._stop_rejected_lock = asyncio.Lock()
+        self._stop_rejected_task: Optional[asyncio.Task] = None
         self._model_uid_to_pid: Dict[str, int] = {}
         # Per-replica sub-pool process PIDs (primary ModelActor pool + per-device
         # vLLM/SGLang rank pools). Used by report_status to attribute NVML GPU
@@ -3505,7 +3510,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 # replay serially until the supervisor has the latest snapshot.
                 while True:
                     replica_states = self._get_running_replica_states()
-                    await supervisor_ref.add_worker(
+                    rejected = await supervisor_ref.add_worker(
                         self.address,
                         replica_states=replica_states,
                         **self._ownership_metadata("add_worker"),
@@ -3544,6 +3549,11 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                     self._cache_tracker_ref = cache_tracker_ref
                     self._progress_tracker_ref = None
                     self._registered = True
+                    # Replicas that the Supervisor serves need no further check.
+                    for state in replica_states:
+                        uid = state["replica_model_uid"]
+                        if state.get("claimed") and uid not in (rejected or ()):
+                            self._claimed_replicas.pop(uid, None)
                     self._supervisor_ref_generation += 1
                     generation = self._supervisor_ref_generation
 
@@ -3575,7 +3585,40 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                         )
 
                 publication.add_done_callback(finished)
+        if rejected:
+            # In its own task, so that heartbeats go on and no caller cancels it.
+            self._stop_rejected_task = spawn_management_task(
+                self, self._stop_rejected_replicas(rejected)
+            )
         return supervisor_ref, generation
+
+    async def _stop_rejected_replicas(self, replica_uids: List[str]) -> None:
+        """Stop recovered replicas that the Supervisor does not take back."""
+        async with self._stop_rejected_lock:
+            for replica_uid in replica_uids:
+                if not self._claimed_replicas.get(replica_uid):
+                    # It is gone already. If it is still loading, startup
+                    # recovery registers again afterwards.
+                    continue
+                logger.info(
+                    "Supervisor did not take replica %s back, stopping it. "
+                    "It may have been deleted or replaced meanwhile",
+                    replica_uid,
+                )
+                model_ref = self._model_uid_to_model[replica_uid]
+                try:
+                    # Report nothing, the model may run on another worker now.
+                    await self._terminate_model(
+                        replica_uid, failed_launch_ref=model_ref
+                    )
+                except Exception:
+                    # The next registration tries it again.
+                    logger.error(
+                        "Failed to stop replica %s", replica_uid, exc_info=True
+                    )
+                if self._model_uid_to_model.get(replica_uid) is not model_ref:
+                    # The Supervisor reserves the model UID until it is told.
+                    self._registered = False
 
     async def _record_model_versions_best_effort(self, cache_tracker_ref):
         try:
@@ -3736,6 +3779,9 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                     "instance_created_ts": created_ts,
                 }
             )
+            if replica_model_uid in getattr(self, "_claimed_replicas", ()):
+                # The Supervisor checks the claim before it publishes the route.
+                replica_states[-1]["claimed"] = True
             if prefill_routing_enabled(
                 launch_args.get("model_engine"), launch_args.get("prefill_admission")
             ):
@@ -3921,21 +3967,24 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             logger.warning("No supervisor ref available, skipping model recovery")
             return
 
-        async def claim(replica_uid: str, args: Dict[str, Any]) -> bool:
-            """Ask for a model that went down with the previous process."""
+        async def claim(replica_uid: str, args: Dict[str, Any]) -> Optional[bool]:
+            """Ask for a replica that went down with the previous process.
+
+            None means that it cannot be claimed.
+            """
             if (
                 (args.get("n_worker") or 1) > 1
                 or args.get("xavier_config")
                 or args.get("_xavier_cache_config")
             ):
-                # One shard or cache-sharing replica cannot restore it alone.
-                return False
+                # One shard or cache-sharing replica cannot restore a model alone.
+                return None
             try:
                 return await supervisor_ref.claim_lost_replica(
                     self.address, replica_uid
                 )
             except AttributeError:
-                return False  # Older supervisors forget lost models.
+                return None  # Older supervisors forget lost models.
 
         async def register() -> None:
             # Re-register with supervisor so recovered replicas are added
@@ -3945,6 +3994,10 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             try:
                 self._registered = False
                 await self.get_supervisor_ref(add_worker=True)
+                if self._stop_rejected_task is not None:
+                    # The next replica may need the devices.
+                    await self._stop_rejected_task
+                    await self.get_supervisor_ref(add_worker=True)
             except Exception:
                 logger.error(
                     "Failed to re-register with supervisor after "
@@ -3976,7 +4029,8 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 )
             )
         for saved_uid, saved_args in entries:
-            claimed = False
+            claimed: Optional[bool] = None
+            model_ref = None
             model_uid, launch_args = saved_uid, saved_args.copy()
             if fence is not None:
                 await fence.checkpoint()
@@ -4049,10 +4103,11 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                             pending[saved_uid] = launch_args.copy()
                 if fence is not None:
                     await fence.checkpoint()
-                elif model_info is None:
+                else:
                     claimed = True  # Even if the answer gets lost.
-                    if await claim(model_uid, launch_args):
-                        model_info = {}
+                    claimed = await claim(model_uid, launch_args)
+                    if claimed and model_info is None:
+                        model_info = {}  # It has no replica left.
                 if model_info is None:
                     logger.info(
                         "Model %s no longer registered in supervisor, skipping recovery",
@@ -4063,9 +4118,11 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                     continue
 
                 try:
-                    permitted = await supervisor_ref.can_recover_model(
-                        self.address, model_uid
-                    )
+                    permitted = claimed
+                    if claimed is None:
+                        permitted = await supervisor_ref.can_recover_model(
+                            self.address, model_uid
+                        )
                 except AttributeError:
                     permitted = (
                         True  # Registration remains compatible with older supervisors.
@@ -4082,6 +4139,8 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                     continue
 
                 logger.info("Recovering model %s ...", model_uid)
+                if claimed:
+                    self._claimed_replicas[model_uid] = False
                 # Remove non-callable keys that may have been serialized
                 launch_args.pop("launch_ts", None)
                 # Strip test-injected envs from persisted launch_args
@@ -4095,6 +4154,8 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                     )
                 if fence is None or model_uid not in self._model_uid_to_model:
                     await WorkerActor._launch_recovered_model(self, launch_args)
+                if claimed:
+                    model_ref = self._model_uid_to_model.get(model_uid)
                 # Mark the recovered replica ready, mirroring the normal launch
                 # path. Same gap as recover_model: launch_builtin_model leaves
                 # model_state="loading"; without this, models recovered on worker
@@ -4103,17 +4164,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 await self.wait_for_load(model_uid)
                 if fence is not None:
                     await fence.checkpoint()
-                if claimed and not await claim(model_uid, launch_args):
-                    logger.info(
-                        "Model %s was deleted or replaced meanwhile, stopping it",
-                        model_uid,
-                    )
-                    # Report nothing, the model may run on another worker now.
-                    model_ref = self._model_uid_to_model[model_uid]
-                    await self._terminate_model(model_uid, failed_launch_ref=model_ref)
-                    skipped += 1
-                else:
-                    recovered += 1
+                recovered += 1
             except ControlSessionRejected:
                 # Keep this entry and all unattempted entries. Launch rollback
                 # must not delete their saved intent when authority changes.
@@ -4128,6 +4179,14 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 failed += 1
             pending.pop(saved_uid, None)
             if claimed:
+                if (
+                    model_ref is not None
+                    and self._model_uid_to_model.get(model_uid) is model_ref
+                ):
+                    self._claimed_replicas[model_uid] = True
+                else:
+                    # It failed. A new launch may already use the UID.
+                    self._claimed_replicas.pop(model_uid, None)
                 # Serve the model now, or let others launch it if it failed.
                 await register()
 
@@ -9571,6 +9630,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
     ) -> None:
         """Forget a stopped registration without issuing controller callbacks."""
         self._model_uid_to_model.pop(model_uid, None)
+        getattr(self, "_claimed_replicas", {}).pop(model_uid, None)
         if getattr(self, "_control_fence", None) is not None:
             self._model_uid_to_status_token.pop(model_uid, None)
         self._forget_scale_in_drain(model_uid)

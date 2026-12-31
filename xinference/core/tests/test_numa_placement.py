@@ -885,6 +885,7 @@ async def test_recovery_order_including_gpu_zero(
     worker._load_persisted_launch_args = Mock(return_value=saved)
     worker._persist_launch_args = Mock()
     worker._supervisor_ref = AsyncMock()
+    worker._supervisor_ref.claim_lost_replica.return_value = None
     worker._supervisor_ref.can_recover_model.return_value = True
     worker.get_supervisor_ref = AsyncMock()
     launch = worker.launch_builtin_model = AsyncMock()
@@ -958,6 +959,7 @@ async def test_cold_recovery_after_scale_up(
     worker._model_uid_to_launch_args.clear()
     worker._supervisor_ref = AsyncMock()
     worker._supervisor_ref.describe_model.return_value = {}
+    worker._supervisor_ref.claim_lost_replica.return_value = None
     worker._supervisor_ref.can_recover_model.return_value = True
     worker.get_supervisor_ref = AsyncMock()
     worker.wait_for_load = AsyncMock()
@@ -1019,6 +1021,7 @@ async def test_restart_after_disabling_placement(
         path.write_text(json.dumps({auto: raw[auto], pin: raw[pin]}))
     worker._supervisor_ref = AsyncMock()
     worker._supervisor_ref.describe_model.return_value = {}
+    worker._supervisor_ref.claim_lost_replica.return_value = None
     worker._supervisor_ref.can_recover_model.return_value = True
     worker.get_supervisor_ref = AsyncMock()
     worker.wait_for_load = AsyncMock()
