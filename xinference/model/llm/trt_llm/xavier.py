@@ -36,6 +36,11 @@ EXECUTION_OPTIONS = {
 }
 
 
+def shard_key(key: str, rank: int, tensor_parallel_size: int) -> str:
+    """Name one tensor-parallel rank's share of a page; TP1 keys are unchanged."""
+    return key if tensor_parallel_size == 1 else f"{key}@tp{rank}"
+
+
 def configure_xavier(
     model_path: str, config: dict, cache_config: dict, *, engine_version: str = "1.2.1"
 ) -> None:
@@ -58,6 +63,11 @@ def configure_xavier(
         "heterogeneous"
     )
     parallel_runtime = supports_tensor_parallel(engine_version)
+    if cache_config.get("scale_in_path") and (not ordinary or not parallel_runtime):
+        raise ValueError(
+            "TRT-LLM replica handoff requires ordinary Xavier replicas with "
+            "tensorrt-llm>=1.4.0rc3,<1.5"
+        )
     tensor_parallel = config.get("tensor_parallel_size", 1)
     pipeline_parallel = config.get("pipeline_parallel_size", 1)
     if type(tensor_parallel) is not int or tensor_parallel < 1:

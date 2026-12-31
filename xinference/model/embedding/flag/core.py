@@ -168,6 +168,10 @@ class FlagEmbeddingModel(EmbeddingModel, BatchMixin):
                 device=self._device,
                 trust_remote_code=allow_trust_remote_code(self.model_family),
                 return_sparse=self._return_sparse,
+                # BGEM3FlagModel.encode() truncates at passage_max_length,
+                # which defaults to 512 tokens. Use the model's own limit so
+                # long-context models such as bge-m3 see the whole input.
+                passage_max_length=self.model_family.max_tokens,
                 **model_kwargs,
             )
         self._tokenizer = self._model.tokenizer

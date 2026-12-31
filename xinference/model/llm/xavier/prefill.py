@@ -50,6 +50,14 @@ class PrefillFlights:
         current = self._pending.get(prefix)
         return current is not None and current.reservation == reservation
 
+    def can_redirect(self, prefix: str, reservation: str) -> bool:
+        """Do not move a live producer away from an assigned follower."""
+        self._expire(time.monotonic())
+        owner = self._pending.get(prefix)
+        return owner is None or (
+            owner.reservation == reservation and owner.follower is None
+        )
+
     def finish(self, prefix: str, reservation: str) -> None:
         if self.owns(prefix, reservation):
             del self._pending[prefix]

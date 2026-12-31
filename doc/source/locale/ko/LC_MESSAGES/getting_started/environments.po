@@ -92,13 +92,15 @@ msgstr "Xinference 시작 시 건강 검사 타임아웃 시간(초). 기본값�
 msgid "XINFERENCE_DISABLE_HEALTH_CHECK"
 msgstr "XINFERENCE_DISABLE_HEALTH_CHECK"
 
-#: ../../source/getting_started/environments.rst:43
+#: ../../source/getting_started/environments.rst:138
 msgid ""
-"Xinference will automatically report health check at Xinference startup. "
-"Setting this environment to 1 can disable health check."
+"Set this variable to 1 to disable health checks and periodic resource "
+"reports. Administrators can still select registered workers for replica "
+"placement in the Web UI. Without a report, the UI shows the GPU count "
+"recorded at registration but cannot show live utilization."
 msgstr ""
-"조건이 충족되면, Xinference는 자동으로 worker 상태를 보고합니다. 환경 변수를 1로 설정하면 상태 확인을 비활성화할 "
-"수 있습니다."
+"이 변수를 1로 설정하면 상태 확인과 주기적인 리소스 보고가 비활성화됩니다. 관리자는 웹 UI에서 복제본을 배치할 때 등록된 워커를 계속 "
+"선택할 수 있습니다. 리소스 보고가 없으면 UI에 등록 시 기록된 GPU 수는 표시되지만 실시간 사용률은 표시되지 않습니다."
 
 #: ../../source/getting_started/environments.rst:47
 msgid "XINFERENCE_DISABLE_METRICS"

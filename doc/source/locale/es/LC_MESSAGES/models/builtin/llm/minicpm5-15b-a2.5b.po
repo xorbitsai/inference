@@ -1,0 +1,16 @@
+#
+msgid ""
+msgstr ""
+"Project-Id-Version: Xinference\n"
+"Report-Msgid-Bugs-To: \n"
+"PO-Revision-Date: 2026-12-29 11:18+0800\n"
+"Last-Translator: Xinference contributors\n"
+"Language-Team: es\n"
+"Language: es\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+#: models/builtin/llm/minicpm5-15b-a2.5b.rst:11
+msgid "**Description:** MiniCPM5-15B-A2.5B is a text mixture-of-experts model with 15 billion total parameters and 2.5 billion active parameters per token. It supports configurable thinking and XML-style tool calls."
+msgstr "**Descripción:** MiniCPM5-15B-A2.5B es un modelo de texto de mezcla de expertos con 15 mil millones de parámetros en total y 2500 millones activos por token. Admite un modo de razonamiento configurable y llamadas a herramientas en formato XML."

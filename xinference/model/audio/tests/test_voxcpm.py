@@ -11,12 +11,17 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+
+# CI: linux
+
 import os
 import wave
 from io import BytesIO
 
 import numpy as np
+import pytest
 
+from xinference.core.exceptions import InvalidModelRequestError
 from xinference.model.audio.voxcpm import VoxCPMModel
 
 
@@ -164,3 +169,21 @@ def test_voxcpm_pcm_streaming_close_cleans_up_partially_consumed_temp_files(
     stream.close()
 
     assert not os.path.exists(temp_path)
+
+
+def test_voxcpm_encodes_opus_speech():
+    model = VoxCPMModel("uid", "/tmp/model", _Spec())
+    model._model = _FakeModel()
+
+    out = model.speech("hello", voice="", response_format="opus")
+
+    assert out[:4] == b"OggS"
+    assert b"OpusHead" in out
+
+
+def test_voxcpm_rejects_unknown_speech_format():
+    model = VoxCPMModel("uid", "/tmp/model", _Spec())
+    model._model = _FakeModel()
+
+    with pytest.raises(InvalidModelRequestError, match="Unsupported speech format"):
+        model.speech("hello", voice="", response_format="unknown")

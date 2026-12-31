@@ -630,3 +630,23 @@ def test_mlx_audio_stt_rejects_unsupported_options_as_invalid_request(options, m
 
     with pytest.raises(InvalidModelRequestError, match=match):
         model.transcriptions(b"audio", **options)
+
+
+def test_mlx_audio_tts_encodes_opus_speech():
+    class FakeModel:
+        def generate(self, **kwargs):
+            yield SimpleNamespace(
+                audio=np.zeros(2400, dtype=np.float32), sample_rate=24000
+            )
+
+    model = MLXAudioTTSModel(
+        "uid",
+        "/fake/path",
+        _model_spec("Qwen3-TTS-12Hz-0.6B-CustomVoice", "qwen3_tts"),
+    )
+    model._model = FakeModel()
+
+    result = model.speech("hello", "Chelsie", response_format="opus")
+
+    assert result[:4] == b"OggS"
+    assert b"OpusHead" in result

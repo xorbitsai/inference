@@ -67,6 +67,20 @@ msgstr "대형 언어 모델을 초기화하고 대화하기:"
 msgid "Xinference Client"
 msgstr "Xinference Client"
 
+#: ../../source/user_guide/client_api.rst:81
+msgid ""
+"On HTTP failures, synchronous and asynchronous ``chat`` (before streaming "
+"begins), ``list_models``, ``get_model``, and ``describe_model`` raise "
+"``xinference.client.restful.XinferenceAPIError``, a ``RuntimeError`` "
+"subclass. Read ``status_code``, ``code``, and "
+"``headers.get(\"Retry-After\")`` to handle throttling."
+msgstr ""
+"HTTP 오류가 발생하면 동기 및 비동기 ``chat`` 호출(스트리밍 시작 전), "
+"``list_models``, ``get_model``, ``describe_model`` 이 "
+"``xinference.client.restful.XinferenceAPIError`` (``RuntimeError`` 하위 "
+"클래스)를 발생시킵니다. 요청 속도 제한을 처리하려면 ``status_code``, "
+"``code``, ``headers.get(\"Retry-After\")`` 값을 읽으세요."
+
 #: ../../source/user_guide/client_api.rst:65
 #: ../../source/user_guide/client_api.rst:215
 #: ../../source/user_guide/client_api.rst:278

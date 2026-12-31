@@ -875,6 +875,18 @@ msgstr ""
 "meio do pós-treinamento do Kimi K3, com uma janela de contexto de um milhão "
 "de tokens."
 
+#: doc/source/models/builtin/llm/index.rst
+msgid ":ref:`glm-5.4 <models_llm_glm-5.4>`"
+msgstr ":ref:`glm-5.4 <models_llm_glm-5.4>`"
+
+#: doc/source/models/builtin/llm/index.rst
+msgid "GLM-5.4 is a multimodal Loop Transformer for reasoning, coding and agentic tasks."
+msgstr "O GLM-5.4 é um Loop Transformer multimodal para raciocínio, programação e tarefas de agentes."
+
+#: doc/source/models/builtin/llm/index.rst
+msgid "chat, vision, tools, reasoning"
+msgstr "chat, visão, uso de ferramentas, raciocínio"
+
 #: models/builtin/llm/index.rst:589
 msgid ":ref:`muse-spark-open <models_llm_muse-spark-open>`"
 msgstr ":ref:`muse-spark-open <models_llm_muse-spark-open>`"

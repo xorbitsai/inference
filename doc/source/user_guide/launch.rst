@@ -566,6 +566,28 @@ Short prompts bypass the queue. Set ``prefill_admission`` to ``false`` to disabl
 
 Each replica tracks admission timeouts in ``xinference:vllm_long_prefill_queue_timeouts``. ``xinference:vllm_long_prefill_reclassified_short`` counts requests admitted as long whose uncached input fell below ``long_tokens`` after vLLM reported a cache hit.
 
+With prefill admission enabled and exactly two routable vLLM replicas,
+Xinference routes around very large prefills by default. While one replica
+processes an estimated 524,288 or more uncached tokens, the Supervisor can send
+unbound requests to the other replica. It respects session affinity, prefix
+reservations and known cache advantages.
+
+Overload protection always applies. Each fresh load sample allows at most two
+extra requests. Stale data, a backlog, high KV cache usage, slow short requests
+or insufficient capacity stop redirection.
+
+An eligible cold, text-only chat waiting for admission can switch replicas once
+before engine submission. The destination checks capacity again and uses the
+original admission deadline. If the check fails, the request keeps its place in
+the local queue. Keep worker clocks synchronized.
+
+Initial redirection and reselection are both on by default. Set
+``XINFERENCE_XL_PREFILL_RESELECT=0`` to disable only reselection while waiting
+for admission. Set ``XINFERENCE_XL_PREFILL_ROUTING=0`` to disable both options.
+Apply the same settings to the API, Supervisor and workers before startup.
+Setting ``XINFERENCE_PREFILL_ROUTING=0`` on the Supervisor also disables both
+options.
+
 Long prompt admission (SGLang, TRT-LLM, MLX)
 ============================================
 
@@ -717,9 +739,13 @@ With SGLang weight retention enabled, Xinference prepares a replacement model pr
 
 On Linux with NVIDIA GPUs, SGLang 0.5.23 automatically shares the GPU KV pool for retained full-attention Qwen2, Qwen3 and Llama text models with FP16 or BF16 KV. This uses the Python radix tree, supports fixed TP/PP and Xavier HiCache, and requires matching SGLang, PyTorch and KV protocol versions. Each engine still needs its own CUDA graphs and HiCache host memory. The upgrade fails if half the available pool cannot hold one maximum-length request (``max_req_len``) plus one extra KV page. If the pool is too small even when idle, relaunch the model with a smaller ``context_length`` or a larger KV pool. During the switch, SGLang may pause and recompute concurrent long requests. You can change ``max_running_requests``, ``max_prefill_tokens``, ``chunked_prefill_size``, ``schedule_conservativeness``.
 
+SGLang 0.5.23 can also hand off DeepSeek V2/V3 MLA, GLM-5.3 DSA and DeepSeek V4.1 Flash compressed KV. Keep TP, PP and the layer split unchanged. SGLang requires PP = 1 for V4.1. Each engine needs its own request state and enough sliding-window pages. Under memory pressure, the new engine can retain evicted prefix pages as reclaimable cache when the pool has no separate sliding-window allocator.
+
+When DeepSeek V4.1 Flash shares KV, changing ``max_running_requests`` or ``chunked_prefill_size`` requires a new deployment because these settings determine the cache layout.
+
 For multiple replicas, reload validates the patch on every replica before changing any engine, then updates replicas one at a time. Status includes ``replicas``, ``completed_replicas`` and ``replica_count``. A failure stops the rollout: later replicas are ``skipped``, successful replicas keep their new settings, and the failed replica reports whether its previous engine was ``restored``. ``partial=true`` indicates that only some replicas completed; retry reload to finish the rollout. The Web UI shows per-replica progress and partial failures. Adding or removing replicas during reload returns HTTP 409; terminating the whole model can cancel the operation.
 
-For a multi-replica rollout, Xinference checks the target Python environment of every replica that needs a new engine before switching the first replica. If a check fails, no replica switches engines. The reload status omits ``restored`` because no replacement was attempted. Upgrade any Worker that lacks preflight support before retrying. Each Worker checks the environment again and verifies available GPU memory just before starting the replacement.
+Before switching the first replica, Xinference checks the target Python environment for every replica that needs a new engine. It also checks available GPU memory unless the replica must wait for another engine to retire or cannot confirm that its own previous engine has retired. In those cases, the Worker checks memory at launch after the wait. If preflight fails, all replicas keep their original engines and the reload status omits ``restored``. Upgrade any Worker that lacks preflight support before retrying. Preflight reserves no GPU memory. Each Worker checks both the environment and memory at launch, so a rollout can still stop after some replicas have switched.
 
 Before a replacement starts, reload waits for earlier engines to retire only if they share GPU allocations on the same Worker or an engine process. Replicas on independent Workers or disjoint known GPUs can update while earlier requests finish. If placement is unknown, this wait is limited to 300 seconds; expiry returns a partial error that can be retried, while existing requests and cleanup continue. Required retirement-wait support is checked before any replica changes; restart models without that support.
 

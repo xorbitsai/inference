@@ -1146,6 +1146,9 @@ def test_async_prepare_reasoning_keeps_leading_chunk_without_text(leading):
     "texts, reasoning, content, insert_start_tag",
     [
         (["\n", "<think>", "a", "</think>", "b"], "a", "b", True),
+        (["\n", "<th", "in", "k>a</think>b"], "a", "b", True),
+        (["<", "3 is less</think>b"], "\n<3 is less", "b", True),
+        (["a</think>use <think>x"], "\na", "use <think>x", True),
         (["\n", "hi"], "\n\nhi", "", True),
         (["a", "</think>", "b", "</think>", "c"], "\na", "b</think>c", True),
         (["a", "</think>", "b", "</think>", "c"], "a", "b</think>c", False),
@@ -1192,6 +1195,135 @@ def test_to_chat_completion_chunks_start_tag_after_leading_whitespace(
         deltas = [chunk["choices"][0]["delta"] for chunk in results if chunk["choices"]]
         assert "".join(d.get("reasoning_content") or "" for d in deltas) == reasoning
         assert "".join(d.get("content") or "" for d in deltas) == content
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("stream_mode", "terminal"),
+    [
+        ("sync", {"choices": []}),
+        ("async", {"choices": []}),
+        ("sync", {"choices": [], "content": "", "finish_reason": "stop"}),
+        ("async", {"choices": [], "content": "", "finish_reason": "stop"}),
+        ("async", {"choices": [], "content": ""}),
+    ],
+)
+async def test_chat_stream_flushes_partial_start_before_stop(stream_mode, terminal):
+    parser = ReasoningParser(True, "<think>", "</think>")
+    ctx = {"enable_thinking": True, "reasoning_content": True}
+    base = {
+        "id": "cmpl-test",
+        "model": "test-model",
+        "created": 123,
+        "object": "text_completion",
+    }
+    chunks = [
+        {
+            **base,
+            "choices": [{"index": 0, "text": "<th", "finish_reason": None}],
+        },
+        {**base, **terminal} if terminal.get("finish_reason") else terminal,
+    ]
+
+    async def _source():
+        for chunk in chunks:
+            yield chunk
+
+    if stream_mode == "async":
+        stream = ChatModelMixin._async_to_chat_completion_chunks(_source(), parser, ctx)
+        results = [chunk async for chunk in stream]
+    else:
+        results = list(
+            ChatModelMixin._to_chat_completion_chunks(iter(chunks), parser, ctx)
+        )
+
+    choices = [choice for chunk in results for choice in chunk["choices"]]
+    assert choices[-1]["finish_reason"] == "stop"
+    assert all(choice.get("finish_reason") is None for choice in choices[:-1])
+    # The sync converter can return the last fragment on the explicit stop itself.
+    if not terminal.get("finish_reason"):
+        assert choices[-1]["delta"] == {}
+    deltas = [choice["delta"] for choice in choices]
+    assert "".join(d.get("reasoning_content") or "" for d in deltas) == "\n<th"
+    assert not any(d.get("content") for d in deltas)
+
+
+@pytest.mark.parametrize(
+    ("first", "middle", "last", "reasoning"),
+    [
+        ("<th", ["XYZ"], "more</think>end", "\n<thXYZmore"),
+        ("<th", [""], "ink>ok</think>end", "ok"),
+        ("<th", ["ink>ok"], "more</think>end", "okmore"),
+        ("<th", ["i"], "nk>ok</think>end", "ok"),
+        ("<th", ["i", "nk>ok"], "more</think>end", "okmore"),
+        ("", ["ok</think>end"], "", "ok"),
+    ],
+)
+def test_sync_top_level_content_continues_choice_zero(first, middle, last, reasoning):
+    parser = ReasoningParser(True, "<think>", "</think>")
+    ctx = {"enable_thinking": True, "reasoning_content": True}
+    base = {
+        "id": "cmpl-test",
+        "model": "test-model",
+        "created": 123,
+        "object": "text_completion",
+    }
+    chunks = [
+        {**base, "choices": [{"index": 0, "text": first, "finish_reason": None}]},
+        *({**base, "choices": [], "content": text} for text in middle),
+        {**base, "choices": [{"index": 0, "text": last, "finish_reason": "stop"}]},
+    ]
+    results = ChatModelMixin._to_chat_completion_chunks(iter(chunks), parser, ctx)
+    choices = [choice for chunk in results for choice in chunk["choices"]]
+    deltas = [choice["delta"] for choice in choices]
+    assert "".join(d.get("reasoning_content") or "" for d in deltas) == reasoning
+    assert "".join(d.get("content") or "" for d in deltas) == "end"
+    assert choices[-1]["finish_reason"] == "stop"
+
+
+@pytest.mark.parametrize("end", ["finish", "usage", "eof"])
+def test_prepare_reasoning_preserves_incomplete_start_per_choice(end):
+    parser = ReasoningParser(True, "<think>", "</think>")
+    base = {"id": "cmpl-test", "model": "test-model", "created": 123}
+
+    def _source():
+        yield {
+            **base,
+            "object": "text_completion",
+            "choices": [{"index": 0, "text": "<th"}, {"index": 1, "text": "<t"}],
+        }
+        yield {**base, "choices": [{"index": 1, "text": "hink>ok"}]}
+        if end == "finish":
+            yield {
+                **base,
+                "choices": [{"index": 0, "text": "", "finish_reason": "stop"}],
+            }
+        elif end == "usage":
+            yield {**base, "choices": [], "usage": {"total_tokens": 3}}
+
+    async def _chunks():
+        for chunk in _source():
+            yield chunk
+
+    async def _collect():
+        return [
+            chunk
+            async for chunk in parser.prepare_reasoning_content_streaming(_chunks())
+        ]
+
+    for results in (
+        list(parser.prepare_reasoning_content_sync(_source())),
+        asyncio.run(_collect()),
+    ):
+        texts = ["", ""]
+        for chunk in results:
+            for choice in chunk["choices"]:
+                texts[choice["index"]] += choice["text"]
+        assert texts == ["<think>\n<th", "<think>ok"]
+        if end == "finish":
+            assert results[-1]["choices"][0]["finish_reason"] == "stop"
+        elif end == "usage":
+            assert results[-1]["usage"] == {"total_tokens": 3}
 
 
 def test_async_to_chat_completion_chunks_with_reasoning_keeps_empty_stream():
@@ -4423,6 +4555,36 @@ def test_glm_tool_history_uses_the_actual_family_template(name):
     assert "get_weather" in prompt
     assert "SUNNY_25C" in prompt
     assert messages == original
+
+
+@pytest.mark.parametrize("expose_reasoning", [False, True])
+def test_glm53_history_ignores_reasoning_output_flag(expose_reasoning):
+    from tokenizers import Tokenizer, models
+    from transformers import PreTrainedTokenizerFast
+
+    from ..llm_family import BUILTIN_LLM_FAMILIES
+
+    model = ChatModelMixin()
+    model.model_family = next(
+        f for f in BUILTIN_LLM_FAMILIES if f.model_name == "glm-5.3"
+    )
+    tokenizer = PreTrainedTokenizerFast(
+        tokenizer_object=Tokenizer(models.WordLevel({"[UNK]": 0}, unk_token="[UNK]")),
+        chat_template=model.model_family.chat_template,
+    )
+    messages = [
+        {"role": "user", "content": "First"},
+        {"role": "assistant", "content": "One", "reasoning_content": "Count"},
+        {"role": "user", "content": "Next"},
+        {"role": "assistant", "content": "Two"},
+        {"role": "user", "content": "Next"},
+    ]
+    # Use the tokenizer's template without a raw fallback.
+    prompt = model.get_full_context(
+        messages, None, tokenizer=tokenizer, reasoning_content=expose_reasoning
+    )
+    assert "<think>Count</think>One" in prompt
+    assert "<think></think>Two" in prompt
 
 
 @pytest.mark.asyncio

@@ -62,10 +62,13 @@ import contextlib
 import os
 import re
 import time
-from typing import Any, Iterator, List, Optional, Set, Tuple, cast
+from typing import TYPE_CHECKING, Any, Iterator, List, Optional, Set, Tuple, cast
 from urllib.parse import urlparse
 
 from ...constants import parse_env_bool, parse_env_float
+
+if TYPE_CHECKING:
+    from PIL import Image
 
 XINFERENCE_ENV_MEDIA_ALLOW_LOCAL_PATH = "XINFERENCE_MEDIA_ALLOW_LOCAL_PATH"
 XINFERENCE_ENV_MEDIA_BLOCK_PRIVATE_ADDRESS = "XINFERENCE_MEDIA_BLOCK_PRIVATE_ADDRESS"
@@ -337,6 +340,17 @@ def load_media_bytes(url: str, deadline: Optional[float] = None) -> bytes:
 
 _DEFAULT_SUFFIX = {"image": ".jpg", "video": ".mp4", "audio": ".wav"}
 _SAFE_SUFFIX = re.compile(r"\.[A-Za-z0-9]{1,8}$")
+
+
+def apply_exif_orientation(image: "Image.Image") -> "Image.Image":
+    """Return a decoded image upright, as image viewers show it."""
+    from PIL import ImageOps
+
+    try:
+        return ImageOps.exif_transpose(image)
+    except Exception:
+        # Pillow raises various errors for broken EXIF data. The pixels are fine.
+        return image
 
 
 def _suffix_for(url: str, kind: str) -> str:

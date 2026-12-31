@@ -11,3 +11,5 @@ Detailed cluster API
 --------------------
 
 ``GET /v1/cluster/info?detailed=true`` includes a ``gpus`` array for each Worker. Each device reports ``index``, ``name``, ``utilization``, ``memory_used``, ``memory_total``, ``memory_available``. ``index`` is an opaque device key (for example, ``"gpu-0"`` or ``"gpu-0-0"``), not a numeric ordinal. Utilization is a percentage and memory values are in bytes. Memory without explicitly normalized measurements is ``null``, including legacy Worker reports and backend placeholders. Some backends return zero for unsupported utilization, which cannot be distinguished from measured 0%. Compact responses keep their existing structure.
+
+Registered Workers appear in both responses even before their first resource report or when health checks are disabled. Without a report, the compact response includes two resource fields. ``gpu_count`` comes from registration and ``gpu_vram_total`` is ``0``. The detailed response also returns an empty ``gpus`` array, ``0`` for ``gpu_vram_available``, and ``null`` for ``gpu_utilization`` and all CPU and system memory fields.

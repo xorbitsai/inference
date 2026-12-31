@@ -89,11 +89,16 @@ msgstr "Xinference起動時のヘルスチェックタイムアウト時間（�
 msgid "XINFERENCE_DISABLE_HEALTH_CHECK"
 msgstr "XINFERENCE_DISABLE_HEALTH_CHECK"
 
-#: ../../source/getting_started/environments.rst:43
+#: ../../source/getting_started/environments.rst:138
 msgid ""
-"Xinference will automatically report health check at Xinference startup. "
-"Setting this environment to 1 can disable health check."
-msgstr "条件を満たす場合、Xinference は自動的にワーカーの健全性を報告します。この環境変数を 1 に設定すると、健全性チェックを無効にできます。"
+"Set this variable to 1 to disable health checks and periodic resource "
+"reports. Administrators can still select registered workers for replica "
+"placement in the Web UI. Without a report, the UI shows the GPU count "
+"recorded at registration but cannot show live utilization."
+msgstr ""
+"この変数を 1 に設定すると、ヘルスチェックと定期的なリソース報告が無効になります。管理者は引き続き Web UI "
+"で登録済みのワーカーをレプリカの配置先として選択できます。リソース報告がない場合、登録時の GPU "
+"数は表示されますが、リアルタイムの使用率は表示されません。"
 
 #: ../../source/getting_started/environments.rst:47
 msgid "XINFERENCE_DISABLE_METRICS"

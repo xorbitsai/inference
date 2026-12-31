@@ -537,7 +537,7 @@ async def test_expired_handle_rejected_even_before_delayed_timer():
     assert not model._mm_shadow_pending
 
 
-def _stream(gate, name, key, generate, probe, hit=0, **fields):
+def _stream(gate, name, key, generate, probe, hit=0, diagnostics=None, **fields):
     row = dict(
         input_tokens=13, gpu_tokens=hit, _prefix=key, metadata_bytes=64, **fields
     )
@@ -551,6 +551,7 @@ def _stream(gate, name, key, generate, probe, hit=0, **fields):
             shadow=row,
             resident_probe=probe,
             allow_fast=False,
+            diagnostics=diagnostics,
         ),
         row,
     )
@@ -586,11 +587,14 @@ async def test_prefix_wait_lifecycle(end):
     probe = AsyncMock(return_value=12 if end == "output" else 0)
     lead, _ = _stream(gate, "l", "match", leader_generate, probe)
     await anext(lead)
-    follower, row = _stream(gate, "f", "match", _hold, probe)
+    diagnostics = NS(fields={})
+    gate.xl_stats["active"] = 1
+    follower, row = _stream(gate, "f", "match", _hold, probe, diagnostics=diagnostics)
     task = asyncio.create_task(anext(follower))
     await asyncio.sleep(0)
     state = gate._mm_admission
     assert not task.done() and "f" in state.followers and not gate.waiting
+    gate.xl_stats["active"] = 0
     assert gate.active == 1 and gate.pending == 13
     if end in ("abort", "cancel"):
         if end == "abort":
@@ -613,6 +617,7 @@ async def test_prefix_wait_lifecycle(end):
         await asyncio.wait_for(task, 1)
         probe.assert_awaited_once()
         assert row["charged_tokens"] == (1 if end == "output" else 13)
+        assert diagnostics.fields["xl_active_at_entry"] is True
         assert row["prefix_wait_ms"] >= 0 and "_prefix" not in row
     await lead.aclose()
     await follower.aclose()

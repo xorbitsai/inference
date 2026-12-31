@@ -50,10 +50,16 @@ IDEOGRAM46_MODEL_NAME = "Ideogram-4.6-dev"
 
 def parse_image_size(size: str) -> Tuple[int, int]:
     """Parse a request ``size`` such as ``"1024*1024"`` or ``"1024x768"``."""
+    if isinstance(size, str) and "-" in size:
+        raise InvalidModelRequestError(f"Invalid image size: {size!r}")
     try:
         width, height = map(int, re.split(r"[^\d]+", size))
     except (TypeError, ValueError):
         raise InvalidModelRequestError(f"Invalid image size: {size!r}") from None
+    if width <= 0 or height <= 0:
+        # Match the modular adapter's validator: a zero dimension is a
+        # client error (400), not a pipeline failure (500).
+        raise InvalidModelRequestError(f"Invalid image size: {size!r}")
     return width, height
 
 

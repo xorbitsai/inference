@@ -225,6 +225,20 @@ async def test_constructor_sends_no_request(cluster):
     assert cluster.paths == ["/v1/cluster/auth", "/v1/models"]
 
 
+@pytest.mark.parametrize("component", ["router", "worker"])
+async def test_invalid_component_update_sends_no_request(cluster, component):
+    client = client_module.AsyncClient(cluster.url)
+    try:
+        with pytest.raises(ValueError):
+            await client.check_component_update(component)
+        assert cluster.requests == []
+        await client.check_component_update("api")
+    finally:
+        await client.close()
+
+    assert cluster.paths == ["/v1/cluster/auth", "/v1/api/updates"]
+
+
 async def test_initialisation_does_not_block_the_event_loop(cluster):
     # The probe is answered only after the event loop has run another callback,
     # which it cannot do while the client is blocked inside the probe.
@@ -568,7 +582,7 @@ async def test_every_request_method_initialises_the_client_first(method):
     client._ensure_initialized = ensure_initialized
     function = getattr(client, method)
     required = [
-        "x"
+        "api" if parameter.name == "component" else "x"
         for parameter in inspect.signature(function).parameters.values()
         if parameter.default is parameter.empty
         and parameter.kind

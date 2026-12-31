@@ -994,6 +994,22 @@ msgstr "En las solicitudes de texto, el control de admisión consulta los evento
 msgid "Each replica tracks admission timeouts in ``xinference:vllm_long_prefill_queue_timeouts``. ``xinference:vllm_long_prefill_reclassified_short`` counts requests admitted as long whose uncached input fell below ``long_tokens`` after vLLM reported a cache hit."
 msgstr "Cada réplica registra en ``xinference:vllm_long_prefill_queue_timeouts`` cuántas solicitudes agotaron el tiempo de espera de admisión. ``xinference:vllm_long_prefill_reclassified_short`` cuenta las solicitudes admitidas como largas que, al descontar los aciertos de caché indicados por vLLM, tenían menos de ``long_tokens`` tokens de entrada sin almacenar en caché."
 
+#: ../../source/user_guide/launch.rst:569
+msgid "With prefill admission enabled and exactly two routable vLLM replicas, Xinference routes around very large prefills by default. While one replica processes an estimated 524,288 or more uncached tokens, the Supervisor can send unbound requests to the other replica. It respects session affinity, prefix reservations and known cache advantages."
+msgstr "Si el control de admisión del prellenado está activo y hay exactamente dos réplicas de vLLM disponibles para el enrutamiento, Xinference evita por defecto los prellenados muy grandes. Mientras una réplica procesa una entrada con al menos 524 288 tokens estimados fuera de la caché, el Supervisor puede enviar las solicitudes sin asignación fija a la otra réplica. Se respetan la afinidad de sesión, las reservas de prefijos y las ventajas conocidas de la caché."
+
+#: ../../source/user_guide/launch.rst:575
+msgid "Overload protection always applies. Each fresh load sample allows at most two extra requests. Stale data, a backlog, high KV cache usage, slow short requests or insufficient capacity stop redirection."
+msgstr "La protección contra sobrecargas se aplica siempre. Cada medición reciente de carga permite como máximo dos solicitudes adicionales. La redirección se detiene si los datos están desactualizados, se acumulan solicitudes, el uso de la caché KV es alto, las solicitudes cortas se ralentizan o la capacidad es insuficiente."
+
+#: ../../source/user_guide/launch.rst:579
+msgid "An eligible cold, text-only chat waiting for admission can switch replicas once before engine submission. The destination checks capacity again and uses the original admission deadline. If the check fails, the request keeps its place in the local queue. Keep worker clocks synchronized."
+msgstr "Una solicitud de chat en frío que solo contenga texto y cumpla los requisitos puede cambiar de réplica una vez mientras espera la admisión, antes de enviarse al motor. La réplica de destino vuelve a comprobar la capacidad y conserva el plazo de admisión original. Si la comprobación falla, la solicitud mantiene su posición en la cola local. Mantenga sincronizados los relojes de los workers."
+
+#: ../../source/user_guide/launch.rst:584
+msgid "Initial redirection and reselection are both on by default. Set ``XINFERENCE_XL_PREFILL_RESELECT=0`` to disable only reselection while waiting for admission. Set ``XINFERENCE_XL_PREFILL_ROUTING=0`` to disable both options. Apply the same settings to the API, Supervisor and workers before startup. Setting ``XINFERENCE_PREFILL_ROUTING=0`` on the Supervisor also disables both options."
+msgstr "La redirección inicial y la reselección están activadas por defecto. Configure ``XINFERENCE_XL_PREFILL_RESELECT=0`` para desactivar solo la reselección durante la espera de admisión. Configure ``XINFERENCE_XL_PREFILL_ROUTING=0`` para desactivar ambas opciones. Aplique los mismos ajustes a la API, al Supervisor y a los workers antes del inicio. Configurar ``XINFERENCE_PREFILL_ROUTING=0`` en el Supervisor también desactiva ambas opciones."
+
 #: ../../source/user_guide/launch.rst:533
 msgid "For long multimodal prompts with verified cache estimates, set ``XINFERENCE_MM_PREFILL_ADMISSION=1`` and specify positive integers under ``prefill_admission``. These optional budgets are disabled by default. Each replica admits hot requests in FIFO order against ``mm_hot_inflight_tokens``. During contention with hot requests, ``mm_inflight_tokens`` sets a soft limit on combined work when admitting additional cold requests. It also supplies the default hot budget. Cold requests can still progress as they age. Set ``mm_replay_tokens`` to estimate replay per hit, capped at the number of cached tokens."
 msgstr "Para prompts multimodales largos con estimaciones de caché verificadas, active ``XINFERENCE_MM_PREFILL_ADMISSION=1`` y especifique enteros positivos en ``prefill_admission``. Estos presupuestos opcionales están desactivados de forma predeterminada. Cada réplica admite las solicitudes calientes por orden de llegada con cargo a ``mm_hot_inflight_tokens``. Si hay competencia con solicitudes calientes, ``mm_inflight_tokens`` fija un límite flexible al trabajo combinado al admitir más solicitudes frías. También sirve de presupuesto predeterminado para las solicitudes calientes. Las solicitudes frías que llevan tiempo en espera pueden seguir avanzando. Use ``mm_replay_tokens`` para estimar cuántos tokens se reprocesan por acierto, sin superar la cantidad de tokens encontrados en caché."
@@ -1079,8 +1095,8 @@ msgid "After a successful reload, ``kv_cache_ranks`` reports the number of parti
 msgstr "Tras una recarga correcta, ``kv_cache_ranks`` indica el número de rangos participantes. ``kv_cache_reused_blocks`` solo cuenta los bloques de prefijo completos importados cuando las nuevas solicitudes pasan al nuevo motor. El nuevo motor puede recuperar más bloques al cerrarse el motor anterior. Estos bloques no se incluyen en el recuento."
 
 #: ../../source/user_guide/launch.rst:707
-msgid "For a multi-replica rollout, Xinference checks the target Python environment of every replica that needs a new engine before switching the first replica. If a check fails, no replica switches engines. The reload status omits ``restored`` because no replacement was attempted. Upgrade any Worker that lacks preflight support before retrying. Each Worker checks the environment again and verifies available GPU memory just before starting the replacement."
-msgstr "En una actualización con varias réplicas, antes de cambiar la primera, Xinference comprueba el entorno de Python de destino de cada réplica que necesita un motor nuevo. Si falla alguna comprobación, ninguna réplica cambia de motor. El estado de la recarga omite ``restored`` porque no se intentó reemplazar ningún motor. Antes de volver a intentarlo, actualice los Workers que no admitan esta comprobación previa. Justo antes de iniciar el motor de reemplazo, cada Worker vuelve a comprobar el entorno y verifica la memoria de GPU disponible."
+msgid "Before switching the first replica, Xinference checks the target Python environment for every replica that needs a new engine. It also checks available GPU memory unless the replica must wait for another engine to retire or cannot confirm that its own previous engine has retired. In those cases, the Worker checks memory at launch after the wait. If preflight fails, all replicas keep their original engines and the reload status omits ``restored``. Upgrade any Worker that lacks preflight support before retrying. Preflight reserves no GPU memory. Each Worker checks both the environment and memory at launch, so a rollout can still stop after some replicas have switched."
+msgstr "Antes de cambiar la primera réplica, Xinference comprueba el entorno de Python de destino y la memoria de GPU disponible para cada réplica que necesita un motor nuevo. Si una réplica debe esperar a que se detenga otro motor o no puede confirmar que se haya detenido su propio motor anterior, el Worker comprueba la memoria al finalizar la espera, justo antes del arranque. Si falla la comprobación previa, todas las réplicas conservan sus motores originales y el estado de recarga omite ``restored``. Antes de volver a intentarlo, actualice los Workers que no admitan esta comprobación. La comprobación previa no reserva memoria de GPU. Cada Worker comprueba el entorno y la memoria al arrancar el motor, por lo que la actualización aún puede detenerse después de cambiar algunas réplicas."
 
 #: ../../source/user_guide/launch.rst:680
 msgid "When a model process crashes, the Worker can reuse the replica's retained weights on the same GPUs if the cache is healthy and the restart budget allows it. Recovery rebuilds the KV cache and interrupts in-flight requests. Terminating the replica or exhausting its restart budget releases the retained weights. If the Worker cannot confirm that the old processes have exited, it keeps the affected GPUs reserved and retries cleanup. After a Worker handoff, the new Worker continues cleanup."
@@ -1112,3 +1128,30 @@ msgstr ""
 "SGLang puede pausar y volver a procesar las solicitudes largas simultáneas. "
 "Puede cambiar ``max_running_requests``, ``max_prefill_tokens``, "
 "``chunked_prefill_size``, ``schedule_conservativeness``."
+
+#: user_guide/launch.rst:720
+msgid ""
+"SGLang 0.5.23 can also hand off DeepSeek V2/V3 MLA, GLM-5.3 DSA and DeepSeek "
+"V4.1 Flash compressed KV. Keep TP, PP and the layer split unchanged. SGLang "
+"requires PP = 1 for V4.1. Each engine needs its own request state and enough "
+"sliding-window pages. Under memory pressure, the new engine can retain evicted "
+"prefix pages as reclaimable cache when the pool has no separate sliding-window "
+"allocator."
+msgstr ""
+"SGLang 0.5.23 también puede transferir la caché MLA de DeepSeek V2/V3, la caché "
+"DSA de GLM-5.3 y la caché KV comprimida de DeepSeek V4.1 Flash. Mantenga TP, PP "
+"y la distribución de las capas. SGLang exige PP = 1 para V4.1. Cada motor "
+"necesita su propio estado de las solicitudes y suficientes páginas para la "
+"ventana deslizante. Si queda poca memoria y la ventana deslizante no tiene un "
+"asignador independiente, el nuevo motor puede conservar las páginas de prefijos "
+"expulsadas en una caché que puede liberar cuando sea necesario."
+
+#: user_guide/launch.rst:722
+msgid ""
+"When DeepSeek V4.1 Flash shares KV, changing ``max_running_requests`` or "
+"``chunked_prefill_size`` requires a new deployment because these settings "
+"determine the cache layout."
+msgstr ""
+"Cuando DeepSeek V4.1 Flash comparte la caché KV, los parámetros "
+"``max_running_requests`` y ``chunked_prefill_size`` determinan su distribución. "
+"Cambiar cualquiera de ellos requiere volver a desplegar el modelo."

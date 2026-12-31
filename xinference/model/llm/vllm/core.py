@@ -39,6 +39,7 @@ from typing import (
     Mapping,
     NoReturn,
     Optional,
+    Sequence,
     Set,
     Tuple,
     Type,
@@ -58,6 +59,7 @@ from .... import inference_diagnostics
 from ....cache_isolation import redact_cache_salt, validate_cache_salt
 from ....constants import XINFERENCE_MAX_TOKENS, XINFERENCE_TRUST_REMOTE_CODE
 from ....core.exceptions import InvalidModelRequestError
+from ....core.large_prefill import chat_route
 from ....core.lifecycle import finish_before_cancelling
 from ....core.replica_load import EngineLoad
 from ....device_utils import is_npu_available, is_vacc_available
@@ -87,7 +89,11 @@ from ..context_length import (
     normalize_runtime_positive_int,
     normalize_vllm_context_error,
 )
-from ..core import chat_context_var, get_model_speculative_tokens_default
+from ..core import (
+    chat_context_var,
+    get_model_speculative_tokens_default,
+    parse_bool_launch_arg,
+)
 from ..llm_family import (
     HY_MT3_MODEL_NAMES,
     MINICPM5_MOE_ARCHITECTURE,
@@ -326,6 +332,18 @@ def _virtual_env_allows_missing_vllm() -> bool:
             return False
         return bool(XINFERENCE_ENABLE_VIRTUAL_ENV)
     return virtual_env_allows_missing_engine()
+
+
+def _glm54_runtime_error() -> Optional[str]:
+    # Day-zero images can carry a version older than the public release.
+    try:
+        from vllm import ModelRegistry
+
+        if "GlmLoopForConditionalGeneration" in ModelRegistry.get_supported_archs():
+            return None
+    except (ImportError, OSError, AttributeError):
+        pass
+    return "GLM-5.4 requires a vLLM build with GlmLoopForConditionalGeneration"
 
 
 def _qwen4_runtime_error() -> Optional[str]:
@@ -813,7 +831,7 @@ class VLLMModel(WeightCachedModel, LLM):
             raise ValueError(
                 "Forced tool choice cannot be combined with " + ", ".join(conflicts)
             )
-        # GLM-5.3 always opens a reasoning block. DeepSeek defaults to no
+        # GLM-5.3 and GLM-5.4 always start with reasoning. DeepSeek defaults to no
         # thinking for forced calls unless an explicit control requests it.
         context = (
             ChatModelMixin._get_chat_template_kwargs_from_generate_config(config) or {}
@@ -823,7 +841,7 @@ class VLLMModel(WeightCachedModel, LLM):
         thinking = context.get("enable_thinking", context.get("thinking"))
         if thinking is None and effort is not None:
             thinking = getattr(parser, "enable_thinking", False)
-        enabled = self._model_family_name() == "glm-5.3" or (
+        enabled = self._model_family_name() in ("glm-5.3", "glm-5.4") or (
             thinking is True and effort != "none"
         )
         # The tool-call schema is applied after reasoning ends. Reject missing
@@ -2204,11 +2222,25 @@ class VLLMModel(WeightCachedModel, LLM):
             configure_tokenizer_pool(
                 cast(dict, self._model_config), self._xavier_config
             )
+            xavier_args = dict(self._model_config)
+            # vLLM 0.35 derives recurrent caching from the group manager.
+            # Preserve the documented legacy option for hybrid prefix users.
+            if (
+                self._model_config.get("mamba_cache_mode") == "align"
+                and (
+                    self._xavier_config.get("cpu_prefix_cache")
+                    or self._xavier_config.get("gpu_cache_bytes") == 0
+                )
+                and self._xavier_config.get("role") not in ("prefill", "decode")
+                and "mamba_cache_mode"
+                not in inspect.signature(AsyncEngineArgs).parameters
+            ):
+                xavier_args.pop("mamba_cache_mode", None)
             engine_args = AsyncEngineArgs(
                 model=self.model_path,
                 enable_lora=enable_lora,
                 max_loras=max_loras,
-                **self._model_config,
+                **xavier_args,
             )
 
             logger.debug(f"Start xavier for vllm with config: {self._xavier_config}")
@@ -3322,6 +3354,7 @@ class VLLMModel(WeightCachedModel, LLM):
                 "DeepseekV3ForCausalLM",
                 "DeepseekV32ForCausalLM",
                 "GlmMoeDsaForCausalLM",
+                "GlmLoopForConditionalGeneration",
             )
         )
         # The V4.1 and Qwen4 sparse layouts also select their own block size.
@@ -4235,6 +4268,7 @@ class VLLMModel(WeightCachedModel, LLM):
             )
             return self._track_engine_request(request_id, stream)
 
+        diagnostics = inference_diagnostics.current_chat.get()
         admission = getattr(self, "_prefill", None)
         if admission is None:
             results_generator = submit()
@@ -4355,6 +4389,13 @@ class VLLMModel(WeightCachedModel, LLM):
                     )
                     if shadow.get("active"):
                         schedule = partial(mm_shadow.submit, admission)
+            # The generator can be advanced in a different actor task. Capture
+            # the internal reservation here, not at the first stream read.
+            route = chat_route.get()
+            if route is not None and not prompt_dict.get("multi_modal_data"):
+                schedule = partial(schedule, route=route)
+            if diagnostics is not None:
+                schedule = partial(schedule, diagnostics=diagnostics)
             results_generator = schedule(
                 request_id,
                 count,
@@ -4376,7 +4417,6 @@ class VLLMModel(WeightCachedModel, LLM):
                     else b""
                 ),
             )
-        diagnostics = inference_diagnostics.current_chat.get()
 
         async def stream_results() -> AsyncGenerator[CompletionChunk, None]:
             previous_texts = [""] * sanitized_generate_config["n"]
@@ -5098,11 +5138,48 @@ class VLLMChatModel(VLLMModel, ChatModelMixin):
 class VLLMMultiModel(VLLMModel, ChatModelMixin):
     replica_autoscaling = "native"
 
+    def _validate_glm_loop_content(self, messages: Sequence[Mapping[str, Any]]) -> None:
+        if self.model_family.has_architecture("GlmLoopForConditionalGeneration"):
+            for message in messages:
+                content = message.get("content")
+                if isinstance(content, list) and any(
+                    not isinstance(part, dict) or part.get("type") != "text"
+                    for part in content
+                ):
+                    raise InvalidModelRequestError(
+                        "GLM-5.4 on vLLM supports text only. Use SGLang or Transformers for images."
+                    )
+
+    async def async_preflight_multimodal_request(
+        self, messages: List[Dict], config: Optional[Dict] = None
+    ) -> VLLMMultimodalPreflightResult:
+        self._validate_glm_loop_content(messages)
+        return await super().async_preflight_multimodal_request(messages, config)
+
+    def get_anthropic_capabilities(self):
+        from dataclasses import replace
+
+        from ....api.protocols.anthropic_capabilities import SupportLevel
+
+        capabilities = super().get_anthropic_capabilities()
+        if self.model_family.has_architecture("GlmLoopForConditionalGeneration"):
+            return replace(
+                capabilities, vision=SupportLevel.UNSUPPORTED, max_images_per_prompt=0
+            )
+        return capabilities
+
     @classmethod
     def validate_launch(cls, llm_family: "LLMFamilyV2") -> None:
         error = muse_python_error(llm_family)
         if error:
             raise ValueError(error)
+        if (
+            llm_family.has_architecture("GlmLoopForConditionalGeneration")
+            and not _virtual_env_allows_missing_vllm()
+        ):
+            error = _glm54_runtime_error()
+            if error:
+                raise ValueError(error)
         if llm_family.has_architecture(QWEN4_MOE_ARCHITECTURE):
             if not _virtual_env_allows_missing_vllm():
                 error = _qwen4_runtime_error()
@@ -5114,6 +5191,10 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
                 )
 
     def load(self):
+        if self.model_family.has_architecture("GlmLoopForConditionalGeneration"):
+            error = _glm54_runtime_error()
+            if error:
+                raise ValueError(error)
         if self.model_family.has_architecture("MuseSparkForConditionalGeneration"):
             # The worker may have imported this module before activating the model virtualenv.
             with dependency_import_guard("vllm"):
@@ -5181,6 +5262,12 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
                 if "4" not in quantization:
                     return False, "gptq quantization must be 4 bit for vLLM <0.3.3"
         supported_architectures = list(VLLM_SUPPORTED_MULTI_MODEL_LIST)
+        if llm_family.has_architecture("GlmLoopForConditionalGeneration"):
+            if not _virtual_env_allows_missing_vllm():
+                error = _glm54_runtime_error()
+                if error:
+                    return False, error
+            supported_architectures.append("GlmLoopForConditionalGeneration")
         if llm_family.has_architecture(QWEN4_MOE_ARCHITECTURE):
             if _virtual_env_allows_missing_vllm():
                 if not cls._has_cuda_device():
@@ -5304,9 +5391,75 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
             attached.append((data, metadata))
         return attached
 
+    @staticmethod
+    def _parse_media_limits(
+        raw_limit: Any,
+    ) -> Tuple[Dict[str, VLLMMultimodalLimit], Dict[str, int]]:
+        if isinstance(raw_limit, dict):
+            candidate = raw_limit
+        else:
+            if isinstance(raw_limit, list):
+                # Web UI may split the JSON string into multiple list items.
+                raw_value = ",".join(str(item).strip() for item in raw_limit)
+            else:
+                raw_value = str(raw_limit)
+            candidate = json.loads(raw_value)
+        if not isinstance(candidate, dict):
+            raise ValueError("expected an object")
+        parsed_counts = {}
+        for key, value in candidate.items():
+            if not isinstance(key, str):
+                raise ValueError("expected string modality names")
+            if type(value) is int:
+                count_value: Any = value
+            elif isinstance(value, dict):
+                count_value = value.get("count")
+            else:
+                count_value = None
+            if type(count_value) is not int or count_value < 0:
+                raise ValueError(
+                    "expected non-negative integer limits or objects "
+                    "with a non-negative integer count"
+                )
+            parsed_counts[key] = cast(int, count_value)
+        return copy.deepcopy(candidate), parsed_counts
+
+    @staticmethod
+    def validate_launch_config(
+        llm_family: "LLMFamilyV2", model_config: Dict[str, Any]
+    ) -> None:
+        if not llm_family.has_architecture("GlmLoopForConditionalGeneration"):
+            return
+        # GLM Loop media preprocessing requires vLLM's Rust frontend.
+        raw_limit = model_config.get("limit_mm_per_prompt")
+        counts: Dict[str, int] = {}
+        if raw_limit is not None:
+            try:
+                _, counts = VLLMMultiModel._parse_media_limits(raw_limit)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("Invalid GLM-5.4 limit_mm_per_prompt") from exc
+        if any(counts.values()) or parse_bool_launch_arg(
+            model_config.get("enable_mm_embeds")
+        ):
+            raise ValueError(
+                "GLM-5.4 on vLLM supports text only. Use SGLang or Transformers for images."
+            )
+
     def _sanitize_model_config(
         self, model_config: Optional[VLLMModelConfig]
     ) -> VLLMModelConfig:
+        if self.model_family.has_architecture("GlmLoopForConditionalGeneration"):
+            self.validate_launch_config(
+                self.model_family, cast(dict, model_config or {})
+            )
+            model_config = super()._sanitize_model_config(model_config)
+            # Only disabled values pass preflight. Normalize UI strings for vLLM.
+            if "enable_mm_embeds" in model_config:
+                cast(dict, model_config)["enable_mm_embeds"] = False
+            self._explicit_limit_mm_per_prompt = {"image": 0, "video": 0}
+            model_config["limit_mm_per_prompt"] = {"image": 0, "video": 0}
+            return model_config
+
         had_explicit_limit = bool(
             isinstance(model_config, dict)
             and "limit_mm_per_prompt" in model_config
@@ -5318,34 +5471,7 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
         if had_explicit_limit:
             raw_limit = model_config.get("limit_mm_per_prompt")
             try:
-                if isinstance(raw_limit, dict):
-                    candidate = raw_limit
-                else:
-                    if isinstance(raw_limit, list):
-                        # Web UI may split the JSON string into multiple list items.
-                        raw_value = ",".join(str(item).strip() for item in raw_limit)
-                    else:
-                        raw_value = str(raw_limit)
-                    candidate = json.loads(raw_value)
-                if not isinstance(candidate, dict):
-                    raise ValueError("expected an object")
-                parsed_counts = {}
-                for key, value in candidate.items():
-                    if not isinstance(key, str):
-                        raise ValueError("expected string modality names")
-                    if type(value) is int:
-                        count_value: Any = value
-                    elif isinstance(value, dict):
-                        count_value = value.get("count")
-                    else:
-                        count_value = None
-                    if type(count_value) is not int or count_value < 0:
-                        raise ValueError(
-                            "expected non-negative integer limits or objects "
-                            "with a non-negative integer count"
-                        )
-                    parsed_counts[key] = cast(int, count_value)
-                parsed_limit = copy.deepcopy(candidate)
+                parsed_limit, parsed_counts = self._parse_media_limits(raw_limit)
             except Exception as e:  # noqa: BLE001
                 logger.warning(
                     "Failed to parse limit_mm_per_prompt %r; using compatibility "
@@ -5516,6 +5642,7 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
     async def _prepare_chat_inputs(
         self, messages: List[ChatCompletionMessage], generate_config: Optional[Dict]
     ):
+        self._validate_glm_loop_content(messages)
         tools = (
             list(generate_config.pop("tools", None) or []) if generate_config else None
         )
@@ -5587,6 +5714,8 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
                         )
                         or {}
                     )
+                    if model_family == "glm-5.4":
+                        generate_config["chat_template_kwargs"] = chat_template_kwargs
                     # V4.1 lets effort="none" override both thinking flags.
                     if (
                         is_deepseek_v41

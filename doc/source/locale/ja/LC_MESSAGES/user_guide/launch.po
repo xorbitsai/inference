@@ -882,6 +882,22 @@ msgstr "テキストリクエストでは、vLLM 0.34 以降でデータ並列�
 msgid "Each replica tracks admission timeouts in ``xinference:vllm_long_prefill_queue_timeouts``. ``xinference:vllm_long_prefill_reclassified_short`` counts requests admitted as long whose uncached input fell below ``long_tokens`` after vLLM reported a cache hit."
 msgstr "各レプリカは受付待ちでタイムアウトした回数を ``xinference:vllm_long_prefill_queue_timeouts`` に記録します。``xinference:vllm_long_prefill_reclassified_short`` は、長いリクエストとして受け付けた後、vLLM が報告したキャッシュヒット分を引くと未キャッシュの入力が ``long_tokens`` 未満になったリクエストの数です。"
 
+#: ../../source/user_guide/launch.rst:569
+msgid "With prefill admission enabled and exactly two routable vLLM replicas, Xinference routes around very large prefills by default. While one replica processes an estimated 524,288 or more uncached tokens, the Supervisor can send unbound requests to the other replica. It respects session affinity, prefix reservations and known cache advantages."
+msgstr "プリフィルの受付制御が有効で、ルーティング可能な vLLM レプリカがちょうど 2 つある場合、Xinference はデフォルトで非常に大きなプリフィルを処理中のレプリカを避けます。一方のレプリカが推定 524,288 トークン以上の未キャッシュ入力を処理している間、Supervisor は割り当て先が固定されていないリクエストをもう一方に転送できます。セッションアフィニティ、プレフィックスの予約、既知のキャッシュ上の優位性は引き続き考慮されます。"
+
+#: ../../source/user_guide/launch.rst:575
+msgid "Overload protection always applies. Each fresh load sample allows at most two extra requests. Stale data, a backlog, high KV cache usage, slow short requests or insufficient capacity stop redirection."
+msgstr "転送時は常に過負荷保護が働きます。最新の負荷測定 1 回につき、追加で転送できるリクエストは最大 2 件です。データが古い場合、待ち行列がある場合、KV キャッシュ使用率が高い場合、短いリクエストが遅い場合、または空き容量が不足している場合は転送を停止します。"
+
+#: ../../source/user_guide/launch.rst:579
+msgid "An eligible cold, text-only chat waiting for admission can switch replicas once before engine submission. The destination checks capacity again and uses the original admission deadline. If the check fails, the request keeps its place in the local queue. Keep worker clocks synchronized."
+msgstr "条件を満たすテキストのみのコールドチャットリクエストは、受付待ちの間にエンジンへ送信する前に限り 1 回だけレプリカを変更できます。転送先は空き容量を再確認し、元の受付期限を引き継ぎます。確認に失敗した場合はローカルキュー内の順番を維持します。各 Worker の時計を同期してください。"
+
+#: ../../source/user_guide/launch.rst:584
+msgid "Initial redirection and reselection are both on by default. Set ``XINFERENCE_XL_PREFILL_RESELECT=0`` to disable only reselection while waiting for admission. Set ``XINFERENCE_XL_PREFILL_ROUTING=0`` to disable both options. Apply the same settings to the API, Supervisor and workers before startup. Setting ``XINFERENCE_PREFILL_ROUTING=0`` on the Supervisor also disables both options."
+msgstr "初回の転送とレプリカの再選択はどちらもデフォルトで有効です。受付待ち中の再選択だけを無効にするには ``XINFERENCE_XL_PREFILL_RESELECT=0`` を設定します。両方を無効にするには ``XINFERENCE_XL_PREFILL_ROUTING=0`` を設定します。起動前に API、Supervisor、各 Worker で設定を統一してください。Supervisor で ``XINFERENCE_PREFILL_ROUTING=0`` を設定した場合も両方が無効になります。"
+
 #: ../../source/user_guide/launch.rst:533
 msgid "For long multimodal prompts with verified cache estimates, set ``XINFERENCE_MM_PREFILL_ADMISSION=1`` and specify positive integers under ``prefill_admission``. These optional budgets are disabled by default. Each replica admits hot requests in FIFO order against ``mm_hot_inflight_tokens``. During contention with hot requests, ``mm_inflight_tokens`` sets a soft limit on combined work when admitting additional cold requests. It also supplies the default hot budget. Cold requests can still progress as they age. Set ``mm_replay_tokens`` to estimate replay per hit, capped at the number of cached tokens."
 msgstr "キャッシュの見積もりを確認できた長いマルチモーダルプロンプトでは、``XINFERENCE_MM_PREFILL_ADMISSION=1`` を設定し、``prefill_admission`` で正の整数を指定します。これらの予算は既定では無効です。各レプリカは ``mm_hot_inflight_tokens`` の予算からホットリクエストに先着順で枠を割り当てます。ホットリクエストと競合する場合、``mm_inflight_tokens`` はコールドリクエストを追加で受け付ける際の総処理量のソフト上限となり、ホットリクエストの既定の予算も兼ねます。待ち時間が長くなったコールドリクエストも処理を進められます。``mm_replay_tokens`` でヒットごとの再計算量を見積もることができ、上限はヒットしたトークン数です。"
@@ -967,8 +983,8 @@ msgid "After a successful reload, ``kv_cache_ranks`` reports the number of parti
 msgstr "再読み込みに成功すると、``kv_cache_ranks`` に参加したランク数が表示されます。``kv_cache_reused_blocks`` は、新しいリクエストの処理先を新エンジンに切り替えた時点で取り込んだ完全なプレフィックスブロックのみを数えます。旧エンジンの停止時に新エンジンが追加で復元できたブロックは、この数に含まれません。"
 
 #: ../../source/user_guide/launch.rst:707
-msgid "For a multi-replica rollout, Xinference checks the target Python environment of every replica that needs a new engine before switching the first replica. If a check fails, no replica switches engines. The reload status omits ``restored`` because no replacement was attempted. Upgrade any Worker that lacks preflight support before retrying. Each Worker checks the environment again and verifies available GPU memory just before starting the replacement."
-msgstr "複数のレプリカを更新する場合、Xinference は最初のレプリカを切り替える前に、エンジンの置き換えが必要なすべてのレプリカで移行先の Python 環境を確認します。確認に失敗すると、どのレプリカでもエンジンは切り替わりません。置き換えを試みていないため、再読み込みのステータスに ``restored`` は含まれません。事前確認に対応していない Worker がある場合は、アップグレードしてから再試行してください。各 Worker は新しいエンジンの起動直前に環境を再確認し、GPU の空きメモリを確認します。"
+msgid "Before switching the first replica, Xinference checks the target Python environment for every replica that needs a new engine. It also checks available GPU memory unless the replica must wait for another engine to retire or cannot confirm that its own previous engine has retired. In those cases, the Worker checks memory at launch after the wait. If preflight fails, all replicas keep their original engines and the reload status omits ``restored``. Upgrade any Worker that lacks preflight support before retrying. Preflight reserves no GPU memory. Each Worker checks both the environment and memory at launch, so a rollout can still stop after some replicas have switched."
+msgstr "最初のレプリカを切り替える前に、Xinference は新しいエンジンが必要な各レプリカについて、移行先の Python 環境と利用可能な GPU メモリを確認します。別のエンジンの終了を待つ必要がある場合や、自身の前のエンジンが終了したことを確認できない場合、Worker は待機が終わり新しいエンジンを起動する直前にメモリを確認します。事前確認に失敗すると、すべてのレプリカが元のエンジンを使い続け、再読み込みのステータスに ``restored`` は含まれません。事前確認に対応していない Worker は、再試行の前にアップグレードしてください。事前確認では GPU メモリを予約しません。各 Worker は起動時に環境とメモリを確認するため、一部のレプリカが切り替わった後に更新が停止することがあります。"
 
 #: ../../source/user_guide/launch.rst:680
 msgid "When a model process crashes, the Worker can reuse the replica's retained weights on the same GPUs if the cache is healthy and the restart budget allows it. Recovery rebuilds the KV cache and interrupts in-flight requests. Terminating the replica or exhausting its restart budget releases the retained weights. If the Worker cannot confirm that the old processes have exited, it keeps the affected GPUs reserved and retries cleanup. After a Worker handoff, the new Worker continues cleanup."
@@ -997,3 +1013,25 @@ msgstr ""
 "が一部の処理を一時停止して再計算することがあります。変更できる項目は ``max_running_requests``, "
 "``max_prefill_tokens``, ``chunked_prefill_size``, ``schedule_conservativeness`` "
 "です。"
+
+#: user_guide/launch.rst:720
+msgid ""
+"SGLang 0.5.23 can also hand off DeepSeek V2/V3 MLA, GLM-5.3 DSA and DeepSeek "
+"V4.1 Flash compressed KV. Keep TP, PP and the layer split unchanged. SGLang "
+"requires PP = 1 for V4.1. Each engine needs its own request state and enough "
+"sliding-window pages. Under memory pressure, the new engine can retain evicted "
+"prefix pages as reclaimable cache when the pool has no separate sliding-window "
+"allocator."
+msgstr ""
+"SGLang 0.5.23 では、DeepSeek V2/V3 の MLA、GLM-5.3 の DSA、DeepSeek V4.1 Flash の圧縮 KV "
+"キャッシュも引き継げます。TP、PP、各ステージのレイヤー分割は変更しないでください。SGLang で V4.1 を実行するには PP = 1 "
+"が必要です。各エンジンには個別のリクエスト状態と十分なスライディングウィンドウ用ページが必要です。メモリが逼迫した場合、スライディングウィンドウ専用のアロケータがなければ、新しいエンジンは削除されたプレフィックスページを解放可能なキャッシュとして保持できます。"
+
+#: user_guide/launch.rst:722
+msgid ""
+"When DeepSeek V4.1 Flash shares KV, changing ``max_running_requests`` or "
+"``chunked_prefill_size`` requires a new deployment because these settings "
+"determine the cache layout."
+msgstr ""
+"DeepSeek V4.1 Flash で KV を共有する場合、``max_running_requests`` と "
+"``chunked_prefill_size`` はキャッシュの配置に影響します。どちらかを変更するには、モデルを再デプロイしてください。"

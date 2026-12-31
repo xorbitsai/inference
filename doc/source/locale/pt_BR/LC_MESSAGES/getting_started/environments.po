@@ -99,14 +99,18 @@ msgstr ""
 msgid "XINFERENCE_DISABLE_HEALTH_CHECK"
 msgstr "XINFERENCE_DISABLE_HEALTH_CHECK"
 
-#: ../../source/getting_started/environments.rst:43
+#: ../../source/getting_started/environments.rst:138
 msgid ""
-"Xinference will automatically report health check at Xinference startup. "
-"Setting this environment to 1 can disable health check."
+"Set this variable to 1 to disable health checks and periodic resource "
+"reports. Administrators can still select registered workers for replica "
+"placement in the Web UI. Without a report, the UI shows the GPU count "
+"recorded at registration but cannot show live utilization."
 msgstr ""
-"Quando as condições são atendidas, o Xinference reporta automaticamente o"
-" status de saúde do worker. Definir essa variável de ambiente como 1 "
-"desabilita a verificação de saúde."
+"Defina esta variável como 1 para desativar as verificações de integridade e "
+"os relatórios periódicos de recursos. Os administradores ainda podem "
+"selecionar workers registrados para alocar réplicas na interface web. Sem "
+"relatórios, a interface exibe o número de GPUs informado no registro, mas "
+"não mostra a utilização em tempo real."
 
 #: ../../source/getting_started/environments.rst:47
 msgid "XINFERENCE_DISABLE_METRICS"

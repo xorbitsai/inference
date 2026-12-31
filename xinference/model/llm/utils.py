@@ -61,11 +61,12 @@ from ...types import (
 )
 from ...utils import dependency_import_guard
 from .core import chat_context_var
-from .media import load_media_bytes
+from .media import apply_exif_orientation, load_media_bytes
 from .reasoning_parser import MuseReasoningParser, ReasoningParser
 from .tool_controls import is_deepseek_v41_family
 from .tool_parsers.abstract_tool_parser import (
     ToolArgumentsDelta,
+    output_truncated_var,
     prompt_opens_reasoning_var,
     request_tool_state_var,
     request_tools_var,
@@ -112,6 +113,9 @@ def _completion_logprobs_to_chat_logprobs(
     tokens = logprobs.get("tokens") or []
     token_logprobs = logprobs.get("token_logprobs") or []
     top_logprobs = logprobs.get("top_logprobs") or []
+    # SGLang can supply distinct byte fragments with identical display text.
+    # These rows cannot round-trip through a dictionary keyed by token text.
+    chat_rows = getattr(logprobs, "chat_rows", None)
     content: List[ChatCompletionLogprob] = []
     for i, token in enumerate(tokens):
         logprob = token_logprobs[i] if i < len(token_logprobs) else None
@@ -123,6 +127,9 @@ def _completion_logprobs_to_chat_logprobs(
         # shape). Rather than emit a fabricated probability, skip those tokens so
         # ``content[]`` reports only tokens whose logprob is actually known.
         if logprob is None:
+            continue
+        if chat_rows and i in chat_rows:
+            content.append(chat_rows[i])
             continue
         raw_top = top_logprobs[i] if i < len(top_logprobs) else None
         top_list: List[ChatCompletionTopLogprob] = []
@@ -513,8 +520,27 @@ class ChatModelMixin:
         Copied from transformers source code.
         """
         with dependency_import_guard("jinja2"):
+            from jinja2 import nodes
             from jinja2.exceptions import TemplateError
+            from jinja2.ext import Extension
             from jinja2.sandbox import ImmutableSandboxedEnvironment
+
+        class GenerationTag(Extension):
+            """Render ``{% generation %}`` blocks, which mark assistant text for
+            training in Transformers, as their plain content."""
+
+            tags = {"generation"}
+
+            def parse(self, parser):
+                lineno = next(parser.stream).lineno
+                body = parser.parse_statements(["name:endgeneration"], drop_needle=True)
+                # A call block scopes variables the way Transformers does.
+                return nodes.CallBlock(
+                    self.call_method("_render"), [], [], body
+                ).set_lineno(lineno)
+
+            def _render(self, caller):
+                return caller()
 
         def raise_exception(message):
             raise TemplateError(message)
@@ -525,7 +551,7 @@ class ChatModelMixin:
         jinja_env = ImmutableSandboxedEnvironment(
             trim_blocks=True,
             lstrip_blocks=True,
-            extensions=["jinja2.ext.loopcontrols"],
+            extensions=["jinja2.ext.loopcontrols", GenerationTag],
         )
         jinja_env.globals["raise_exception"] = raise_exception
         jinja_env.globals["strftime_now"] = strftime_now
@@ -728,6 +754,15 @@ class ChatModelMixin:
 
         for msg in messages:
             if isinstance(msg, dict):
+                if (
+                    msg.get("role") == "assistant"
+                    and "tool_calls" in msg
+                    and not msg["tool_calls"]
+                ):
+                    # A plain answer comes back with "tool_calls": [] or null.
+                    # Templates such as Llama 3.1 test for the key, not its
+                    # value, and would render the message as a tool call.
+                    msg = {k: v for k, v in msg.items() if k != "tool_calls"}
                 if msg.get("content") is None:
                     msg_copy = msg.copy()
                     msg_copy["content"] = (
@@ -757,6 +792,10 @@ class ChatModelMixin:
             getattr(self.model_family, "model_family", None)
             or self.model_family.model_name
         )
+        # GLM-5.3 and GLM-5.4 use reasoning_content for per-turn text.
+        # A request-level value would leak into turns without reasoning.
+        if family.lower() in {"glm-5.3", "glm-5.4"}:
+            kwargs.pop("reasoning_content", None)
         thinking_modes = {
             "baichuan-m2": {True: "on", False: "off"},
             "minimax-m3": {True: "enabled", False: "disabled"},
@@ -1975,12 +2014,16 @@ class ChatModelMixin:
             not reasoning_stripped
             and bool(chat_context_var.get({}).get(PROMPT_OPENS_REASONING_CONTEXT_KEY))
         )
+        truncated_token = output_truncated_var.set(
+            choice.get("finish_reason") == "length"
+        )
         try:
             if isinstance(self.tool_parser, Glm4ToolParser) and "name" in c:
                 tool_result = self.tool_parser.extract_tool_calls(c)
             else:
                 tool_result = self.tool_parser.extract_tool_calls(text)
         finally:
+            output_truncated_var.reset(truncated_token)
             prompt_opens_reasoning_var.reset(prompt_reasoning_token)
             request_tools_var.reset(token)
 
@@ -2343,7 +2386,7 @@ def _decode_image(_url):
 
 
 def _decode_image_without_rgb(_url):
-    return Image.open(BytesIO(load_media_bytes(_url)))
+    return apply_exif_orientation(Image.open(BytesIO(load_media_bytes(_url))))
 
 
 @typing.no_type_check
@@ -2460,6 +2503,28 @@ def get_stop_token_ids_from_config_file(model_path: str) -> Optional[List[int]]:
             e,
         )
         return None
+
+
+def normalize_stop_sequences(
+    stop: Optional[Union[str, List[str]]],
+) -> List[str]:
+    """Normalize an OpenAI ``stop`` value to non-empty stop strings."""
+    if isinstance(stop, str):
+        return [stop] if stop else []
+    if isinstance(stop, list):
+        return [item for item in stop if isinstance(item, str) and item]
+    return []
+
+
+def strip_empty_stop_strings(
+    stop: Optional[Union[str, List[str]]],
+) -> Optional[Union[str, List[str]]]:
+    """Drop empty stop strings while keeping a non-empty string as a string."""
+    if isinstance(stop, str):
+        return stop if stop else []
+    if isinstance(stop, list):
+        return [item for item in stop if item != ""]
+    return stop
 
 
 def normalize_response_format(

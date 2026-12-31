@@ -89,11 +89,15 @@ msgstr "Xinference启动时的健康检查超时时间（秒）。默认值为10
 msgid "XINFERENCE_DISABLE_HEALTH_CHECK"
 msgstr "XINFERENCE_DISABLE_HEALTH_CHECK"
 
-#: ../../source/getting_started/environments.rst:43
+#: ../../source/getting_started/environments.rst:138
 msgid ""
-"Xinference will automatically report health check at Xinference startup. "
-"Setting this environment to 1 can disable health check."
-msgstr "在满足条件时，Xinference 会自动汇报worker健康状况，设置改环境变量为 1可以禁用健康检查。"
+"Set this variable to 1 to disable health checks and periodic resource "
+"reports. Administrators can still select registered workers for replica "
+"placement in the Web UI. Without a report, the UI shows the GPU count "
+"recorded at registration but cannot show live utilization."
+msgstr ""
+"设为 1 可禁用健康检查和定期资源上报。管理员仍可在 Web 界面中为每个副本选择已注册的 Worker。没有资源上报时，界面显示 Worker "
+"注册时记录的 GPU 数量，无法显示实时利用率。"
 
 #: ../../source/getting_started/environments.rst:47
 msgid "XINFERENCE_DISABLE_METRICS"

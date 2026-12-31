@@ -381,3 +381,203 @@ def test_a_tool_with_arguments_marks_the_required_ones(render, required, marker)
 
     assert "\n\nFunction:\ndef f(city: str):\n" in prompt
     assert f"\n    - city (str) [{marker}]: A city\n" in prompt
+
+
+@pytest.mark.parametrize("size", [1, 7, 23])
+@pytest.mark.parametrize(
+    "value",
+    [
+        "a </function> b",
+        "a </seed:tool_call> b",
+        "a </function> </seed:tool_call> b",
+        "Wrap calls in <seed:tool_call> and </seed:tool_call>.",
+        "a </seed:tool_call> <seed:think>literal</seed:think> b",
+        "a </function> <function=foo <parameter=bar b",
+        "a </seed:tool_call> <seed:tool_call> <parameter=bar b",
+        "Explain </function> then show <function=get_weather> with <parameter=location> in docs",
+        "Explain </seed:tool_call> then show <seed:tool_call> <function=get_weather> with <parameter=location> in docs",
+        "a </function><function=get_weather> with <parameter=location>ok",
+    ],
+)
+def test_literal_closing_tags_in_parameter_value(value, size):
+    call = (
+        "<seed:tool_call>"
+        "<function=get_weather>"
+        f"<parameter=location>{value}</parameter>"
+        "<parameter=days>2</parameter>"
+        "</function>"
+        "<function=get_weather>"
+        "<parameter=location>Paris</parameter>"
+        "</function>"
+        "</seed:tool_call>"
+    )
+    text = f"Start.{call} Done."
+    expected_calls = [
+        ("get_weather", {"location": value, "days": 2}),
+        ("get_weather", {"location": "Paris"}),
+    ]
+    token = request_tools_var.set(TOOLS)
+    try:
+        parser = SeedOssToolParser()
+        assert parser.extract_tool_calls(text) == [
+            ("Start.", None, None),
+            (None, *expected_calls[0]),
+            (None, *expected_calls[1]),
+            (" Done.", None, None),
+        ]
+        deltas = [text[i : i + size] for i in range(0, len(text), size)]
+        assert _stream(parser, deltas) == ("Start. Done.", expected_calls)
+    finally:
+        request_tools_var.reset(token)
+
+
+def test_tool_markup_keeps_seed_think_inside_parameter_after_literal_end_tag():
+    text = (
+        "<seed:tool_call><function=get_weather>"
+        "<parameter=location>a </seed:tool_call> <seed:think>x</seed:think> b</parameter>"
+        "</function></seed:tool_call>"
+    )
+    assert SeedOssToolParser()._tool_markup(text) == text
+
+
+def test_locate_argument_start_survives_literal_closing_and_opening_tags():
+    prefix = (
+        "<seed:tool_call>"
+        "<function=get_weather>"
+        "<parameter=location>a </function> </seed:tool_call> b</parameter>"
+        "</function>"
+        "<function=get_weather><parameter=location>Pa </function> ris"
+    )
+    active_only = (
+        "<seed:tool_call><function=get_weather>"
+        "<parameter=location>Wrap in <seed:tool_call> and </seed:tool_call> "
+    )
+    token = request_tools_var.set(TOOLS)
+    try:
+        parser = SeedOssToolParser()
+        first = parser.locate_argument_start(active_only)
+        assert first is not None
+        assert first.name == "get_weather"
+        assert first.preceding_calls == 0
+
+        second = parser.locate_argument_start(prefix)
+        assert second is not None
+        assert second.name == "get_weather"
+        assert second.preceding_calls == 1
+    finally:
+        request_tools_var.reset(token)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("respond", RESPONSE_MODES)
+async def test_unclosed_block_with_literal_end_tag_keeps_length(respond):
+    text = (
+        "<seed:tool_call><function=get_weather>"
+        "<parameter=location>a </function> </seed:tool_call> b"
+    )
+    assert SeedOssToolParser().flush_streaming_content(text) is None
+    _, calls, reason = await respond(_model(False), text, "length")
+    assert calls == []
+    assert reason == "length"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("respond", RESPONSE_MODES)
+async def test_missing_parameter_end_flushes_on_stop_and_holds_on_length(respond):
+    text = (
+        "<seed:tool_call><function=get_weather>"
+        "<parameter=location>Beijing</parameter>"
+        "<parameter=days>2"
+        "</function></seed:tool_call> Done."
+    )
+    content, calls, reason = await respond(_model(False), text, "stop")
+    assert calls == [("get_weather", {"location": "Beijing"})]
+    assert content.strip() == "Done."
+    assert reason == "tool_calls"
+
+    _, truncated_calls, truncated_reason = await respond(_model(False), text, "length")
+    assert truncated_calls == []
+    assert truncated_reason == "length"
+
+
+def test_missing_parameter_end_does_not_hide_next_function():
+    text = (
+        "<seed:tool_call>"
+        "<function=get_weather>"
+        "<parameter=location>Beijing</parameter>"
+        "<parameter=days>2</function>\n  "
+        "<function=get_weather>\n  <parameter=location>Paris</parameter></function>"
+        "</seed:tool_call>"
+    )
+    expected = [
+        (None, "get_weather", {"location": "Beijing"}),
+        (None, "get_weather", {"location": "Paris"}),
+    ]
+    assert SeedOssToolParser().extract_tool_calls(text) == expected
+    deltas = [text[i : i + 7] for i in range(0, len(text), 7)]
+    assert _stream(SeedOssToolParser(), deltas) == ("", [c[1:] for c in expected])
+
+
+def test_seed_oss_argument_stream_skips_prose_between_literal_tags():
+    from ..argument_stream import ArgumentStream
+
+    value = (
+        "Explain </function> then show <function=get_weather> "
+        "with <parameter=location> in docs"
+    )
+    text = (
+        "<seed:tool_call><function=get_weather>"
+        f"<parameter=location>{value}</parameter>"
+        "<parameter=days>2</parameter>"
+        "</function></seed:tool_call>"
+    )
+    stream = ArgumentStream()
+    parser = SeedOssToolParser()
+    previous = [""]
+    calls: dict[int, str] = {}
+    names: dict[int, str] = {}
+
+    def record(events):
+        for event in events:
+            if len(event) == 4 and event[1]:
+                names[event[3]] = event[1]
+                if isinstance(event[2], dict):
+                    calls[event[3]] = json.dumps(event[2], ensure_ascii=False)
+                else:
+                    calls[event[3]] = calls.get(event[3], "") + event[2].value
+
+    token = request_tools_var.set(TOOLS)
+    try:
+        for i in range(len(text)):
+            delta = text[i : i + 1]
+            current = previous[-1] + delta
+            record(
+                stream.advance(
+                    parser, parser.locate_argument_start, previous, current, delta, None
+                )
+            )
+            previous[-1] = current
+        record(
+            stream.advance(
+                parser, parser.locate_argument_start, previous, previous[-1], "", "stop"
+            )
+        )
+    finally:
+        request_tools_var.reset(token)
+    assert not stream.incomplete
+    assert [(names[i], json.loads(calls[i])) for i in sorted(calls)] == [
+        ("get_weather", {"location": value, "days": 2})
+    ]
+
+
+@pytest.mark.asyncio
+async def test_literal_closing_tag_followed_by_partial_start_tag_flushes_tail():
+    text = (
+        "<seed:tool_call><function=get_weather>"
+        "<parameter=location>a </seed:tool_call> b</parameter>"
+        "</function></seed:tool_call> Use <seed:tool"
+    )
+    content, calls, reason = await _stream_response(_model(False), text, "stop")
+    assert calls == [("get_weather", {"location": "a </seed:tool_call> b"})]
+    assert content == " Use <seed:tool"
+    assert reason == "tool_calls"

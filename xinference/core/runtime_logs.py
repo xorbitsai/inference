@@ -109,10 +109,13 @@ def _read_runtime_log(cursor: str, retries: int) -> Dict[str, object]:
                 start = max(0, stat.st_size - MAX_RUNTIME_LOG_BYTES)
                 reset = bool(cursor)
 
-            stream.seek(start)
             if start and (not position or reset):
-                # Initial tail starts at a line boundary when possible.
-                stream.readline(MAX_RUNTIME_LOG_BYTES)
+                # Include the preceding byte so readline consumes only the
+                # newline when the tail already starts on a line boundary.
+                stream.seek(start - 1)
+                stream.readline(MAX_RUNTIME_LOG_BYTES + 1)
+            else:
+                stream.seek(start)
             data = stream.read(MAX_RUNTIME_LOG_BYTES)
             offset = stream.tell()
             # The file may have grown while we read it. Use its size after the

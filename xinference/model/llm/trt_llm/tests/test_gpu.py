@@ -175,7 +175,9 @@ async def main():
         dtype="bfloat16",
         enable_thinking=False,
         cuda_graph_config=None,
-        kv_cache_config={"max_tokens": 2048},
+        # Compare streaming and non-streaming usage with equally cold prompts.
+        # Otherwise the second request can reuse the first request's KV.
+        kv_cache_config={"max_tokens": 2048, "enable_block_reuse": False},
         iter_stats_max_iterations=1024,
         disable_overlap_scheduler=True,
         enable_iter_perf_stats=True,
@@ -301,3 +303,69 @@ def test_ordinary_speculation_preserves_outputs(tmp_path):
         assert reports[mode]["chat"]["choices"] == baseline["chat"]["choices"]
         assert reports[mode]["chat"]["usage"] == baseline["chat"]["usage"]
     (tmp_path / "speculation.json").write_text(json.dumps(reports, indent=2))
+
+
+def test_ordinary_decode_replays_padded_graph():
+    # Observe actual graph replays in the isolated TP1 worker. A 37-request
+    # workload cannot reach the 40-request graph without native padding.
+    script = r"""
+import asyncio
+import importlib.metadata
+import sys
+from packaging.version import Version
+
+if Version(importlib.metadata.version("tensorrt-llm")).base_version != "1.2.1":
+    sys.exit(77)
+
+from tensorrt_llm._torch.pyexecutor.cuda_graph_runner import CUDAGraphRunner
+from xinference.model.llm.llm_family import match_llm
+from xinference.model.llm.trt_llm.core import TRTLLMModel
+
+async def main():
+    model = TRTLLMModel("decode", match_llm("qwen3", "pytorch", "0_6", "none"),
+        sys.argv[1], dict(max_seq_len=256, max_num_tokens=2048,
+                          max_batch_size=40, dtype="bfloat16",
+                          kv_cache_config={"max_tokens": 8192}))
+    replay = CUDAGraphRunner.replay
+    sizes = set()
+
+    def record(runner, key, *args, **kwargs):
+        sizes.add(key[0])
+        return replay(runner, key, *args, **kwargs)
+
+    try:
+        model.load()
+        CUDAGraphRunner.replay = record
+        outputs = await asyncio.gather(*(
+            model.async_generate(
+                f"Count from {i} upwards",
+                dict(max_tokens=32, temperature=0, ignore_eos=True,
+                     stop=[], stop_token_ids=[]),
+                request_id=str(i),
+            ) for i in range(37)
+        ))
+        assert 40 in sizes, sizes
+        assert [r["id"] for r in outputs] == [str(i) for i in range(37)]
+        assert all(r["usage"]["completion_tokens"] == 32 for r in outputs)
+        assert all(r["choices"][0]["finish_reason"] == "length" for r in outputs)
+        assert not model._requests
+    finally:
+        CUDAGraphRunner.replay = replay
+        model.stop()
+
+asyncio.run(main())
+"""
+    result = subprocess.run(
+        [
+            os.environ.get("XINFERENCE_TRTLLM_TEST_PYTHON", sys.executable),
+            "-c",
+            script,
+            os.environ["XINFERENCE_TRTLLM_TEST_MODEL"],
+        ],
+        capture_output=True,
+        text=True,
+        timeout=600,
+    )
+    if result.returncode == 77:
+        pytest.skip("Graph replay instrumentation targets TRT-LLM 1.2.1")
+    assert result.returncode == 0, result.stdout + result.stderr

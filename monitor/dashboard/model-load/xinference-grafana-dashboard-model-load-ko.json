@@ -635,7 +635,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "xinference:model_gpu_memory_used_bytes{worker_address=~\"$worker_address\", model_name=~\"$model_name\"}",
+          "expr": "xinference:model_gpu_memory_used_bytes{cluster=~\"$cluster\", worker_address=~\"$worker_address\", model_name=~\"$model_name\"}",
           "legendFormat": "{{model_name}} / GPU{{gpu_index}} @ {{worker_address}}",
           "range": true,
           "refId": "A"
@@ -772,7 +772,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "xinference:model_gpu_memory_used_bytes{worker_address=~\"$worker_address\", model_name=~\"$model_name\"} > 0",
+          "expr": "xinference:model_gpu_memory_used_bytes{cluster=~\"$cluster\", worker_address=~\"$worker_address\", model_name=~\"$model_name\"} > 0",
           "format": "table",
           "instant": true,
           "legendFormat": "",
@@ -833,7 +833,7 @@
       },
       "targets": [
         {
-          "expr": "sum by (model_type) (rate(xinference:model_request_total{model_type=~\"$model_type\"}[5m]))",
+          "expr": "sum by (model_type) (rate(xinference:model_request_total{cluster=~\"$cluster\", model_type=~\"$model_type\"}[5m]))",
           "legendFormat": "{{model_type}}",
           "refId": "A"
         }
@@ -855,7 +855,7 @@
       },
       "targets": [
         {
-          "expr": "histogram_quantile(0.95, sum by (le, model_type) (rate(xinference:model_request_duration_seconds_bucket{model_type=~\"$model_type\"}[5m])))",
+          "expr": "histogram_quantile(0.95, sum by (le, model_type) (rate(xinference:model_request_duration_seconds_bucket{cluster=~\"$cluster\", model_type=~\"$model_type\"}[5m])))",
           "legendFormat": "{{model_type}}",
           "refId": "A"
         }
@@ -882,7 +882,7 @@
       },
       "targets": [
         {
-          "expr": "sum by (model_type) (rate(xinference:model_request_errors_total{model_type=~\"$model_type\"}[5m])) / sum by (model_type) (rate(xinference:model_request_total{model_type=~\"$model_type\"}[5m]))",
+          "expr": "sum by (model_type) (rate(xinference:model_request_errors_total{cluster=~\"$cluster\", model_type=~\"$model_type\"}[5m])) / sum by (model_type) (rate(xinference:model_request_total{cluster=~\"$cluster\", model_type=~\"$model_type\"}[5m]))",
           "legendFormat": "{{model_type}}",
           "refId": "A"
         }
@@ -909,7 +909,7 @@
       },
       "targets": [
         {
-          "expr": "sum by (model_type) (xinference:model_gpu_memory_used_bytes{model_type=~\"$model_type\"})",
+          "expr": "sum by (model_type) (xinference:model_gpu_memory_used_bytes{cluster=~\"$cluster\", model_type=~\"$model_type\"})",
           "legendFormat": "{{model_type}}",
           "refId": "A"
         }

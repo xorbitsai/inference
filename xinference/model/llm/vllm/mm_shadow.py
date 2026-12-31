@@ -584,6 +584,11 @@ async def submit(
     """Wait for the first usable output, then independently verify residency."""
     key = shadow.pop("_prefix")
     queued_at = time.monotonic()
+    # Capture the same boundary as local_admission_ms, before prefix waits.
+    diagnostics = kwargs.get("diagnostics")
+    if diagnostics is not None:
+        diagnostics.prefill_started = queued_at
+        diagnostics.fields["xl_active_at_entry"] = gate.xl_stats["active"] > 0
     limit = gate.policy.mm_hot_inflight_tokens or gate.policy.mm_inflight_tokens
     while True:
         repriced = []

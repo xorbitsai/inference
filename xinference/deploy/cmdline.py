@@ -19,6 +19,7 @@ import os
 import sys
 import time
 import warnings
+from functools import partial
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
@@ -1052,23 +1053,35 @@ def model_launch(
     env: Optional[Tuple[Tuple[str, str]]],
 ):
     kwargs = {}
-    for i in range(0, len(ctx.args), 2):
-        if not ctx.args[i].startswith("--"):
+    i = 0
+    while i < len(ctx.args):
+        arg = ctx.args[i]
+        if not arg.startswith("--") or arg == "--":
             raise ValueError(
                 f"You must specify extra kwargs with `--` prefix. "
-                f"There is an error in parameter passing that is {ctx.args[i]}."
+                f"There is an error in parameter passing that is {arg}."
             )
-        param_name = ctx.args[i][2:]
-        param_value = handle_click_args_type(ctx.args[i + 1])
+        if "=" in arg[2:]:
+            param_name, raw_value = arg[2:].split("=", 1)
+            if not param_name:
+                raise ValueError(
+                    f"You must specify extra kwargs with `--` prefix. "
+                    f"There is an error in parameter passing that is {arg}."
+                )
+            i += 1
+        else:
+            if i + 1 >= len(ctx.args) or ctx.args[i + 1].startswith("--"):
+                raise ValueError(f"Missing value for extra parameter `{arg}`.")
+            param_name = arg[2:]
+            raw_value = ctx.args[i + 1]
+            i += 2
         if param_name == "model_path":
-            # fix for --model_path which is the old fashion to set model_path,
-            # now model_path is a builtin option, try to make it compatible
-            if model_path is None:
-                model_path = param_value
-                continue
-            else:
+            # Match the string-valued --model-path option for the legacy spelling.
+            if model_path is not None:
                 raise ValueError("Cannot set both for --model-path and --model_path")
-        kwargs[param_name] = param_value
+            model_path = raw_value
+            continue
+        kwargs[param_name] = handle_click_args_type(raw_value)
     if context_length is not None:
         if "context_length" in kwargs and kwargs["context_length"] != context_length:
             raise click.BadParameter(
@@ -1364,9 +1377,11 @@ def model_list(endpoint: Optional[str], api_key: Optional[str]):
                     model_spec.get("model_engine", ""),
                 ]
             )
+    # UID and Name are identifiers even when they look like numbers.
+    format_models = partial(tabulate, disable_numparse=[0, 2])
     if llm_table:
         print(
-            tabulate(
+            format_models(
                 llm_table,
                 headers=[
                     "UID",
@@ -1382,7 +1397,7 @@ def model_list(endpoint: Optional[str], api_key: Optional[str]):
         print()  # add a blank line for better visual experience
     if embedding_table:
         print(
-            tabulate(
+            format_models(
                 embedding_table,
                 headers=[
                     "UID",
@@ -1396,7 +1411,7 @@ def model_list(endpoint: Optional[str], api_key: Optional[str]):
         print()
     if rerank_table:
         print(
-            tabulate(
+            format_models(
                 rerank_table,
                 headers=["UID", "Type", "Name"],
             ),
@@ -1405,7 +1420,7 @@ def model_list(endpoint: Optional[str], api_key: Optional[str]):
         print()
     if image_table:
         print(
-            tabulate(
+            format_models(
                 image_table,
                 headers=["UID", "Type", "Name", "Controlnet"],
             ),
@@ -1414,7 +1429,7 @@ def model_list(endpoint: Optional[str], api_key: Optional[str]):
         print()
     if audio_table:
         print(
-            tabulate(
+            format_models(
                 audio_table,
                 headers=["UID", "Type", "Name"],
             ),
@@ -1422,7 +1437,7 @@ def model_list(endpoint: Optional[str], api_key: Optional[str]):
         )
     if media_table:
         print(
-            tabulate(media_table, headers=["UID", "Type", "Name", "Engine"]),
+            format_models(media_table, headers=["UID", "Type", "Name", "Engine"]),
             file=sys.stderr,
         )
         print()
@@ -1939,7 +1954,11 @@ def query_engine_by_model_name(
                 return
             continue
         for param in params:
-            if (model_format is None or model_format == param["model_format"]) and (
+            # LLM formats are matched case-insensitively, as on launch.
+            if (
+                model_format is None
+                or model_format.lower() == param["model_format"].lower()
+            ) and (
                 model_size_in_billions is None
                 or normalize_model_size(model_size_in_billions)
                 == normalize_model_size(param["model_size_in_billions"])

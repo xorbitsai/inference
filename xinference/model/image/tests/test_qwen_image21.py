@@ -19,6 +19,7 @@ import base64
 import io
 import json
 import sys
+from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -127,9 +128,11 @@ def loaded_model(monkeypatch, families):
 
 @pytest.mark.asyncio
 async def test_qwen_image21_runs_generation_and_edit_on_autoscaled_replica(
-    loaded_model,
+    loaded_model, monkeypatch
 ):
     model, calls = loaded_model
+    # Keep process-wide GC and device cleanup out of the fake pipeline's queue deadline.
+    monkeypatch.setattr(model, "_release_after", nullcontext)
     actor = ModelActor(
         "supervisor",
         "worker",

@@ -661,3 +661,60 @@ def test_argument_stream_keeps_literal_call_markers_in_json(second_call, begin):
             assert not stream.incomplete, split
     finally:
         request_tools_var.reset(token)
+
+
+@pytest.mark.parametrize(
+    "name,payload",
+    [
+        ("f", "[1, 2]"),
+        ("f", '"hi"'),
+        ("f", "42"),
+        ("f", "null"),
+        ("f", "true"),
+        ("", "{}"),
+        ("   ", "{}"),
+    ],
+)
+def test_non_object_arguments_and_empty_names_are_rejected(name, payload):
+    from ...utils import ChatModelMixin
+
+    parser = DeepseekV3_1ToolParser()
+    bad_call = f"<｜tool▁call▁begin｜>{name}<｜tool▁sep｜>{payload}<｜tool▁call▁end｜>"
+    expected_bad_call = (
+        f"<｜tool▁call▁begin｜>{name.strip()}<｜tool▁sep｜>{payload}<｜tool▁call▁end｜>"
+    )
+    text = f"<｜tool▁calls▁begin｜>{bad_call}<｜tool▁calls▁end｜>"
+
+    assert parser.extract_tool_calls(text) == [(expected_bad_call, None, None)]
+    assert parser.extract_tool_calls_streaming([""], text, text) is None
+    assert parser.flush_streaming_tool_calls(text, "stop") == []
+
+    sibling = (
+        f"<｜tool▁calls▁begin｜>{bad_call}"
+        f'{_weather_call("上海")}<｜tool▁calls▁end｜>'
+    )
+    assert parser.extract_tool_calls(sibling) == [
+        (expected_bad_call, None, None),
+        (None, "weather", {"city": "上海"}),
+    ]
+    assert _stream_tool_calls([sibling]) == [(None, "weather", {"city": "上海"})]
+
+    model = ChatModelMixin()
+    model.tool_parser = DeepseekV3_1ToolParser()
+    model.reasoning_parser = None
+    model.model_family = None
+    model.model_uid = "test-model"
+    choice = model._post_process_completion(
+        None,
+        "test-model",
+        {
+            "id": "test",
+            "object": "text_completion",
+            "created": 0,
+            "model": "test-model",
+            "choices": [{"index": 0, "text": text, "finish_reason": "stop"}],
+        },
+    )["choices"][0]
+    assert choice["message"]["tool_calls"] == []
+    assert choice["message"]["content"] == text
+    assert choice["finish_reason"] == "stop"

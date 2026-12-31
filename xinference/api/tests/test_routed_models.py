@@ -20,7 +20,7 @@ from xinference.api.routers.providers import commit_local_claim
 from xinference.api.tests import test_gateway
 from xinference.api.tests.test_gateway import BODY, UID, client_for
 from xinference.api.utils import invalidate_model_not_found_cache
-from xinference.core.exceptions import ModelNotReadyError
+from xinference.core.exceptions import ModelNotReadyError, PrefillRedirect
 
 pytestmark = pytest.mark.asyncio
 config = test_gateway.config
@@ -396,7 +396,39 @@ async def test_metadata_failure_before_dispatch(observed, caplog, stage, failure
         )
 
 
-async def test_reselect_local_sibling_before_external_fallback(routing):
+async def test_routed_prefill_handoff_stays_on_selected_model(observed, monkeypatch):
+    monkeypatch.setenv("XINFERENCE_XL_PREFILL_ROUTING", "1")
+    monkeypatch.setenv("XINFERENCE_XL_PREFILL_RESELECT", "1")
+    api, app, supervisor, first, _ = observed
+    first.is_vllm_backend.return_value = True
+    first.preflight_multimodal_request.return_value = {}
+    sibling = AsyncMock(uid=b"local-1")
+    sibling.chat.return_value = b'{"choices":[]}'
+    first.chat.side_effect = PrefillRedirect(sibling, "pr-sibling")
+    supervisor.get_chat_model.return_value = (first, True, False)
+    async with client_for(app) as client:
+        await create(client, fallback_on_overload=True)
+        response = await client.post(
+            CHAT,
+            json={**PAYLOAD, "messages": [{"role": "user", "content": "x" * 9000}]},
+        )
+    assert response.status_code == 200
+    assert response.headers["x-xinference-router-backend"] == "local"
+    assert response.headers["x-xinference-router-attempts"] == "1"
+    supervisor.get_chat_model.assert_awaited_once()
+    selection = supervisor.get_chat_model.await_args
+    options = selection.kwargs["routing_request"]
+    assert options["allow_prefill_reselect"] and options["check_capacity"]
+    assert first.chat.await_args.kwargs["_chat_reservation_id"] == selection.args[2]
+    assert sibling.chat.await_args.kwargs["_chat_reservation_id"] == "pr-sibling"
+    api._gateway_client.send.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "options",
+    [{"routing_key": "abc"}, {"messages": [{"role": "user", "content": "x" * 9000}]}],
+)
+async def test_reselect_local_sibling_before_external_fallback(routing, options):
     api, app, supervisor, first = routing
     sibling = AsyncMock(uid=b"local-1")
     sibling.is_vllm_backend.return_value = False
@@ -408,11 +440,13 @@ async def test_reselect_local_sibling_before_external_fallback(routing):
     ]
     async with client_for(app) as client:
         await create(client)
-        response = await client.post(CHAT, json={**PAYLOAD, "routing_key": "abc"})
+        response = await client.post(CHAT, json={**PAYLOAD, **options})
         assert response.status_code == 200
         initial, retry = supervisor.get_chat_model.await_args_list
         assert initial.args[1] == retry.args[1]
         assert initial.args[2] != retry.args[2]
+        assert "prefix_hint" not in retry.kwargs["routing_request"]
+        assert "allow_prefill_reselect" not in retry.kwargs["routing_request"]
         first.release_chat_reservation.assert_awaited_once_with(initial.args[2])
         first.chat.assert_not_awaited()
         assert sibling.chat.await_args.kwargs["_chat_reservation_id"] == retry.args[2]

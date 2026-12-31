@@ -7,6 +7,7 @@
 
 import asyncio
 import sys
+import threading
 from contextlib import aclosing
 from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock, Mock
@@ -16,6 +17,7 @@ import pytest
 
 from ....core.exceptions import InvalidModelRequestError
 from ....core.realtime.protocol import RealtimeError, RealtimeLimits
+from .. import cohere_transcribe_vllm
 from ..native_async import NativeAsyncAudioModel
 from ..vllm import PCM_FORMAT, VLLMASRSession, VLLMQwen3ASRModel, _DecodeJob
 from ..vllm_omni import VLLMOmniTTSModel
@@ -242,8 +244,92 @@ async def test_asr_odd_final_pcm_and_invalid_options():
 def native_modules(monkeypatch):
     monkeypatch.setitem(sys.modules, "vllm", NS(SamplingParams=lambda **kw: NS(**kw)))
     monkeypatch.setitem(
-        sys.modules, "vllm.sampling_params", NS(RequestOutputKind=NS(DELTA="delta"))
+        sys.modules,
+        "vllm.sampling_params",
+        NS(RequestOutputKind=NS(DELTA="delta", FINAL_ONLY="final")),
     )
+
+
+@pytest.mark.parametrize("cancel_running", [False, True])
+async def test_cohere_word_alignment_cancellation(
+    monkeypatch, native_modules, cancel_running
+):
+    monkeypatch.setitem(
+        sys.modules, "vllm.config.speech_to_text", NS(SpeechToTextParams=NS)
+    )
+    monkeypatch.setitem(sys.modules, "vllm.multimodal.audio", NS(split_audio=Mock()))
+    monkeypatch.setattr(
+        cohere_transcribe_vllm, "decode_audio", lambda audio, rate: [0.0]
+    )
+    model = cohere_transcribe_vllm.VLLMCohereTranscribeModel("asr", ".", NS())
+    model._stt_config = NS(sample_rate=1, max_audio_clip_s=None)
+    decoded = asyncio.Queue()
+
+    async def generate(*, prompt, **kwargs):
+        yield NS(outputs=[NS(text=prompt["text"], finish_reason="stop")])
+
+    def post_process(text, config):
+        decoded.put_nowait(text)
+        return text
+
+    model._engine = NS(generate=generate, model_config=NS(max_model_len=512))
+    model._asr_class = NS(
+        get_generation_prompt=lambda p: {
+            "prompt_token_ids": [],
+            "text": p.request_prompt,
+        },
+        validate_language=lambda lang: lang,
+        post_process_output=post_process,
+        no_space_languages=set(),
+    )
+    entered, release = threading.Event(), threading.Event()
+    calls = []
+
+    def align(chunk, text, language):
+        calls.append(text)
+        if text == "first":
+            entered.set()
+            assert release.wait(10)
+        return [{"text": text, "timestamp": (0, 1)}]
+
+    model._aligner = align
+
+    async def submit(text):
+        task = asyncio.create_task(
+            model.async_transcriptions(
+                b"audio",
+                prompt=text,
+                response_format="verbose_json",
+                timestamp_granularities=["word"],
+            )
+        )
+        # Post-processing and joining the alignment queue have no await between them.
+        assert await asyncio.wait_for(decoded.get(), 2) == text
+        return task
+
+    first = await submit("first")
+    try:
+        assert await asyncio.to_thread(entered.wait, 2)
+        queued = await submit("cancelled")
+        queued.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(queued, 2)
+        if cancel_running:
+            first.cancel()
+            await asyncio.sleep(0)
+            first.cancel()
+        last = await submit("last")
+        assert not first.done()
+        assert calls == ["first"]
+    finally:
+        release.set()
+    if cancel_running:
+        with pytest.raises(asyncio.CancelledError):
+            await first
+    else:
+        assert (await first)["text"] == "first"
+    assert (await asyncio.wait_for(last, 2))["words"][0]["word"] == "last"
+    assert calls == ["first", "last"]
 
 
 async def test_asr_native_prompt_contract(native_modules):
