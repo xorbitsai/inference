@@ -226,7 +226,7 @@ Measure repeated-prefix TTFT against local prefill on the receiving engine. CPU 
 Storage backends
 ----------------
 
-For scale-in with either backend, use vLLM 0.34.x for Qwen3.5, Qwen3.6 and
+For scale-in with either backend, use vLLM 0.34.x or 0.35.0 for Qwen3.5, Qwen3.6 and
 Qwen3.8 (including Flash-Next), and vLLM 0.36.0 for Qwen4-35B-A3B. Check the
 model environment version before launch. Enable hybrid KV cache management
 and prefix caching. Set ``language_model_only=True`` for multimodal checkpoints.
@@ -234,7 +234,7 @@ Xavier preserves attention KV and aligned recurrent states, including the
 convolution state and indexer data where present. A missing state prevents
 reuse at that boundary.
 
-During scale-in, vLLM 0.34.x uses either backend to preserve DeepSeek-V4.1 Flash
+During scale-in, vLLM 0.34.x or 0.35.0 uses either backend to preserve DeepSeek-V4.1 Flash
 and GLM-5.3 prefixes, including indexer data. Each pipeline stage must
 contain at least one layer whose KV blocks support prefix caching.
 Xavier reserves complete blocks
@@ -252,7 +252,7 @@ TRT-LLM and MLX. For fixed vLLM replicas, ``xavier_gpu_cache_bytes`` controls GP
 history. Budget separately for weights, engine KV pools and transfers.
 
 With a replica policy that supports Xavier handoff, set ``enable_xavier=True`` on
-vLLM 0.34.x (0.36.0 for Qwen4). Each replica must use one Worker and the same
+vLLM 0.34.x or 0.35.0 (0.36.0 for Qwen4). Each replica must use one Worker and the same
 checkpoint and KV layout. TP and PP are supported. ``xavier_cache_bytes`` defaults
 to 512 MiB for the shared CPU cache plus the same staging space per replica.
 Before scale-in, Xavier reserves space for all reusable GPU blocks. If they cannot
@@ -299,7 +299,7 @@ Ordinary deployments support one or more replicas of the same engine and retain 
 
 A single non-recurrent vLLM replica with tensor parallelism and ``xavier_gpu_cache_bytes`` unset can restore its own LMCache snapshots. With vLLM >= ``0.34.0``, these replicas also support pipeline parallelism with DP=PCP=DCP=1. A prefix becomes reusable when every TP rank in every pipeline stage has stored its shard.
 
-For an autoscaled vLLM deployment, supply the ``autoscaling`` policy alongside ``enable_xavier=True`` and the LMCache settings above. Use a single Supervisor or a controller that explicitly supports recovering the shared cache service after failover. Manual failover (``HA_MODE=controlled``) cannot recover this service and is unsupported. This mode requires a replica policy provider with Xavier scale-in handoff support, vLLM 0.34.x (0.36.0 for Qwen4), and one worker per replica with the native vLLM executor. Each replica writes prefix blocks through vLLM offload to the same storage actor, including when the replicas run on different machines. Install LMCache >= ``0.5.9`` and < ``0.6`` on the model-service or supervisor host. The filesystem budget and path belong to that storage host. Replicas must load matching checkpoint assets and use the same KV layout. Their local paths can differ. On each model Worker, allow about ``cpu_bytes`` of ``/dev/shm`` per replica for vLLM staging, in addition to other shared memory use. Include replicas added during scale-out. This budget is separate from LMCache memory on the storage host.
+For an autoscaled vLLM deployment, supply the ``autoscaling`` policy alongside ``enable_xavier=True`` and the LMCache settings above. Use a single Supervisor or a controller that explicitly supports recovering the shared cache service after failover. Manual failover (``HA_MODE=controlled``) cannot recover this service and is unsupported. This mode requires a replica policy provider with Xavier scale-in handoff support, vLLM 0.34.x or 0.35.0 (0.36.0 for Qwen4), and one worker per replica with the native vLLM executor. Each replica writes prefix blocks through vLLM offload to the same storage actor, including when the replicas run on different machines. Install LMCache >= ``0.5.9`` and < ``0.6`` on the model-service or supervisor host. The filesystem budget and path belong to that storage host. Replicas must load matching checkpoint assets and use the same KV layout. Their local paths can differ. On each model Worker, allow about ``cpu_bytes`` of ``/dev/shm`` per replica for vLLM staging, in addition to other shared memory use. Include replicas added during scale-out. This budget is separate from LMCache memory on the storage host.
 
 For Xavier scale-in with LMCache, the replica policy provider must set ``SUPPORTS_XAVIER_SCALE_IN = True``. If a Supervisor authority is configured, it must also set ``supports_model_service_recovery = True`` and be able to restore the shared cache service after failover. The authority must implement ``destroy_model_service(ref)`` and reject stale sessions when destroying the cache.
 

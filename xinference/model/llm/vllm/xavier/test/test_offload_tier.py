@@ -162,7 +162,7 @@ def test_scale_in_storage_rejection_exhausts_its_budget(offload_runtime, monkeyp
 def _scale_in_module(*, legacy_groups=False):
     installed = Version(pytest.importorskip("vllm").__version__)
     if installed.release[:2] != (0, 34) and (
-        legacy_groups or installed.public != "0.36.0"
+        legacy_groups or installed.public not in ("0.35.0", "0.36.0")
     ):
         pytest.skip("requires a compatible vLLM replica handoff API")
     from .. import scale_in
@@ -359,8 +359,9 @@ def test_scale_in_qwen_group_boundaries():
 
 
 def test_scale_in_qwen4_mixed_attention_group():
-    if Version(pytest.importorskip("vllm").__version__).public != "0.36.0":
-        pytest.skip("Qwen4 uses the vLLM 0.36.0 group API")
+    version = Version(pytest.importorskip("vllm").__version__).public
+    if version not in ("0.35.0", "0.36.0"):
+        pytest.skip("requires per-layer cache groups")
     import torch
     from vllm.v1.kv_cache_interface import KVCacheGroup, SparseCacheRole
 
@@ -381,6 +382,10 @@ def test_scale_in_qwen4_mixed_attention_group():
     params = dict(block_size=64, num_kv_heads=1, head_size=128, dtype=torch.bfloat16)
     full = scale_in.FullAttentionManager.layer_config
     kv = full(scale_in.AttentionSpec(**params))
+    qsa = full(scale_in.AttentionSpec(**params, cache_role=SparseCacheRole.SPARSE))
+    scratch = scale_in.CircularBufferManager.layer_config(
+        scale_in.AttentionSpec(**params)
+    )
     index = full(
         scale_in.MLAAttentionSpec(
             **params, tokens_per_state=4, cache_role=SparseCacheRole.INDEXER
@@ -389,11 +394,21 @@ def test_scale_in_qwen4_mixed_attention_group():
     groups = [
         recurrent(backend.GDN_ATTN),
         recurrent(backend.SHORT_CONV, replicated=True),
-        KVCacheGroup.from_layers({"attention": kv, "indexer": index}),
+        KVCacheGroup.from_layers({"scratch": scratch}),
+        KVCacheGroup.from_layers({"attention": qsa, "indexer": index}),
     ]
     cache = SimpleNamespace(kv_cache_groups=groups)
-    arch = "Qwen4MoeForConditionalGeneration"
-    assert scale_in._handoff_groups(arch, cache, 64) == {0: 64, 1: 64, 2: 64}
+    if version == "0.35.0":
+        arch = "Qwen4ExpForConditionalGeneration"
+        hybrid = SimpleNamespace(
+            kv_cache_groups=[groups[0], KVCacheGroup.from_layers({"attention": kv})]
+        )
+        assert scale_in._handoff_groups(
+            "Qwen3_5ForConditionalGeneration", hybrid, 64
+        ) == {0: 64, 1: 64}
+    else:
+        arch = "Qwen4MoeForConditionalGeneration"
+    assert scale_in._handoff_groups(arch, cache, 64) == {0: 64, 1: 64, 3: 64}
     groups[-1] = KVCacheGroup.from_layers({"attention": kv})
     with pytest.raises(ValueError, match="Incomplete"):
         scale_in._handoff_groups(arch, cache, 64)
@@ -402,11 +417,70 @@ def test_scale_in_qwen4_mixed_attention_group():
         scale_in._handoff_groups(arch, cache, 64)
 
 
-def test_scale_in_sparse_group_boundaries(monkeypatch):
+def test_scale_in_per_layer_attention_groups():
+    if Version(pytest.importorskip("vllm").__version__).public != "0.35.0":
+        pytest.skip("requires the vLLM 0.35.0 cache group API")
+    import torch
+    from vllm.v1.kv_cache_interface import KVCacheGroup, SparseCacheRole
+
+    from .. import scale_in
+
+    def handoff(arch, *groups, size=64):
+        return scale_in._handoff_groups(
+            arch, SimpleNamespace(kv_cache_groups=groups), size
+        )
+
+    common = dict(num_kv_heads=1, head_size=128, dtype=torch.bfloat16)
+    group = KVCacheGroup.from_layers
+    full = scale_in.FullAttentionManager.layer_config
+    mla = scale_in.MLAAttentionSpec
+    kv = full(scale_in.AttentionSpec(block_size=64, **common))
+    dense = group({"kv": kv})
+    arch = "Qwen3ForCausalLM"
+    assert handoff(arch, dense) == {0: 64}
+    with pytest.raises(ValueError, match="full-attention"):
+        handoff(arch, dense, size=32)
+    with pytest.raises(ValueError, match="full-attention"):
+        handoff(arch, group({"kv": kv}, enable_kv_transfer=False))
+
+    glm = "GlmMoeDsaForCausalLM"
+    index = full(mla(block_size=64, cache_role=SparseCacheRole.INDEXER, **common))
+    sparse = full(mla(block_size=64, cache_role=SparseCacheRole.SPARSE, **common))
+    combined = group({"mla": sparse, "index": index})
+    assert handoff(glm, combined) == {0: 64}
+    # A projected stage can have only the index locally.
+    projected = group({"index": index}, unprojected_specs=combined.distinct_specs)
+    assert handoff(glm, projected) == {0: 64}
+    with pytest.raises(ValueError, match="Missing MLA"):
+        handoff(glm, group({"index": index}))
+    with pytest.raises(ValueError, match="Unsupported sparse"):
+        handoff(glm, group({"mla": sparse, "kv": kv}))
+    with pytest.raises(ValueError, match="Unsupported sparse"):
+        handoff(glm, group({"mla": sparse}, host_resident=True))
+
+    v41 = "DeepseekV41ForCausalLM"
+    scratch = group(
+        {
+            "scratch": scale_in.CircularBufferManager.layer_config(
+                scale_in.AttentionSpec(block_size=8, **common)
+            )
+        }
+    )
+    compressed = group({"mla": full(mla(block_size=64, tokens_per_state=2, **common))})
+    for replay, expected in [(True, {2: 64}), (False, {1: 32, 2: 64})]:
+        layer = scale_in.SlidingWindowManager.layer_config(
+            mla(block_size=32, **common), sliding_window=128, bounded_replay=replay
+        )
+        assert (
+            handoff(v41, scratch, group({"window": layer}), compressed, size=32)
+            == expected
+        )
+
+
+def test_scale_in_sparse_group_boundaries():
     scale_in = _scale_in_module(legacy_groups=True)
     import torch
     from vllm.v1.kv_cache_interface import KVCacheGroupSpec, SparseCacheRole
-    from vllm.v1.kv_offload.base import make_offload_key
 
     common = dict(num_kv_heads=1, head_size=128, dtype=torch.uint8)
     window = scale_in.SlidingWindowMLASpec(block_size=32, sliding_window=128, **common)
@@ -450,6 +524,12 @@ def test_scale_in_sparse_group_boundaries(monkeypatch):
     with pytest.raises(ValueError, match="Unsupported sparse"):
         scale_in._handoff_groups("GlmMoeDsaForCausalLM", glm, 32)
 
+
+def test_scale_in_sparse_block_selection(monkeypatch):
+    scale_in = _scale_in_module()
+    from vllm.v1.kv_offload.base import make_offload_key
+
+    sizes = {1: 32, 2: 64}
     # The same prefix has two different group keys. A partial compressed
     # page also ends on a hash boundary, but cannot back a 64-token hit.
     keys = [make_offload_key(b"prefix", i) for i in sizes]
@@ -559,7 +639,7 @@ def test_scale_in_tiering_slot_width(slot_bytes):
     ],
 )
 def test_scale_in_sparse_pp_staging(monkeypatch, architecture):
-    scale_in = _scale_in_module(legacy_groups=True)
+    scale_in = _scale_in_module()
     from vllm.v1.kv_offload.factory import OffloadingSpecFactory
 
     def rank():

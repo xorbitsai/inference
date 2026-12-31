@@ -578,6 +578,9 @@ def hybrid_prefix_config():
     [
         ("0.34.0", None),
         ("0.34.0", "Qwen3_5ForConditionalGeneration"),
+        ("0.35.0", None),
+        ("0.35.0+cu130", "Qwen3_5ForConditionalGeneration"),
+        ("0.35.0", "Qwen4ExpForConditionalGeneration"),
         ("0.36.0+cu130", "Qwen4MoeForConditionalGeneration"),
     ],
 )
@@ -645,7 +648,14 @@ def test_replica_handoff_uses_only_shared_offload(
             "Qwen4ExpForConditionalGeneration",
             True,
             {},
-            r"requires Qwen4MoeForConditionalGeneration .*Qwen4-35B-A3B.*0\.34\.x",
+            r"Qwen4MoeForConditionalGeneration .*Qwen4-35B-A3B.*0\.35\.0",
+        ),
+        (
+            "0.35.0",
+            "Qwen4MoeForConditionalGeneration",
+            True,
+            {},
+            r"Qwen4-35B-A3B.*requires vLLM 0\.36\.0",
         ),
         ("0.34.0", "Qwen3_5MoeForCausalLM", False, {}, "language_model_only"),
         (
@@ -732,14 +742,15 @@ def test_scale_in_checkpoint_identity_survives_local_path_changes(
 @pytest.mark.parametrize(
     "vllm_version, overrides, error",
     [
-        ("0.31.0", {}, "requires vLLM >= 0.34.0"),
-        ("0.33.0", {}, "requires vLLM >= 0.34.0"),
+        ("0.31.0", {}, "requires vLLM 0.34.x"),
+        ("0.33.0", {}, "requires vLLM 0.34.x"),
         (
-            "0.35.0",
+            "0.35.1",
             {},
-            r"0\.34\.0, < 0\.35 or vLLM 0\.36\.0 for Qwen4MoeForConditionalGeneration",
+            r"0\.34\.x or 0\.35\.0 .*0\.36\.0 for Qwen4MoeForConditionalGeneration",
         ),
-        ("0.35.0rc1", {}, "requires vLLM >= 0.34.0, < 0.35"),
+        ("0.35.0rc1", {}, "requires vLLM 0.34.x"),
+        ("0.36.1", {}, "requires vLLM 0.34.x"),
         ("0.34.0", {"enable_prefix_caching": False}, "requires prefix caching"),
         ("0.34.0", {"data_parallel_size": 2}, "DP=PCP=DCP=1"),
         ("0.34.0", {"prefix_caching_hash_algo": "xxhash"}, "sha256 or sha256_cbor"),

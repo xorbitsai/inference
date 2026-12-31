@@ -196,10 +196,11 @@ class XavierEngine:
         ):
             raise ValueError("Replica KV handoff requires the native vLLM executor")
         qwen4_runtime = version.parse(VLLM_VERSION).public == _QWEN4_HANDOFF_VERSION
-        if qwen4_runtime and model_config.architecture != QWEN4_MOE_ARCHITECTURE:
+        if qwen4_runtime != (model_config.architecture == QWEN4_MOE_ARCHITECTURE):
             raise ValueError(
-                f"Replica KV handoff on vLLM {_QWEN4_HANDOFF_VERSION} requires "
-                f"{_QWEN4_HANDOFF_MODEL}. Use vLLM 0.34.x for other supported models."
+                f"Replica KV handoff for {_QWEN4_HANDOFF_MODEL} requires "
+                f"vLLM {_QWEN4_HANDOFF_VERSION}. Other supported models "
+                "require vLLM 0.34.x or 0.35.0."
             )
         scale_in = import_module(f"{__package__}.scale_in")
         if model_config.is_hybrid:
@@ -598,14 +599,15 @@ class XavierEngine:
         ):
             raise RuntimeError("Xavier GPU transfer requires vLLM >= 0.21.0")
         if uses_replica_handoff(xavier_config):
-            # Qwen4 uses the new per-layer KV API in its pinned release.
+            # vLLM 0.35 introduced per-layer KV specs. The 0.36 path remains
+            # specific to the pinned Qwen4 release.
             installed = version.parse(VLLM_VERSION)
-            if installed.public != _QWEN4_HANDOFF_VERSION and (
+            if installed.public not in ("0.35.0", _QWEN4_HANDOFF_VERSION) and (
                 installed < version.parse("0.34.0") or installed.release[:2] != (0, 34)
             ):
                 raise ValueError(
-                    "Replica KV handoff requires vLLM >= 0.34.0, < 0.35 or "
-                    f"vLLM {_QWEN4_HANDOFF_VERSION} for {_QWEN4_HANDOFF_MODEL} only"
+                    "Replica KV handoff requires vLLM 0.34.x or 0.35.0 "
+                    f"(vLLM {_QWEN4_HANDOFF_VERSION} for {_QWEN4_HANDOFF_MODEL} only)"
                 )
         if (
             xavier_config
