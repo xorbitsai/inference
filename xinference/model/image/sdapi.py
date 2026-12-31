@@ -207,6 +207,11 @@ class SDAPIDiffusionModelMixin:
         kwargs["progressor"] = params.get("progressor") or _NoProgress()
         if sd_type == "txt2img":
             method = self.text_to_image
+            batch_size = params.get("batch_size") or 1
+            n_iter = params.get("n_iter") or 1
+            if batch_size < 1 or n_iter < 1:
+                raise ValueError("batch_size and n_iter must be positive")
+            kwargs["n"] = batch_size * n_iter
         else:
             images = [
                 self._decode_b64_img(value) for value in params.get("init_images", [])
