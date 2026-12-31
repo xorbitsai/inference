@@ -2505,7 +2505,11 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
     def _warn_ignored_params(self, args, kwargs) -> None:
         warn = getattr(self._model, "warn_ignored_params", None)
         if warn is not None:
-            warn(args[0] if args else kwargs.get("generate_config"))
+            config = dict((args[0] if args else kwargs.get("generate_config")) or {})
+            # The completions schema drops response_format, so check the raw value.
+            raw_params = kwargs.get("raw_params") or {}
+            config.setdefault("response_format", raw_params.get("response_format"))
+            warn(config)
 
     def _get_async_request_id(self, args: tuple, kwargs: dict) -> str:
         if "request_id" in kwargs:

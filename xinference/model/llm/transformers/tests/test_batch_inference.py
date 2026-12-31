@@ -946,3 +946,42 @@ async def test_ignored_params_warn_for_overriding_models(
         "seed",
         "presence_penalty",
     ]
+
+
+@pytest.mark.asyncio
+async def test_ignored_response_format_warns_for_completions(monkeypatch, tmp_path):
+    from .....api.restful_api import RESTfulAPI
+    from ..core import PytorchModel
+
+    model = _load_token_stream_model(
+        monkeypatch, tmp_path, PytorchModel, {}, load=False
+    )
+    generate = AsyncMock(return_value="{}")
+    monkeypatch.setattr(model, "generate", generate)
+    actor, warning = _model_actor(monkeypatch, model)
+    ref = SimpleNamespace(
+        uid=b"m-0",
+        is_vllm_backend=AsyncMock(return_value=False),
+        generate=actor.generate,
+    )
+    supervisor = SimpleNamespace(
+        get_model=AsyncMock(return_value=ref),
+        describe_model=AsyncMock(return_value={"model_engine": "transformers"}),
+    )
+    api = object.__new__(RESTfulAPI)
+    api._get_supervisor_ref = AsyncMock(return_value=supervisor)
+    api._set_trace_model = api._set_trace_model_type = Mock()
+    api._check_model_access = Mock()
+    api._report_error_event = AsyncMock()
+
+    counts = []
+    for kind in ("text", "json_object", "json_object"):
+        body = {"model": "m", "prompt": "hi", "response_format": {"type": kind}}
+        request = SimpleNamespace(
+            json=AsyncMock(return_value=body), headers={}, state=SimpleNamespace()
+        )
+        await api.create_completion(request)
+        assert "response_format" not in generate.await_args.args[1]
+        counts.append(warning.call_count)
+    assert counts == [0, 1, 1]
+    assert warning.call_args.args[-1] == "response_format"
