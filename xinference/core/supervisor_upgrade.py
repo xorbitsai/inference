@@ -54,6 +54,7 @@ DRAIN_CALLBACKS = {
     "get_worker_resource_policy",
     "worker_handoff_protocol",
     "can_recover_model",
+    "claim_lost_replica",
     "mark_replica_dead",
     "register_pd_replica",
     "unregister_pd_replica",
@@ -216,6 +217,8 @@ ROUTING_FIELDS = (
     "_collective_manager_mapping",
     "_model_reload_status",
     "_unexpected_down_replicas",
+    "_lost_replica_workers",
+    "_recovering_replicas",
     "_autostart_model_states",
     "_token_router_runtime_cursors",
     "_worker_status",
@@ -461,8 +464,13 @@ class SupervisorUpgradeState:
             info = owner._model_uid_to_replica_info.get(uid)
             if info is not None:
                 info.prefill_routing = True
-        # Protocol-v1 Supervisors predating P-side history omit this new field.
-        routes = {"_xavier_history_mapping": {}, **snapshot["routes"]}
+        # Older protocol-v1 Supervisors omit these newer fields.
+        routes = {
+            "_xavier_history_mapping": {},
+            "_lost_replica_workers": {},
+            "_recovering_replicas": {},
+            **snapshot["routes"],
+        }
         for name in ROUTING_FIELDS:
             setattr(owner, name, routes[name])
         owner._token_router_registry._instances = snapshot["router_instances"]

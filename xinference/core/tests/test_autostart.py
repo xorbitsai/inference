@@ -616,6 +616,21 @@ async def test_autostart_waits_for_unfinished_replica_drain(drain_status):
     assert "r1 of model uid-1 has not finished" in state["message"]
 
 
+@pytest.mark.asyncio
+async def test_autostart_waits_for_model_recovery():
+    supervisor = _DummyAutostartRunner(model_status=None, attempts=1)
+    supervisor._recovering_replicas = {("uid-1", 0): "worker-1"}
+    supervisor._worker_address_to_worker = {"worker-1": MagicMock()}
+    launch = {"model_name": "llama", "model_uid": "uid-1"}
+
+    assert await supervisor._autostart_one_model({"launch": launch}) == 30
+
+    assert supervisor.launched == []
+    state = supervisor._autostart_model_states["uid-1"]
+    assert state["status"] == "waiting_model"
+    assert state["attempts"] == 1
+
+
 class _DummyReplicaDeathSupervisor:
     mark_replica_dead = SupervisorActor.mark_replica_dead
     _clear_replica_model_gpu_memory = SupervisorActor._clear_replica_model_gpu_memory
@@ -732,6 +747,7 @@ class _DummyDeadWorkerSupervisor:
     _remove_worker_from_replica_mappings = (
         SupervisorActor._remove_worker_from_replica_mappings
     )
+    _finish_worker_recovery = SupervisorActor._finish_worker_recovery
     _handle_dead_worker = SupervisorActor._handle_dead_worker
     _check_dead_nodes = SupervisorActor._check_dead_nodes
 
@@ -763,6 +779,8 @@ class _DummyDeadWorkerSupervisor:
             "uid-1": ReplicaInfo(replica=1, scheduler=iter([]), active_replica_ids=[0])
         }
         self._unexpected_down_replicas: dict = {}
+        self._lost_replica_workers: dict = {}
+        self._recovering_replicas: dict = {}
         self._status_guard_ref = MagicMock()
         self._status_guard_ref.get_instance_info = AsyncMock(return_value=[])
         self._status_guard_ref.update_replica_status = AsyncMock()

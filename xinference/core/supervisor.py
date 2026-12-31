@@ -754,6 +754,10 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         # get_cluster_metrics_data() and translated into the
         # xinference:model_unexpected_termination gauge in the API process.
         self._unexpected_down_replicas: Dict[Tuple[str, int], str] = {}
+        # Address of the Worker that lost each of them, and of the restarted
+        # Worker that is loading one again (see claim_lost_replica).
+        self._lost_replica_workers: Dict[Tuple[str, int], str] = {}
+        self._recovering_replicas: Dict[Tuple[str, int], str] = {}
         self._replica_autoscalers: Dict[str, Any] = {}
         self._retired_xavier_models: Set[str] = set()
         # None withholds a full service graph. A replica ID marks a staged
@@ -1257,7 +1261,9 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 if not isinstance(worker_refs, (list, tuple)):
                     worker_refs = [worker_refs]
                 if any(wr.address == worker_address for wr in worker_refs):
-                    self._unexpected_down_replicas[(base_uid, replica_idx)] = m_name
+                    key = (base_uid, replica_idx)
+                    self._unexpected_down_replicas[key] = m_name
+                    self._lost_replica_workers[key] = worker_address
         if collected:
             logger.warning(
                 "Replicas down due to worker failure. worker: %s, replicas: %s",
@@ -1388,6 +1394,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 and base_uid not in self._model_uid_to_replica_info
             ):
                 await self._cleanup_distributed_actors(base_uid)
+        base_uids_affected |= self._finish_worker_recovery(worker_address)
         if reconcile_models is None:
             await self._reconcile_affected_model_statuses(base_uids_affected)
         else:
@@ -1410,6 +1417,50 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             for key, name in self._unexpected_down_replicas.items()
             if key[0] != model_uid
         }
+
+    def claim_lost_replica(self, worker_address: str, replica_model_uid: str) -> bool:
+        """Let a restarted Worker load a replica again that it lost.
+
+        The model UID stays reserved until the Worker registers what it has
+        loaded, or is gone. The Worker asks again before it registers, because
+        the model may have been deleted meanwhile.
+        """
+        if replica_model_uid in self._replica_model_uid_to_worker:
+            return self.can_recover_model(worker_address, replica_model_uid)
+        key = self._get_model_uid_and_replica_index(replica_model_uid)
+        if key is None or key not in self._unexpected_down_replicas:
+            return False
+        if self._recovering_replicas.get(key) == worker_address:
+            return True
+        if (
+            # The model was launched again later and lost by another Worker.
+            self._lost_replica_workers.get(key) != worker_address
+            # Autostart relaunches its own models, and a first launch that
+            # never finished was already reported as failed.
+            or key[0] in self._autostart_model_states
+            or key[0] in self._initial_model_launches
+        ):
+            return False
+        self._recovering_replicas[key] = worker_address
+        return True
+
+    def _check_model_not_recovering(self, model_uid: str) -> None:
+        for (uid, _), address in getattr(self, "_recovering_replicas", {}).items():
+            if uid == model_uid and address in self._worker_address_to_worker:
+                raise ValueError(
+                    f"Model is being recovered on worker {address}, uid: {model_uid}"
+                )
+
+    def _finish_worker_recovery(self, worker_address: str) -> Set[str]:
+        """Release the claims of a Worker and return their model UIDs."""
+        finished = [
+            key
+            for key, address in self._recovering_replicas.items()
+            if address == worker_address
+        ]
+        for key in finished:
+            del self._recovering_replicas[key]
+        return {model_uid for model_uid, _ in finished}
 
     def _rebuild_worker_replica_state(
         self,
@@ -2348,6 +2399,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
 
         try:
             SupervisorActor._check_manual_drain_released(self, model_uid)
+            SupervisorActor._check_model_not_recovering(self, model_uid)
         except ValueError as error:
             # Wait without spending the retry budget; the drain's cleanup
             # schedules Autostart again once it finishes.
@@ -6265,6 +6317,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         ):
             raise ValueError(f"Model is already in the model list, uid: {model_uid}")
         SupervisorActor._check_manual_drain_released(self, model_uid)
+        SupervisorActor._check_model_not_recovering(self, model_uid)
         # Set replica info first for exception handler to terminate model.
         replica_info = self._build_replica_info(replica)
         replica_info.prefill_routing = prefill_routing_enabled(
@@ -6516,6 +6569,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         ):
             raise ValueError(f"Model is already in the model list, uid: {model_uid}")
         SupervisorActor._check_manual_drain_released(self, model_uid)
+        SupervisorActor._check_model_not_recovering(self, model_uid)
 
         # Set replica info first for exception handler to terminate model.
         info = self._build_replica_info(replica)
@@ -7688,6 +7742,10 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
 
         replica_info = self._model_uid_to_replica_info.get(model_uid, None)
         if replica_info is None:
+            # A restarted Worker must not bring back a model deleted meanwhile.
+            self._clear_unexpected_down_replicas(model_uid)
+            if any(uid == model_uid for uid, _ in self._recovering_replicas):
+                return
             if model_uid in getattr(self, "_retired_xavier_models", ()):
                 return
             autoscaler = getattr(self, "_replica_autoscalers", {}).pop(model_uid, None)
@@ -9803,6 +9861,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         ):
             return
         self._unexpected_down_replicas[(base_uid, replica_idx)] = m_name
+        # The Worker gave up on it, so nobody loads it again after a restart.
+        getattr(self, "_lost_replica_workers", {}).pop(parsed, None)
         logger.warning(
             "Replica down: worker exhausted auto-recover limit. "
             "model_uid: %s, model_name: %s, replica_index: %s",
@@ -12261,6 +12321,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         await self._rebuild_worker_status_guard_state(
             worker_address, normalized, superseded=superseded
         )
+        base_uids_affected |= self._finish_worker_recovery(worker_address)
         await self._reconcile_affected_model_statuses(
             base_uids_affected, superseded=superseded
         )
@@ -12347,7 +12408,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
     async def remove_worker(self, worker_address: str):
         # Records downed replicas + replica-level mapping cleanup + TERMINATED
         # for fully-gone models (graceful worker shutdown is the third path
-        # where models won't auto-recover and need redeploy).
+        # where models stay down until the worker returns or they are redeployed).
         await self._handle_dead_worker(worker_address)
 
         # Graceful shutdown acknowledges retirement. Health-check timeouts also

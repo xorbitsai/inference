@@ -2945,6 +2945,21 @@ async def test_interrupted_recovery_releases_guard_and_remains_retryable(monkeyp
 
 
 @pytest.mark.asyncio
+async def test_status_report_does_not_wait_for_startup_recovery(monkeypatch):
+    worker, _ = await _worker_with_recovery_fault(monkeypatch)
+    worker._pending_recovery_launch_args = {"n-rep0": {"model_uid": "n-rep0"}}
+    context = command(worker._control_fence.session).to_dict()
+
+    # The loop that sends the reports also sends the heartbeats.
+    async with worker._startup_recovery_lock:
+        await asyncio.wait_for(
+            worker.report_status(**{CONTROL_CONTEXT_KEY: context}), 2
+        )
+
+    assert "n-rep0" in worker._pending_recovery_launch_args
+
+
+@pytest.mark.asyncio
 async def test_recovery_without_control_fence_is_unchanged(monkeypatch):
     worker, evict = await _worker_with_recovery_fault(monkeypatch, configured=False)
     recover = AsyncMock()

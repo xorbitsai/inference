@@ -3108,6 +3108,17 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             # Do not crash the worker if supervisor is down, auto re-connect later
             logger.error(f"cannot connect to supervisor", exc_info=True)
 
+        # Start before the recovery: loading models can outlast the health check.
+        if not XINFERENCE_DISABLE_HEALTH_CHECK and not hasattr(self, "_isolation"):
+            from ..isolation import Isolation
+
+            # Run _periodical_report_status() in a dedicated thread.
+            self._isolation = Isolation(asyncio.new_event_loop(), threaded=True)
+            self._isolation.start()
+            self._report_future = asyncio.run_coroutine_threadsafe(
+                self._periodical_report_status(), loop=self._isolation.loop
+            )
+
         # §4.3: If connected as fresh worker, try to recover persisted models
         if recover and not self._model_uid_to_launch_args:
             if self._control_fence is not None:
@@ -3119,15 +3130,6 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 except Exception:
                     logger.error("Model recovery failed", exc_info=True)
 
-        if not XINFERENCE_DISABLE_HEALTH_CHECK and not hasattr(self, "_isolation"):
-            from ..isolation import Isolation
-
-            # Run _periodical_report_status() in a dedicated thread.
-            self._isolation = Isolation(asyncio.new_event_loop(), threaded=True)
-            self._isolation.start()
-            self._report_future = asyncio.run_coroutine_threadsafe(
-                self._periodical_report_status(), loop=self._isolation.loop
-            )
         logger.info(f"Xinference worker {self.address} started")
 
         # H1: asynchronously clean up vLLM GPU orphans left by a previous
@@ -3911,6 +3913,38 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             logger.warning("No supervisor ref available, skipping model recovery")
             return
 
+        async def claim(replica_uid: str, args: Dict[str, Any]) -> bool:
+            """Ask for a model that went down with the previous process."""
+            if (
+                (args.get("n_worker") or 1) > 1
+                or args.get("xavier_config")
+                or args.get("_xavier_cache_config")
+            ):
+                # One shard or cache-sharing replica cannot restore it alone.
+                return False
+            try:
+                return await supervisor_ref.claim_lost_replica(
+                    self.address, replica_uid
+                )
+            except AttributeError:
+                return False  # Older supervisors forget lost models.
+
+        async def register() -> None:
+            # Re-register with supervisor so recovered replicas are added
+            # to the routing table. Without this, models recovered on
+            # worker restart are invisible to the scheduler and the model
+            # disappears when the last pre-existing replica dies.
+            try:
+                self._registered = False
+                await self.get_supervisor_ref(add_worker=True)
+            except Exception:
+                logger.error(
+                    "Failed to re-register with supervisor after "
+                    "recovering %d model(s)",
+                    recovered,
+                    exc_info=True,
+                )
+
         recovered = 0
         skipped = 0
         failed = 0
@@ -3934,6 +3968,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 )
             )
         for saved_uid, saved_args in entries:
+            claimed = False
             model_uid, launch_args = saved_uid, saved_args.copy()
             if fence is not None:
                 await fence.checkpoint()
@@ -4006,6 +4041,10 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                             pending[saved_uid] = launch_args.copy()
                 if fence is not None:
                     await fence.checkpoint()
+                elif model_info is None:
+                    claimed = True  # Even if the answer gets lost.
+                    if await claim(model_uid, launch_args):
+                        model_info = {}
                 if model_info is None:
                     logger.info(
                         "Model %s no longer registered in supervisor, skipping recovery",
@@ -4056,7 +4095,17 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 await self.wait_for_load(model_uid)
                 if fence is not None:
                     await fence.checkpoint()
-                recovered += 1
+                if claimed and not await claim(model_uid, launch_args):
+                    logger.info(
+                        "Model %s was deleted or replaced meanwhile, stopping it",
+                        model_uid,
+                    )
+                    # Report nothing, the model may run on another worker now.
+                    model_ref = self._model_uid_to_model[model_uid]
+                    await self._terminate_model(model_uid, failed_launch_ref=model_ref)
+                    skipped += 1
+                else:
+                    recovered += 1
             except ControlSessionRejected:
                 # Keep this entry and all unattempted entries. Launch rollback
                 # must not delete their saved intent when authority changes.
@@ -4070,6 +4119,9 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 )
                 failed += 1
             pending.pop(saved_uid, None)
+            if claimed:
+                # Serve the model now, or let others launch it if it failed.
+                await register()
 
         logger.info(
             "Model recovery complete: recovered=%d, skipped=%d, failed=%d",
@@ -4080,21 +4132,8 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         # Update persisted file to reflect current state
         self._persist_launch_args()
 
-        # Re-register with supervisor so recovered replicas are added
-        # to the routing table. Without this, models recovered on
-        # worker restart are invisible to the scheduler and the model
-        # disappears when the last pre-existing replica dies.
         if recovered > 0:
-            try:
-                self._registered = False
-                await self.get_supervisor_ref(add_worker=True)
-            except Exception:
-                logger.error(
-                    "Failed to re-register with supervisor after "
-                    "recovering %d model(s)",
-                    recovered,
-                    exc_info=True,
-                )
+            await register()
 
     @log_sync(logger=logger)
     def get_model_count(self) -> int:
@@ -10515,7 +10554,11 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 status,
                 add_worker=True,
             )
-        if getattr(self, "_control_fence", None) is not None:
+        if (
+            getattr(self, "_control_fence", None) is not None
+            # Heartbeats go on while the models of a restarted Worker load.
+            and not self._startup_recovery_lock.locked()
+        ):
             await WorkerActor._resume_pending_recovery(self)
 
     async def ping(self) -> bool:
