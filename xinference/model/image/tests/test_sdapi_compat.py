@@ -508,20 +508,32 @@ async def test_basic_non_sd_txt2img_honors_batch_size_and_n_iter():
     model._model_spec = match_diffusion("FLUX.1-schnell", "huggingface")
     calls = []
 
-    async def basic(n=1, **kwargs):
-        calls.append(n)
-        return {"data": [{"b64_json": "image"}] * n, "created": 42}
+    async def basic(n=1, seed=None, **kwargs):
+        calls.append((n, seed))
+        start = len(calls) * 10
+        return {
+            "data": [{"b64_json": f"image{start + i}"} for i in range(n)],
+            "created": 42,
+        }
 
     model.text_to_image = basic
     request = SDAPITxt2imgRequst(prompt="cat", batch_size=2)
     result = await model.txt2img(**request.dict())
-    assert calls == [2]
-    assert result["images"] == ["image", "image"]
+    assert calls == [(2, -1)]
+    assert result["images"] == ["image10", "image11"]
 
-    request = SDAPITxt2imgRequst(prompt="cat", batch_size=2, n_iter=3)
+    calls.clear()
+    request = SDAPITxt2imgRequst(prompt="cat", batch_size=2, n_iter=3, seed=7)
     result = await model.txt2img(**request.dict())
-    assert calls == [2, 6]
-    assert len(result["images"]) == 6
+    assert calls == [(2, 7), (2, 9), (2, 11)]
+    assert result["images"] == [
+        "image10",
+        "image11",
+        "image20",
+        "image21",
+        "image30",
+        "image31",
+    ]
 
 
 def test_adetailer_installed_api_contract(monkeypatch):

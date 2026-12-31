@@ -211,7 +211,7 @@ class SDAPIDiffusionModelMixin:
             n_iter = params.get("n_iter") or 1
             if batch_size < 1 or n_iter < 1:
                 raise ValueError("batch_size and n_iter must be positive")
-            kwargs["n"] = batch_size * n_iter
+            kwargs["n"] = batch_size
         else:
             images = [
                 self._decode_b64_img(value) for value in params.get("init_images", [])
@@ -226,10 +226,23 @@ class SDAPIDiffusionModelMixin:
                 method = self.inpainting
             else:
                 method = self.image_to_image
-        result = await self._sdapi_call(method, response_format="b64_json", **kwargs)
+            batch_size = n_iter = 1
+        seed = kwargs.get("seed")
+        outputs = []
+        created = None
+        # batch_size is per iteration in SD WebUI, so run n_iter separate batches.
+        for i in range(n_iter):
+            if isinstance(seed, int) and seed != -1:
+                kwargs["seed"] = seed + i * batch_size
+            result = await self._sdapi_call(
+                method, response_format="b64_json", **kwargs
+            )
+            outputs.extend(item["b64_json"] for item in result["data"])
+            if created is None:
+                created = result["created"]
         return {
-            "images": [item["b64_json"] for item in result["data"]],
-            "info": {"created": result["created"]},
+            "images": outputs,
+            "info": {"created": created},
             "parameters": {},
         }
 
