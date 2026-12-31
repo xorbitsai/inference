@@ -1,3 +1,6 @@
+# CI: linux
+import pytest
+
 from ..minicpm5_tool_parser import MiniCPM5ToolParser
 
 
@@ -145,3 +148,39 @@ def test_character_streaming_matches_complete_tool_calls_with_text():
         (" After", None, None),
     ]
     assert normalized_events == parser.extract_tool_calls(output)
+
+
+@pytest.mark.parametrize(
+    "output",
+    [
+        "Use the <function keyword here.",
+        'Use the <function keyword. <function name="first">'
+        '<param name="value">1</param></function> After',
+    ],
+)
+def test_character_streaming_keeps_text_that_only_looks_like_a_tag(output):
+    # "<function" followed by text that cannot form an opening tag is plain
+    # text, even when no ">" follows it or the next ">" closes a real call.
+    parser = MiniCPM5ToolParser()
+    content = ""
+    calls = []
+    previous_text = []
+
+    for index, _ in enumerate(output, start=1):
+        current_text = output[:index]
+        result = parser.extract_tool_calls_streaming(
+            previous_text, current_text, output[index - 1 : index]
+        )
+        previous_text.append(current_text)
+        for event in result if isinstance(result, list) else [result]:
+            if event is None:
+                continue
+            if event[1] is None:
+                content += event[0]
+            else:
+                calls.append((event[1], event[2]))
+    content += parser.flush_streaming_content(output) or ""
+
+    expected = parser.extract_tool_calls(output)
+    assert content == "".join(text for text, name, _ in expected if name is None)
+    assert calls == [(name, args) for _, name, args in expected if name is not None]
