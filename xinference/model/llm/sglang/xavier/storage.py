@@ -464,10 +464,14 @@ class XavierHiCacheStorage(HiCacheStorage):
             "hash_format": "sglang-storage-chain-v1",
         }
         if self._config.get("scale_in"):
-            if self._is_mla or set(self._layouts) != {_KV}:
-                raise ValueError("SGLang scale-in requires a single dense KV pool")
-            layout = self._layouts[_KV]
-            size = layout["page_bytes"]
+            layouts = dict(self._layouts)
+            if self._is_mla:
+                from .scale_in import validate_mla_pools
+
+                validate_mla_pools(self, identity)
+                identity["tp_size"] = self._tp_size
+            elif identity.get("mla_model") or set(layouts) != {_KV}:
+                raise ValueError("Unexpected SGLang KV pools for replica handoff")
             if self._pp_size > 1:
                 from sglang.srt.distributed.utils import get_pp_indices
 
@@ -478,6 +482,8 @@ class XavierHiCacheStorage(HiCacheStorage):
                     for i in range(self._pp_size)
                 ]
                 start, end = spans[self._pp_rank]
+                layout = layouts[_KV]
+                size = layout["page_bytes"]
                 if (
                     any(b <= a for a, b in spans)
                     or self.mem_pool_host.start_layer != start
@@ -490,11 +496,18 @@ class XavierHiCacheStorage(HiCacheStorage):
                 identity["pipeline_layers"] = spans
                 layers = max(b - a for a, b in spans)
                 size = size // (end - start) * layers
-                layout = dict(layout, layer_num=layers, page_bytes=size)
+                layouts[_KV] = dict(layout, layer_num=layers, page_bytes=size)
+                if "indexer" in layouts:
+                    # Shared-top-k layers have no index buffer. The ordered
+                    # indexer_types in identity fixes each stage's live layers.
+                    index = layouts["indexer"]
+                    width = index["page_bytes"] // index["layer_num"]
+                    layouts["indexer"] = dict(
+                        index, layer_num=layers, page_bytes=width * layers
+                    )
+            size = max(pool["page_bytes"] for pool in layouts.values())
             self._slot_bytes = size
-            namespace = fingerprint_metadata(
-                {"identity": identity, "pools": {_KV: layout}}
-            )
+            namespace = fingerprint_metadata({"identity": identity, "pools": layouts})
             metadata = self._rpc("configure_pages", namespace, size)
             self._namespace = metadata["namespace"]
             self._batch_size = max(
@@ -542,15 +555,15 @@ class XavierHiCacheStorage(HiCacheStorage):
     def _page_keys(self, entries):
         # SRT already hashes the salted prefix. Include the shard suffix in
         # each opaque page key, keeping the same identity for reads and export.
-        if self._pp_size > 1:
+        if self._pp_size > 1 or self._is_mla:
             return [
                 hashlib.sha256(f"{pool}:{key}".encode()).hexdigest()
                 for pool, key in entries
             ]
         return [hashlib.sha256(key.encode()).hexdigest() for _, key in entries]
 
-    def _replica_page(self, page):
-        if len(page) != self._layouts[_KV]["page_bytes"]:
+    def _replica_page(self, page, name):
+        if len(page) != self._layouts[name]["page_bytes"]:
             raise ValueError("Unexpected SGLang KV page size")
         return page.ljust(self._slot_bytes, b"\0")
 
@@ -569,14 +582,15 @@ class XavierHiCacheStorage(HiCacheStorage):
         return pages + [None] * (len(keys) - len(pages))
 
     def _replica_rpc(self, method, entries, pages):
-        """The protected byte store owns a single dense pool per deployment."""
+        """Each call carries pages of one host pool in fixed-width storage slots."""
         results = []
         step = self._batch_size
         for offset in range(0, len(entries), step):
             keys = self._page_keys(entries[offset : offset + step])
+            name = entries[offset][0].partition("@")[0]
             if method == "get_pool_pages":
                 batch = self._get_replica_pages(keys)
-                size = self._layouts[_KV]["page_bytes"]
+                size = self._layouts[name]["page_bytes"]
                 if size < self._slot_bytes:
                     batch = [
                         (
@@ -591,7 +605,10 @@ class XavierHiCacheStorage(HiCacheStorage):
                     "put",
                     self._namespace,
                     keys,
-                    [self._replica_page(p) for p in pages[offset : offset + step]],
+                    [
+                        self._replica_page(p, name)
+                        for p in pages[offset : offset + step]
+                    ],
                 )
             else:
                 batch = self._rpc("contains", self._namespace, keys)
