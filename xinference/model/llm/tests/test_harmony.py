@@ -275,6 +275,8 @@ def test_parser_keeps_literal_assistantfinal_in_raw_analysis(chunk_size):
         " <|constrain|>response_format=markdown",
         " json",
         " code",
+        "\tjson",
+        "\n<|constrain|>json",
     ],
 )
 async def test_final_header_with_content_type_is_framing(
@@ -335,6 +337,25 @@ async def test_final_header_with_content_type_is_framing(
         assert parsed_content == answer
         assert parsed_reasoning == reasoning
         assert visible_tokens and visible_tokens in answer
+
+
+@pytest.mark.parametrize("chunk_size", [1, 7, 1000])
+@pytest.mark.parametrize("channel", ["finally", "finalize"])
+def test_final_lookalike_does_not_open_the_final_channel(channel, chunk_size):
+    text = (
+        f"<|channel|>analysis<|message|>draft <|channel|>{channel}<|message|>"
+        "private draft<|end|><|start|>assistant<|channel|>final<|message|>OK<|return|>"
+    )
+    parser = HarmonyStreamParser()
+    segments = []
+    for start in range(0, len(text), chunk_size):
+        segments += parser.feed(text[start : start + chunk_size])
+    segments += parser.flush()
+
+    assert "".join(s["content"] for s in segments if s["channel"] == "final") == "OK"
+    assert "private draft" in "".join(
+        s["content"] for s in segments if s["channel"] == "analysis"
+    )
 
 
 def test_incomplete_final_header_with_content_type_is_released():

@@ -41,13 +41,14 @@ def _optional_prefix(marker: str) -> str:
 
 # gpt-oss can name a content type between the final channel and its message, as
 # in "<|channel|>final <|constrain|>json<|message|>" or
-# "<|channel|>final json<|message|>". The length limit keeps other text flowing.
-_FINAL_HEADER = r"(?:<\|start\|>assistant)?<\|channel\|>final *"
-_CONTENT_TYPE = r"(?:<\|constrain\|>)?[^<\n]{0,64}"
+# "<|channel|>final json<|message|>". Whitespace or "<|constrain|>" must separate the
+# two, so "finally" is not a final channel. The length limits keep other text flowing.
+_FINAL_HEADER = r"(?:<\|start\|>assistant)?<\|channel\|>final"
+_CONTENT_TYPE = r"(?:\s{1,8}|\s{0,8}<\|constrain\|>)[^<\n]{0,64}"
 _TYPED_FINAL_RE = re.compile(rf"{_FINAL_HEADER}{_CONTENT_TYPE}<\|message\|>")
 _PARTIAL_TYPED_FINAL_RE = re.compile(
     rf"{_FINAL_HEADER}(?:{_CONTENT_TYPE}{_optional_prefix('<|message|>')}"
-    rf"|{_optional_prefix('<|constrain|>')})\Z"
+    rf"|\s{{0,8}}{_optional_prefix('<|constrain|>')})\Z"
 )
 
 
