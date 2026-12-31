@@ -35,6 +35,8 @@ def model(cls=SGLANGChatModel):
     )
     instance._model_config = {"reasoning_parser": "xinference_test"}
     instance._active_request_ids = set()
+    instance._prefill_tokenizer = None
+    instance._prefill_tokenizer_lock = asyncio.Lock()
     return instance
 
 

@@ -2527,6 +2527,28 @@ def strip_empty_stop_strings(
     return stop
 
 
+def drop_repeated_bos(prompt: Any, tokenizer: Any) -> Any:
+    """Drop the BOS text of a rendered chat prompt if encoding adds it again.
+
+    Chat templates write the BOS token themselves, and engines encode the
+    rendered text with the tokenizer's default special tokens. Tokenizers that
+    add a BOS (Llama, Mistral, MiniCPM5) would start it with two.
+    """
+    bos_token = getattr(tokenizer, "bos_token", None)
+    if (
+        not isinstance(prompt, str)
+        or not isinstance(bos_token, str)
+        or not bos_token
+        or not prompt.startswith(bos_token)
+    ):
+        return prompt
+    bos_token_id = tokenizer.bos_token_id
+    # The "a" separates the BOS from an EOS with the same id at the end.
+    if list(tokenizer.encode(bos_token + "a"))[:2] == [bos_token_id, bos_token_id]:
+        return prompt[len(bos_token) :]
+    return prompt
+
+
 def normalize_response_format(
     response_format: Optional[Dict[str, Any]],
 ) -> Optional[Dict[str, Any]]:
