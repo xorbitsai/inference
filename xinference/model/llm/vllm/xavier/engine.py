@@ -26,7 +26,6 @@ from vllm.engine.async_llm_engine import AsyncLLMEngine
 from vllm.usage.usage_lib import UsageContext
 
 from .....constants import XINFERENCE_CACHE_DIR
-from ...qwen4 import QWEN4_MOE_ARCHITECTURE
 from ...xavier.backends.config import uses_replica_handoff
 from ...xavier.contract import fingerprint_files, fingerprint_metadata
 from ..utils import get_vllm_config_hash
@@ -47,8 +46,6 @@ logger = logging.getLogger(__name__)
 # vLLM uses a positive limit to enable its async KV queue. Leave admission to
 # its block allocator, which accounts for the matched prefix and reservations.
 _ASYNC_KV_QUEUE_ENABLED = sys.maxsize
-_QWEN4_HANDOFF_VERSION = "0.36.0"
-_QWEN4_HANDOFF_MODEL = f"{QWEN4_MOE_ARCHITECTURE} (Qwen4-35B-A3B)"
 
 
 def _incompatible_prefix_options(engine_args: AsyncEngineArgs) -> bool:
@@ -195,13 +192,6 @@ class XavierEngine:
             "mp",
         ):
             raise ValueError("Replica KV handoff requires the native vLLM executor")
-        qwen4_runtime = version.parse(VLLM_VERSION).public == _QWEN4_HANDOFF_VERSION
-        if qwen4_runtime != (model_config.architecture == QWEN4_MOE_ARCHITECTURE):
-            raise ValueError(
-                f"Replica KV handoff for {_QWEN4_HANDOFF_MODEL} requires "
-                f"vLLM {_QWEN4_HANDOFF_VERSION}. Other supported models "
-                "require vLLM 0.34.x or 0.35.0."
-            )
         scale_in = import_module(f"{__package__}.scale_in")
         if model_config.is_hybrid:
             if model_config.architecture not in scale_in.QWEN_HYBRID_ARCHITECTURES:
@@ -223,7 +213,9 @@ class XavierEngine:
         )
         extra = connector["kv_connector_extra_config"]
         extra["xavier_scale_in_path"] = xavier_config["scale_in_path"]
-        if qwen4_runtime:
+        # 0.36 validates the Xavier connector keys before worker startup,
+        # even when all ranks have equal KV widths.
+        if version.parse(VLLM_VERSION).public == "0.36.0":
             extra.update(
                 spec_name="PaddedTieringSpec",
                 spec_module_path=f"{__package__}.scale_in",
@@ -599,15 +591,12 @@ class XavierEngine:
         ):
             raise RuntimeError("Xavier GPU transfer requires vLLM >= 0.21.0")
         if uses_replica_handoff(xavier_config):
-            # vLLM 0.35 introduced per-layer KV specs. The 0.36 path remains
-            # specific to the pinned Qwen4 release.
             installed = version.parse(VLLM_VERSION)
-            if installed.public not in ("0.35.0", _QWEN4_HANDOFF_VERSION) and (
+            if installed.public not in ("0.35.0", "0.36.0") and (
                 installed < version.parse("0.34.0") or installed.release[:2] != (0, 34)
             ):
                 raise ValueError(
-                    "Replica KV handoff requires vLLM 0.34.x or 0.35.0 "
-                    f"(vLLM {_QWEN4_HANDOFF_VERSION} for {_QWEN4_HANDOFF_MODEL} only)"
+                    "Replica KV handoff requires vLLM 0.34.x, 0.35.0 or 0.36.0"
                 )
         if (
             xavier_config

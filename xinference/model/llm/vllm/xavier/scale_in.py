@@ -131,9 +131,16 @@ class ScaleInMultiprocExecutor(_RegisterExecutor, MultiprocExecutor):
                 )
             configs.append(config)
         widths = {config.worker_kv_bytes_per_block for config in configs}
+        if not grouped and kv_cache_configs:
+            # 0.36 reports the widest stage to every offload worker. Dense
+            # handoff still requires equal device block sizes before padding.
+            widths.update(
+                stage.bytes_per_block
+                for stage in getattr(kv_cache_configs[0], "pipeline_stages", ())
+            )
         if grouped and 0 not in widths:
-            # The scheduler sees only the first stage. Include every stage's
-            # KV and state placement in the shared cache identity.
+            # Include every stage's KV and state placement even when the
+            # scheduler sees only the first stage (vLLM 0.34 and 0.35).
             extra = self.vllm_config.kv_transfer_config.kv_connector_extra_config
             (tier,) = extra["secondary_tiers"]
             tier["model_hash"] = fingerprint_metadata(

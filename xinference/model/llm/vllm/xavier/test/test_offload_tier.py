@@ -398,17 +398,18 @@ def test_scale_in_qwen4_mixed_attention_group():
         KVCacheGroup.from_layers({"attention": qsa, "indexer": index}),
     ]
     cache = SimpleNamespace(kv_cache_groups=groups)
-    if version == "0.35.0":
-        arch = "Qwen4ExpForConditionalGeneration"
-        hybrid = SimpleNamespace(
-            kv_cache_groups=[groups[0], KVCacheGroup.from_layers({"attention": kv})]
-        )
-        assert scale_in._handoff_groups(
-            "Qwen3_5ForConditionalGeneration", hybrid, 64
-        ) == {0: 64, 1: 64}
-    else:
-        arch = "Qwen4MoeForConditionalGeneration"
+    hybrid = SimpleNamespace(
+        kv_cache_groups=[groups[0], KVCacheGroup.from_layers({"attention": kv})]
+    )
+    assert scale_in._handoff_groups("Qwen3_5ForConditionalGeneration", hybrid, 64) == {
+        0: 64,
+        1: 64,
+    }
+    arch = "Qwen4ExpForConditionalGeneration"
     assert scale_in._handoff_groups(arch, cache, 64) == {0: 64, 1: 64, 3: 64}
+    if version == "0.36.0":
+        arch = "Qwen4MoeForConditionalGeneration"
+        assert scale_in._handoff_groups(arch, cache, 64) == {0: 64, 1: 64, 3: 64}
     groups[-1] = KVCacheGroup.from_layers({"attention": kv})
     with pytest.raises(ValueError, match="Incomplete"):
         scale_in._handoff_groups(arch, cache, 64)
@@ -418,8 +419,9 @@ def test_scale_in_qwen4_mixed_attention_group():
 
 
 def test_scale_in_per_layer_attention_groups():
-    if Version(pytest.importorskip("vllm").__version__).public != "0.35.0":
-        pytest.skip("requires the vLLM 0.35.0 cache group API")
+    version = Version(pytest.importorskip("vllm").__version__).public
+    if version not in ("0.35.0", "0.36.0"):
+        pytest.skip("requires per-layer cache groups")
     import torch
     from vllm.v1.kv_cache_interface import KVCacheGroup, SparseCacheRole
 
@@ -448,9 +450,10 @@ def test_scale_in_per_layer_attention_groups():
     sparse = full(mla(block_size=64, cache_role=SparseCacheRole.SPARSE, **common))
     combined = group({"mla": sparse, "index": index})
     assert handoff(glm, combined) == {0: 64}
-    # A projected stage can have only the index locally.
-    projected = group({"index": index}, unprojected_specs=combined.distinct_specs)
-    assert handoff(glm, projected) == {0: 64}
+    if version == "0.35.0":
+        # 0.35 can project the scheduler's groups onto the first PP stage.
+        projected = group({"index": index}, unprojected_specs=combined.distinct_specs)
+        assert handoff(glm, projected) == {0: 64}
     with pytest.raises(ValueError, match="Missing MLA"):
         handoff(glm, group({"index": index}))
     with pytest.raises(ValueError, match="Unsupported sparse"):
@@ -721,6 +724,18 @@ def test_scale_in_rejects_uneven_pp_before_worker_init(monkeypatch):
     initialize.assert_not_called()
     executor.initialize_from_config([12, 12])
     initialize.assert_called_once_with([12, 12])
+
+    # 0.36 advertises the maximum width to both offload workers.
+    stages = [SimpleNamespace(bytes_per_block=n * 256) for n in (11, 13)]
+    cache = SimpleNamespace(pipeline_stages=stages)
+    monkeypatch.setattr(
+        scale_in,
+        "build_offloading_config",
+        lambda *_: SimpleNamespace(worker_kv_bytes_per_block=13 * 256),
+    )
+    with pytest.raises(ValueError, match="equal KV bytes"):
+        executor.initialize_from_config([cache, cache])
+    initialize.assert_called_once()
 
 
 def test_scale_in_unlinks_native_region_before_forced_exit(monkeypatch):
