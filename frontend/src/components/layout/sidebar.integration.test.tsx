@@ -43,6 +43,7 @@ require.cache[require.resolve('@/lib/auth-refresh-lock')]!.exports = {
     Promise.resolve(action({ owner: 'test', expires: Date.now() + 15000 })),
 };
 Object.defineProperty(globalThis, 'navigator', { configurable: true, value: dom.window.navigator });
+let hasRouterList = false;
 let compactMode = false;
 Object.defineProperty(window, 'matchMedia', {
   configurable: true,
@@ -97,6 +98,8 @@ require('@/hooks/use-menu-auth');
 require.cache[require.resolve('@/hooks/use-menu-auth')]!.exports = {
   useMenuAuth: () => ({
     isAdmin,
+    hasRouterList,
+    canRegisterModel: isAdmin,
     hasModelsList,
     hasModelsRead,
     permissionsReady: true,
@@ -120,6 +123,7 @@ beforeEach(() => {
   locale = 'zh';
   isAdmin = true;
   hasModelsList = true;
+  hasRouterList = true;
   compactMode = false;
   hasModelsRead = false;
   hidden.clear();
@@ -147,6 +151,31 @@ async function render() {
 function section(path: string) {
   return host.querySelector(`a[href="${path}"]`)?.closest('section');
 }
+
+it('groups local deployment separately from gateway services and admin tools', async () => {
+  pathname = '/model-services';
+  await render();
+  const deployment = section('/launch-model')!;
+  const gateway = section('/model-services')!;
+  assert.notEqual(deployment, gateway);
+  assert.equal(section('/running-model'), deployment);
+  assert.equal(section('/register-model'), deployment);
+  assert.equal(section('/providers'), gateway);
+  assert.equal(section('/token-router'), undefined);
+  assert.match(gateway.textContent!, /menu.modelGateway.*menu.modelServices.*providers.title/);
+  isAdmin = false;
+  await render();
+  assert.ok(section('/model-services'));
+  assert.equal(section('/providers'), undefined);
+  assert.equal(section('/token-router'), undefined);
+  hasModelsList = false;
+  await render();
+  assert.ok(section('/model-services'));
+  hasRouterList = false;
+  await render();
+  assert.equal(section('/model-services'), undefined);
+  assert.doesNotMatch(host.textContent!, /menu.modelGateway/);
+});
 
 it('keeps legacy items in system and adds localized items to existing or custom sections', async () => {
   groups.push({ id: 'jobs', label: 'Jobs', labels: { zh: '任务' }, before: 'monitoring' });
@@ -494,6 +523,7 @@ it('shows the assistant only when model list access and the integration are avai
     assert.equal(assistantLauncher(), null);
 
     hasModelsList = true;
+    hasRouterList = true;
     await renderPage();
     assert.equal(availabilityChecks, 1);
     assert.equal(assistantLauncher(), null);

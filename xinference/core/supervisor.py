@@ -322,6 +322,24 @@ def callback_for_async_launch(
     logger.debug(f"Model uid: {model_uid} async launch completes.")
 
 
+def _is_expected_chat_miss(
+    exc: BaseException,
+    supervisor: Any,
+    model_uid: str,
+    routing_key: Optional[str],
+    reservation_id: str,
+    routing_request: Optional[dict] = None,
+    **_kwargs: Any,
+) -> bool:
+    """A local-first route may intentionally point to an offline deployment."""
+    if not routing_request or not routing_request.get("allow_missing"):
+        return False
+    if isinstance(exc, ModelNotReadyError):
+        return True
+    info = supervisor._model_uid_to_replica_info.get(model_uid)
+    return isinstance(exc, ValueError) and (info is None or not info.active_replica_ids)
+
+
 def _is_progress_lookup_miss(
     exc: BaseException, _self: Any, request_id: str, **_kwargs: Any
 ) -> bool:
@@ -10194,7 +10212,11 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         )
         return model
 
-    @log_async(logger=logger, ignore_kwargs=["routing_request"])
+    @log_async(
+        logger=logger,
+        ignore_kwargs=["routing_request"],
+        is_expected_exception=_is_expected_chat_miss,
+    )
     async def get_chat_model(
         self,
         model_uid: str,
@@ -10526,6 +10548,9 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             if (
                 routing_key is not None
                 or (multi and interactive)
+                # Local-first overflow must try the other replicas before
+                # treating a busy round-robin choice as a full deployment.
+                or (multi and routing_request and routing_request.get("check_capacity"))
                 or prefix
                 or route_prefill
             ):

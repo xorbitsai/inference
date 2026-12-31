@@ -8,6 +8,7 @@ import {
   Activity,
   Box,
   Layers,
+  Network,
   ChevronLeft,
   ChevronRight,
   Cpu,
@@ -18,7 +19,7 @@ import {
   Globe,
   BotIcon,
   Rocket,
-  Route,
+  Plug,
   Monitor,
   ScrollText,
   ShieldCheck,
@@ -150,20 +151,22 @@ const NavGroupSection: FC<NavGroup & { collapsed: boolean; showDivider: boolean 
 
 export function Sidebar() {
   const { t, locale } = useI18n();
-  const modelDetail = usePathname().startsWith('/running-model/');
+  const path = usePathname();
+  const compactPage =
+    path.startsWith('/running-model/') || path === '/providers' || path === '/model-services';
   const [compact, setCompact] = useState(false);
   const desktopState = useState(false);
   const compactState = useState(true);
-  const [collapsed, setCollapsed] = modelDetail && compact ? compactState : desktopState;
+  const [collapsed, setCollapsed] = compactPage && compact ? compactState : desktopState;
 
   useEffect(() => {
-    if (!modelDetail) return;
+    if (!compactPage) return;
     const media = window.matchMedia('(max-width: 767px)');
     const update = () => setCompact(media.matches);
     update();
     media.addEventListener('change', update);
     return () => media.removeEventListener('change', update);
-  }, [modelDetail]);
+  }, [compactPage]);
 
   const [updateOpen, setUpdateOpen] = useState(false);
   const branding = getBrandingFromEnv();
@@ -171,6 +174,7 @@ export function Sidebar() {
   const {
     isAdmin,
     canWriteModels,
+    hasModelsList,
     hasModelsRead,
     usersManagePage,
     canAccessKeysPage,
@@ -178,7 +182,7 @@ export function Sidebar() {
     hasMonitorView,
     hasSettingsRead,
     canRegisterModel,
-    canAccessRouterPage,
+    hasRouterList,
     canAccessCacheManagement,
     hasPageAccess,
   } = useMenuAuth();
@@ -199,15 +203,6 @@ export function Sidebar() {
             name: t('menu.runningModels'),
             Icon: Layers,
             Extra: ChevronRight,
-          },
-          {
-            path: '/token-router',
-            name: t('menu.tokenRouter'),
-            Icon: Route,
-            Extra: ChevronRight,
-            show:
-              clusterUIConfig?.token_router_enabled !== false &&
-              (!clusterUIConfig?.auth_advanced || canAccessRouterPage),
           },
           {
             path: '/register-model',
@@ -232,6 +227,31 @@ export function Sidebar() {
             Icon: Activity,
             Extra: ChevronRight,
             show: canWriteModels && hasModelsRead,
+          },
+        ],
+      },
+      {
+        id: 'gateway',
+        name: t('menu.modelGateway'),
+        items: [
+          {
+            path: '/model-services',
+            name: t('menu.modelServices'),
+            Icon: Network,
+            Extra: ChevronRight,
+            show:
+              !clusterUIConfig?.auth_advanced ||
+              hasModelsList ||
+              (clusterUIConfig?.token_router_enabled !== false &&
+                hasRouterList &&
+                hasPageAccess('/token-router')),
+          },
+          {
+            path: '/providers',
+            name: t('providers.title'),
+            Icon: Plug,
+            Extra: ChevronRight,
+            show: Boolean(clusterUIConfig?.auth_advanced) && isAdmin,
           },
         ],
       },
@@ -381,6 +401,7 @@ export function Sidebar() {
     clusterAuth,
     locale,
     t,
+    hasModelsList,
     usersManagePage,
     canAccessKeysPage,
     isAdmin,
@@ -390,7 +411,7 @@ export function Sidebar() {
     hasMonitorView,
     hasSettingsRead,
     canRegisterModel,
-    canAccessRouterPage,
+    hasRouterList,
     canAccessCacheManagement,
     hasPageAccess,
   ]);
