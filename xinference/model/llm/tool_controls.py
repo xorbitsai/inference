@@ -20,6 +20,7 @@ from typing import (
 
 from referencing.exceptions import Unresolvable
 
+from ...core.exceptions import InvalidModelRequestError
 from ...types import ChatCompletionChunk
 
 if TYPE_CHECKING:
@@ -91,6 +92,20 @@ def validate_forced_tool_choice(config: Dict[str, Any]) -> None:
     if "tools" in config:
         config["tools"] = tools
     _select_forced_tools(tools, config.get("tool_choice"))
+
+
+def validate_hy4_forced_tools(config: Dict[str, Any]) -> None:
+    if (config.get("response_format") or {}).get("type") in (
+        "json_object",
+        "json_schema",
+    ):
+        raise InvalidModelRequestError(
+            "Forced tool choice cannot be combined with response_format"
+        )
+    try:
+        validate_forced_tool_choice(config)
+    except ValueError as exc:
+        raise InvalidModelRequestError(str(exc)) from exc
 
 
 def prepare_forced_tools(

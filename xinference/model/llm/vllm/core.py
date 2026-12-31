@@ -115,6 +115,7 @@ from ..tool_controls import (
     single_tool_stream,
     stream_forced_completion,
     validate_forced_tool_choice,
+    validate_hy4_forced_tools,
 )
 from ..tool_parsers.muse_tool_parser import (
     is_muse_family,
@@ -130,6 +131,7 @@ from ..utils import (
     ChatModelMixin,
     continuous_usage_requested,
     generate_completion_chunk,
+    hy4_prompt_is_closed,
     with_continuous_usage,
     with_prompt_reasoning,
 )
@@ -866,7 +868,10 @@ class VLLMModel(WeightCachedModel, LLM):
                 "thinking": enabled,
             },
         }
-        validate_forced_tool_choice(config)
+        if self._model_family_name() == "Hy4":
+            validate_hy4_forced_tools(config)
+        else:
+            validate_forced_tool_choice(config)
         self._validate_forced_tools(config)
         if enabled:
             # Defer the tool-call grammar until the reasoning block closes,
@@ -5965,6 +5970,10 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
         inputs = self._prepare_structured_reasoning_prompt(
             inputs, generate_config, chat_template_kwargs
         )
+        if hy4_prompt_is_closed(inputs, parser):
+            # Tool conversion reads the request context even without a parser.
+            chat_template_kwargs["enable_thinking"] = False
+            parser = None
         stream = generate_config.get("stream", False)
         hide_reasoning = self._force_structured_reasoning_extraction(
             generate_config, chat_template_kwargs

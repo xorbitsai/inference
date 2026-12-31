@@ -73,6 +73,7 @@ from ..tool_controls import (
     single_tool_completion,
     single_tool_stream,
     stream_forced_completion,
+    validate_hy4_forced_tools,
 )
 from ..tool_parsers.muse_tool_parser import (
     is_muse_family,
@@ -88,6 +89,7 @@ from ..utils import (
     ChatModelMixin,
     continuous_usage_requested,
     generate_completion_chunk,
+    hy4_prompt_is_closed,
     with_continuous_usage,
     with_prompt_reasoning,
 )
@@ -1850,10 +1852,8 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
                 raise InvalidModelRequestError(
                     "Forced tool choice cannot be combined with json_schema"
                 )
-            if not anthropic and config.get("response_format"):
-                raise InvalidModelRequestError(
-                    "Forced tool choice cannot be combined with response_format"
-                )
+            if not anthropic:
+                validate_hy4_forced_tools(config)
             return await self._forced_tool_chat(messages, config, request_id)
         if muse or hy4:
             native_schema = config.get("json_schema")
@@ -1903,6 +1903,9 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
         if parser is not None:
             parser = parser.for_request(tools)
         context = {**context, "_anthropic_request": anthropic}
+        if hy4_prompt_is_closed(prompt, parser):
+            context["enable_thinking"] = False
+            parser = None
         completion = await self.async_generate(
             prompt,
             image_data=images,

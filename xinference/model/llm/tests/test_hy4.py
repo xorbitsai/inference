@@ -516,7 +516,12 @@ def test_hy4_transformers_forced(hy4_direct, stream, choice):
     hy4_direct.build_streaming_iter = generate
     result = hy4_direct.build_direct_chat_result(
         [{"role": "user", "content": "time?"}],
-        {"tools": TOOLS, "tool_choice": choice, "stream": stream},
+        {
+            "tools": TOOLS,
+            "tool_choice": choice,
+            "stream": stream,
+            "response_format": {"type": "text"},
+        },
     )
     if stream:
         messages = [choice["delta"] for chunk in result for choice in chunk["choices"]]
@@ -531,7 +536,9 @@ def test_hy4_transformers_forced(hy4_direct, stream, choice):
 @pytest.mark.parametrize(
     "choice", ["required", {"type": "function", "function": {"name": "time"}}]
 )
-@pytest.mark.parametrize("extra", [{}, {"json_schema": None}])
+@pytest.mark.parametrize(
+    "extra", [{}, {"json_schema": None}, {"response_format": {"type": "text"}}]
+)
 async def test_hy4_sglang_forced(choice, extra):
     from ..sglang.core import SGLANGVisionModel
 
@@ -702,33 +709,13 @@ def test_hy4_json_preserves_literal_tool_tags(hy4_direct, stream, hy4_json_confi
     _assert_literal_tool_tags(choices, config, text)
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "engine,native",
-    [("vllm", False), ("sglang", False), ("vllm", True), ("sglang", True)],
-)
-@pytest.mark.parametrize("stream", [False, True])
-async def test_hy4_engine_json_preserves_literal_tool_tags(
-    engine, native, stream, hy4_json_config, monkeypatch, tmp_path
-):
+@pytest.fixture
+def hy4_engine(engine, monkeypatch, tmp_path):
     import sys
     from types import SimpleNamespace
-    from unittest.mock import AsyncMock
 
-    from ..core import chat_context_var
     from ..sglang.core import SGLANGVisionModel
     from ..vllm.core import VLLMMultiModel
-
-    if native:
-        fmt = hy4_json_config.pop("response_format")["type"]
-        if engine == "sglang":
-            hy4_json_config["json_schema"] = (
-                '{"type":"object"}' if fmt == "json_object" else {"type": "object"}
-            )
-        elif fmt == "json_object":
-            hy4_json_config["guided_json_object"] = True
-        else:
-            hy4_json_config["guided_json"] = {"type": "object"}
 
     cls = VLLMMultiModel if engine == "vllm" else SGLANGVisionModel
     model = object.__new__(cls)
@@ -746,7 +733,11 @@ async def test_hy4_engine_json_preserves_literal_tool_tags(
     )
     module = "qwen_omni_utils" if engine == "vllm" else "qwen_vl_utils"
     monkeypatch.setitem(sys.modules, module, media)
-    text = '{"text":"<tool_call:opensource>time</tool_call:opensource>"}'
+    return model
+
+
+def _mock_hy4_generation(model, text, stream):
+    from unittest.mock import AsyncMock
 
     def completion(value, reason):
         return {
@@ -758,14 +749,122 @@ async def test_hy4_engine_json_preserves_literal_tool_tags(
         }
 
     async def chunks():
-        # Split inside the opening tag.
-        yield completion(text[:17], None)
-        yield completion(text[17:], None)
+        yield completion(text[:3], None)
+        yield completion(text[3:], None)
         yield completion("", "stop")
 
     model.async_generate = AsyncMock(
         return_value=chunks() if stream else completion(text, "stop")
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("engine", ["vllm", "sglang"])
+@pytest.mark.parametrize("stream", [False, True])
+async def test_hy4_open_prompt_keeps_reasoning(hy4_engine, stream):
+    from ..core import chat_context_var
+
+    _mock_hy4_generation(hy4_engine, "plan</think:opensource>answer", stream)
+    token = chat_context_var.set({})
+    try:
+        result = await hy4_engine.async_chat(
+            [{"role": "user", "content": "hi"}], {"stream": stream}
+        )
+        if stream:
+            messages = [c["delta"] async for chunk in result for c in chunk["choices"]]
+        else:
+            messages = [result["choices"][0]["message"]]
+    finally:
+        chat_context_var.reset(token)
+    reasoning = "".join(m.get("reasoning_content") or "" for m in messages)
+    assert reasoning.strip() == "plan"
+    assert "".join(m.get("content") or "" for m in messages) == "answer"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("engine", ["vllm", "sglang"])
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("tools", [False, True])
+@pytest.mark.parametrize("show", [False, True])
+@pytest.mark.parametrize(
+    "prefill", ["OK", "<think:opensource>partial", "<think:opensource>tool example"]
+)
+async def test_hy4_assistant_prefill(hy4_engine, stream, tools, show, prefill):
+    from ..core import chat_context_var
+
+    text = "<tool_call:opensource>time</tool_call:opensource>" if tools else "answer"
+    partial = prefill.startswith("<think:opensource>")
+    plan = "plan"
+    if prefill.endswith("tool example"):
+        plan = "<tool_call:opensource>time</tool_call:opensource>"
+        if tools:
+            text = "answer"
+    if partial:
+        text = plan + "</think:opensource>" + text
+    _mock_hy4_generation(hy4_engine, text, stream)
+    config = {
+        "stream": stream,
+        "chat_template_kwargs": {"raw_last_assistant": True, "reasoning_content": show},
+    }
+    if tools:
+        config["tools"] = TOOLS
+    token = chat_context_var.set({})
+    try:
+        result = await hy4_engine.async_chat(
+            [
+                {"role": "user", "content": "time?"},
+                {"role": "assistant", "content": prefill},
+            ],
+            config,
+        )
+        choices = (
+            [c async for chunk in result for c in chunk["choices"]]
+            if stream
+            else result["choices"]
+        )
+    finally:
+        chat_context_var.reset(token)
+    messages = [c["delta" if stream else "message"] for c in choices]
+    reasoning = "".join(m.get("reasoning_content") or "" for m in messages)
+    assert reasoning.strip() == (plan if partial and show else "")
+    assert hy4_engine.reasoning_parser.enable_thinking
+    if tools and not prefill.endswith("tool example"):
+        assert choices[-1]["finish_reason"] == "tool_calls"
+        calls = [t for m in messages for t in m.get("tool_calls") or []]
+        assert [t["function"]["name"] for t in calls] == ["time"]
+    else:
+        assert not any(m.get("tool_calls") for m in messages)
+        # Without tools, disabling reasoning extraction requests raw output.
+        expected = text if not tools and not show else "answer"
+        assert "".join(m.get("content") or "" for m in messages) == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "engine,native",
+    [("vllm", False), ("sglang", False), ("vllm", True), ("sglang", True)],
+)
+@pytest.mark.parametrize("stream", [False, True])
+async def test_hy4_engine_json_preserves_literal_tool_tags(
+    engine, native, stream, hy4_json_config, hy4_engine
+):
+    from ..core import chat_context_var
+
+    if native:
+        fmt = hy4_json_config.pop("response_format")["type"]
+        if engine == "sglang":
+            hy4_json_config["json_schema"] = (
+                '{"type":"object"}' if fmt == "json_object" else {"type": "object"}
+            )
+        elif fmt == "json_object":
+            hy4_json_config["guided_json_object"] = True
+        else:
+            hy4_json_config["guided_json"] = {"type": "object"}
+
+    text = '{"text":"<tool_call:opensource>time</tool_call:opensource>"}'
+
+    model = hy4_engine
+    _mock_hy4_generation(model, text, stream)
     token = chat_context_var.set({})
     try:
         result = await model.async_chat(
@@ -858,8 +957,11 @@ async def test_hy4_vllm_guided_defaults(mode, monkeypatch):
 
     from packaging.version import Version
 
-    from ..vllm import core
+    from ..core import chat_context_var
+    from ..vllm import core, utils
 
+    # Without vLLM, a RuntimeError otherwise terminates the entire test worker.
+    monkeypatch.setattr(utils, "VLLM_ENGINE_DEAD_ERRORS", ())
     monkeypatch.setattr(core, "VLLM_VERSION", Version("0.35.0"))
     monkeypatch.setattr(core, "StructuredOutputsParams", object)
     model = object.__new__(core.VLLMMultiModel)
@@ -875,6 +977,7 @@ async def test_hy4_vllm_guided_defaults(mode, monkeypatch):
     schema = {"type": "object"}
     forced = mode in ("required", "named")
     if forced:
+        config["response_format"] = {"type": "text"}
         config["tools"] = TOOLS
         config["tool_choice"] = (
             "required"
@@ -906,7 +1009,12 @@ async def test_hy4_vllm_guided_defaults(mode, monkeypatch):
         }
     )
     original = deepcopy(config)
-    await model.async_chat([{"role": "user", "content": "time?"}], config)
+    # The mocked prompt builder bypasses vLLM's request context setup.
+    token = chat_context_var.set(dict(config["chat_template_kwargs"]))
+    try:
+        await model.async_chat([{"role": "user", "content": "time?"}], config)
+    finally:
+        chat_context_var.reset(token)
     options = model.async_generate.await_args.args[1]
     params = model._sanitize_generate_config(dict(options))
     if forced:
@@ -1142,3 +1250,253 @@ def test_hy4_llama_custom_name_reasoning_default():
     assert model._sanitize_model_config({})["reasoning_content"] is True
     config = model._sanitize_model_config({"reasoning_content": False})
     assert config["reasoning_content"] is False
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize(
+    "answer", ["answer", "<tool_call:opensource>other</tool_call:opensource>", None]
+)
+@pytest.mark.parametrize("launch_hidden", [True, False])
+def test_hy4_hidden_reasoning_no_call(hy4_direct, stream, answer, launch_hidden):
+    hy4_direct.prepare_parse_reasoning_content(not launch_hidden, enable_thinking=True)
+    parts = ["private"]
+    if answer is not None:
+        parts.extend(["</think:opensource>", answer])
+    hy4_direct.build_streaming_iter = Mock(return_value=(iter(parts), 3))
+    result = hy4_direct.build_direct_chat_result(
+        [{"role": "user", "content": "hi"}],
+        {
+            "tools": TOOLS,
+            "stream": stream,
+            "chat_template_kwargs": (
+                {} if launch_hidden else {"reasoning_content": False}
+            ),
+        },
+    )
+    if stream:
+        messages = [c["delta"] for chunk in result for c in chunk["choices"]]
+    else:
+        messages = [result["choices"][0]["message"]]
+    assert "".join(m.get("content") or "" for m in messages) == (answer or "")
+    assert not any(m.get("reasoning_content") or m.get("tool_calls") for m in messages)
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_hy4_raw_chat_no_synthetic_tag(hy4_direct, stream):
+    text = "plan</think:opensource>answer"
+    hy4_direct.build_streaming_iter = Mock(return_value=(iter([text]), 3))
+    result = hy4_direct.build_direct_chat_result(
+        [{"role": "user", "content": "hi"}],
+        {"stream": stream, "chat_template_kwargs": {"reasoning_content": False}},
+    )
+    if stream:
+        deltas = [c["delta"] for chunk in result for c in chunk["choices"]]
+        assert "".join(d.get("content") or "" for d in deltas) == text
+    else:
+        assert result["choices"][0]["message"]["content"] == text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("engine", ["sglang", "transformers", "vllm"])
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"tool_choice": "required"},
+        {"tool_choice": "required", "tools": []},
+        {
+            "tool_choice": {"type": "function", "function": {"name": "other"}},
+            "tools": TOOLS,
+        },
+        {
+            "tool_choice": "required",
+            "tools": TOOLS,
+            "response_format": {"type": "json_object"},
+        },
+    ],
+)
+async def test_hy4_invalid_forced_choice(hy4_direct, engine, options):
+    from ....core.exceptions import InvalidModelRequestError
+    from ..sglang.core import SGLANGVisionModel
+    from ..vllm.core import VLLMMultiModel
+
+    with pytest.raises(InvalidModelRequestError) as error:
+        if engine == "transformers":
+            hy4_direct.build_direct_chat_result([], options)
+        else:
+            cls = SGLANGVisionModel if engine == "sglang" else VLLMMultiModel
+            model = object.__new__(cls)
+            model.model_family = get_llm_family_by_name("Hy4")
+            model.prepare_parse_reasoning_content(True, enable_thinking=False)
+            await model.async_chat([], options)
+    _assert_hy4_bad_request(error.value)
+
+
+@pytest.mark.parametrize("opened", [True, False])
+def test_hy4_prompt_metadata_overrides_default(hy4_direct, opened):
+    from ..core import chat_context_var
+    from ..utils import with_prompt_reasoning
+
+    prompt = "assistant<think:opensource>" if opened else "assistant prefill"
+    ctx = with_prompt_reasoning(
+        {"reasoning_content": False}, prompt, hy4_direct.reasoning_parser
+    )
+    token = chat_context_var.set(ctx)
+    try:
+        assert hy4_direct._tool_prompt_opens_reasoning() is opened
+    finally:
+        chat_context_var.reset(token)
+
+
+@pytest.mark.parametrize("stream", [True, False])
+@pytest.mark.parametrize("opened", [True, False])
+def test_hy4_grammar_activation_without_xgrammar(hy4_direct, opened, stream):
+    import torch
+
+    def encode(text, **kwargs):
+        return [2, 3] if text == "<think:opensource>" else [4, 5]
+
+    mask = Mock(return_value="masked")
+    hy4_direct._tokenizer = Mock(encode=encode)
+    hy4_direct._pytorch_model_config = {}
+    ids = torch.tensor([[1, 2, 3] if opened else [1, 4, 5]])
+    hy4_direct.build_inputs_from_messages = Mock(return_value={"input_ids": ids})
+    hy4_direct._json_processor = Mock(
+        side_effect=lambda fmt, active: hy4_direct._after_reasoning(mask, active)
+    )
+
+    def generate(kwargs):
+        processor = kwargs["logits_processor"][0]
+        assert processor(ids, "raw") == ("raw" if opened else "masked")
+        assert processor(torch.tensor([[3, 4, 5]]), "raw") == "masked"
+        assert processor(torch.tensor([[4, 5, 6]]), "raw") == "masked"
+        return iter(["plan</think:opensource>{}"] if opened else ["{}"])
+
+    hy4_direct._start_streaming_thread = generate
+    result = hy4_direct.build_direct_chat_result(
+        [{"role": "user", "content": "hi"}],
+        {"stream": stream, "response_format": {"type": "json_object"}},
+    )
+    if stream:
+        messages = [c["delta"] for chunk in result for c in chunk["choices"]]
+    else:
+        messages = [result["choices"][0]["message"]]
+    assert "".join(m.get("content") or "" for m in messages) == "{}"
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize(
+    "prefill,opened",
+    [
+        ("<think:opensource>partial", True),
+        ("<think:opensource>done</think:opensource>answer", False),
+        ("OK", False),
+    ],
+)
+@pytest.mark.parametrize("enabled", [True, False])
+@pytest.mark.parametrize("call", [True, False])
+def test_hy4_transformers_assistant_prefill(
+    hy4_direct, prefill, opened, stream, enabled, call
+):
+    import torch
+
+    header = "<｜hy_start:opensource｜>assistant<｜hy_middle:opensource｜>"
+    prompt = header + "<think:opensource>history" + header + prefill
+    hy4_direct._tokenizer = Mock()
+    hy4_direct._tokenizer.decode.return_value = prompt
+    hy4_direct._tokenizer.encode.return_value = [1]
+    hy4_direct._pytorch_model_config = {}
+    hy4_direct.build_inputs_from_messages = Mock(
+        return_value={"input_ids": torch.tensor([[1, 2, 3]])}
+    )
+    example = "<tool_call:opensource>time</tool_call:opensource>"
+    parts = [example, "</think:opensource>"] if opened else []
+    parts.append(example if call else "answer")
+    hy4_direct._start_streaming_thread = Mock(return_value=iter(parts))
+    result = hy4_direct.build_direct_chat_result(
+        [{"role": "assistant", "content": prefill}],
+        {
+            "stream": stream,
+            "tools": TOOLS,
+            "chat_template_kwargs": {
+                "raw_last_assistant": True,
+                "enable_thinking": enabled,
+                "reasoning_content": False,
+            },
+        },
+    )
+    if stream:
+        messages = [c["delta"] for chunk in result for c in chunk["choices"]]
+    else:
+        messages = [result["choices"][0]["message"]]
+    names = [t["function"]["name"] for m in messages for t in m.get("tool_calls") or []]
+    assert names == (["time"] if call else [])
+    content = "".join(m.get("content") or "" for m in messages)
+    assert content == ("" if call else "answer")
+
+
+@pytest.mark.parametrize("mode", ["json_object", "json_schema", "required", "named"])
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("opened", [False, True])
+@pytest.mark.parametrize("expose", [False, True])
+def test_hy4_constrained_prefill(hy4_direct, mode, stream, opened, expose):
+    import json
+
+    import torch
+
+    prompt = "<think:opensource>partial" if opened else "OK"
+    hy4_direct._tokenizer = Mock()
+    hy4_direct._tokenizer.decode.return_value = prompt
+    hy4_direct._tokenizer.encode.return_value = [1]
+    hy4_direct._pytorch_model_config = {}
+    hy4_direct._processor = Mock()
+    hy4_direct._device = "cpu"
+    render = hy4_direct._processor.apply_chat_template
+    render.return_value.to.return_value = {"input_ids": torch.tensor([[1, 2]])}
+    hy4_direct._json_processor = Mock()
+    context = {
+        "raw_last_assistant": True,
+        "enable_thinking": False,
+        "reasoning_content": expose,
+    }
+    config = {"stream": stream, "chat_template_kwargs": context}
+    forced = mode in ("required", "named")
+    if forced:
+        config["tools"] = TOOLS
+        config["tool_choice"] = (
+            "required"
+            if mode == "required"
+            else {"type": "function", "function": {"name": "time"}}
+        )
+    elif mode == "json_schema":
+        config["response_format"] = {
+            "type": mode,
+            "json_schema": {"name": "answer", "schema": {"type": "object"}},
+        }
+    else:
+        config["response_format"] = {"type": mode}
+    parts = ["plan", "</think:opensource>"] if opened else []
+    parts.append('[{"name":"time","arguments":{}}]' if forced else '{"answer":42}')
+    hy4_direct._start_streaming_thread = Mock(return_value=iter(parts))
+    result = hy4_direct.build_direct_chat_result(
+        [{"role": "assistant", "content": prompt}], config
+    )
+    choices = (
+        [c for chunk in result for c in chunk["choices"]]
+        if stream
+        else result["choices"]
+    )
+    assert render.call_count == 1
+    assert render.call_args.kwargs["enable_thinking"] is False
+    assert render.call_args.kwargs["reasoning_effort"] == "no_think"
+    assert context["enable_thinking"] is False
+    assert hy4_direct._json_processor.call_args.args[1] is opened
+    messages = [c["delta" if stream else "message"] for c in choices]
+    reasoning = "".join(m.get("reasoning_content") or "" for m in messages)
+    assert reasoning.strip() == ("plan" if opened and expose else "")
+    if forced:
+        assert choices[-1]["finish_reason"] == "tool_calls"
+        calls = [t for m in messages for t in m.get("tool_calls") or []]
+        assert [t["function"]["name"] for t in calls] == ["time"]
+    else:
+        content = "".join(m.get("content") or "" for m in messages)
+        assert json.loads(content) == {"answer": 42}

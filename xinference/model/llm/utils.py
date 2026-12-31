@@ -422,7 +422,28 @@ def prompt_opens_reasoning(
     if not isinstance(prompt, str):
         return False
     start = reasoning_parser.reasoning_start_tag.rstrip()
+    if start == "<think:opensource>":
+        # A raw assistant prefill may already contain part of the reasoning.
+        # Ignore markers in previous turns and in the current user message.
+        turn = prompt.rfind("<｜hy_start:opensource｜>")
+        if turn >= 0 and not prompt.startswith(
+            "<｜hy_start:opensource｜>assistant<｜hy_middle:opensource｜>", turn
+        ):
+            return False
+        offset = max(turn, 0)
+        return prompt.rfind(start, offset) > max(
+            prompt.rfind("</think:opensource>", offset),
+            prompt.rfind("<｜hy_end:opensource｜>", offset),
+        )
     return bool(start) and prompt.rstrip().endswith(start)
+
+
+def hy4_prompt_is_closed(prompt: Any, parser: Optional[ReasoningParser]) -> bool:
+    """Only override reasoning when the rendered Hy4 prompt is available."""
+    if getattr(parser, "reasoning_start_tag", None) != "<think:opensource>":
+        return False
+    text = prompt.get("prompt") if isinstance(prompt, dict) else prompt
+    return isinstance(text, str) and not prompt_opens_reasoning(text, parser)
 
 
 def with_prompt_reasoning(
@@ -1618,11 +1639,10 @@ class ChatModelMixin:
         }
 
     def _tool_prompt_opens_reasoning(self) -> bool:
-        # Hy4 opens reasoning in the template even when the caller hides
-        # reasoning_content. Direct Transformers chat has no prompt metadata.
-        return bool(
-            chat_context_var.get({}).get(PROMPT_OPENS_REASONING_CONTEXT_KEY)
-        ) or (
+        context = chat_context_var.get({})
+        if PROMPT_OPENS_REASONING_CONTEXT_KEY in context:
+            return bool(context[PROMPT_OPENS_REASONING_CONTEXT_KEY])
+        return (
             isinstance(self.tool_parser, Hy4ToolParser)
             and self.reasoning_parser is not None
             and self.reasoning_parser.is_enable_thinking()

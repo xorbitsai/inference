@@ -4,6 +4,7 @@ from typing import Any, Dict, List, Tuple, Union
 from .....core.exceptions import InvalidModelRequestError
 from .....model.utils import select_device
 from ....utils import virtual_env_allows_missing_engine
+from ...core import chat_context_var
 from ...llm_family import LLMFamilyV2, LLMSpecV1, register_transformer
 from ...tool_controls import (
     convert_forced_completion,
@@ -12,8 +13,13 @@ from ...tool_controls import (
     prepare_forced_tools,
     single_tool_chunks,
     single_tool_completion,
+    validate_hy4_forced_tools,
 )
-from ...utils import _decode_image
+from ...utils import (
+    PROMPT_OPENS_REASONING_CONTEXT_KEY,
+    _decode_image,
+    prompt_opens_reasoning,
+)
 from ..core import register_non_default_model
 from .core import PytorchMultiModalModel
 
@@ -108,14 +114,12 @@ class Hy4Model(PytorchMultiModalModel):
 
     def build_direct_chat_result(self, messages, generate_config=None):
         config = dict(generate_config or {})
+        config.pop("_hy4_prefill_template", None)
         if config.get("tool_choice") == "none":
             config.pop("tools", None)
         forced = is_forced_tool_choice(config)
         if forced:
-            if config.get("response_format"):
-                raise InvalidModelRequestError(
-                    "Forced tool choice cannot be combined with response_format"
-                )
+            validate_hy4_forced_tools(config)
             messages, config, validators = prepare_forced_tools(messages, config)
         elif (config.get("response_format") or {}).get("type") not in (
             "json_object",
@@ -142,6 +146,12 @@ class Hy4Model(PytorchMultiModalModel):
         expose = context.get(
             "reasoning_content", self.reasoning_parser.reasoning_content
         )
+        if messages and messages[-1].get("role") == "assistant":
+            # Direct chat selects its stream parser before rendering the prompt.
+            # Keep it available until we know whether this prefill needs it,
+            # while rendering with the caller's original thinking controls.
+            config["_hy4_prefill_template"] = context
+            context = {**context, "enable_thinking": True, "reasoning_effort": "high"}
         config["chat_template_kwargs"] = {**context, "reasoning_content": True}
         if validators is None:
             config["stream"] = stream
@@ -190,7 +200,9 @@ class Hy4Model(PytorchMultiModalModel):
         grammar = xgr.GrammarCompiler(info).compile_json_schema(
             schema, strict_mode=False
         )
-        processor = LogitsProcessor(grammar)
+        return self._after_reasoning(LogitsProcessor(grammar), thinking)
+
+    def _after_reasoning(self, processor, thinking: bool):
         if not thinking:
             return processor
         end = self._tokenizer.encode(
@@ -213,23 +225,40 @@ class Hy4Model(PytorchMultiModalModel):
     def build_streaming_iter(self, messages: List[Dict], generate_config: Dict):
         from transformers import TextIteratorStreamer
 
+        template = generate_config.pop("_hy4_prefill_template", None)
+        if template is not None:
+            generate_config["chat_template_kwargs"] = template
         inputs = self.build_inputs_from_messages(messages, generate_config)
         length = inputs["input_ids"].shape[-1]
         kwargs = self.build_generate_kwargs(generate_config)
         kwargs["max_new_tokens"] = self._cap_context_max_new_tokens(
             length, kwargs["max_new_tokens"]
         )
+        # A prefilled turn can already be inside reasoning even when the
+        # caller disabled thinking for new turns. Track the boundary separately.
+        thinking = self.reasoning_parser.is_enable_thinking()
+        opened = False
+        if messages and messages[-1].get("role") == "assistant":
+            prompt = self._tokenizer.decode(
+                inputs["input_ids"][0], skip_special_tokens=False
+            )
+            opened = prompt_opens_reasoning(prompt, self.reasoning_parser)
+        elif thinking:
+            start = self._tokenizer.encode(
+                self.model_family.reasoning_start_tag, add_special_tokens=False
+            )
+            opened = (
+                bool(start) and inputs["input_ids"][0, -len(start) :].tolist() == start
+            )
+        # Direct chat owns this context for the lifetime of the request, including
+        # each resume of its synchronous generator.
+        context = chat_context_var.get(None)
+        if context is not None:
+            context[PROMPT_OPENS_REASONING_CONTEXT_KEY] = opened
+            context["enable_thinking"] = thinking and opened
         fmt = generate_config.get("response_format") or {}
         if fmt.get("type") in ("json_object", "json_schema"):
-            context = (
-                self._get_chat_template_kwargs_from_generate_config(
-                    generate_config, self.reasoning_parser
-                )
-                or {}
-            )
-            kwargs["logits_processor"] = [
-                self._json_processor(fmt, context.get("enable_thinking", True))
-            ]
+            kwargs["logits_processor"] = [self._json_processor(fmt, opened)]
         streamer = TextIteratorStreamer(
             self._tokenizer, skip_prompt=True, skip_special_tokens=False, timeout=60
         )
@@ -258,7 +287,7 @@ class Hy4Model(PytorchMultiModalModel):
                     )
         return self._processor.apply_chat_template(
             processed,
-            add_generation_prompt=True,
+            add_generation_prompt=context.pop("add_generation_prompt", True),
             tokenize=True,
             return_tensors="pt",
             return_dict=True,

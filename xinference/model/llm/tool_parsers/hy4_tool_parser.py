@@ -20,6 +20,7 @@ ToolEvent = tuple[Optional[str], Optional[str], Optional[dict[str, Any]]]
 class Hy4ToolParser(ToolParser):
     """Parse Hy4 XML outside reasoning. Keep stream progress local to each request."""
 
+    filters_plain_text = True
     _group = "<tool_calls:opensource>"
     _group_end = "</tool_calls:opensource>"
     _call = "<tool_call:opensource>"

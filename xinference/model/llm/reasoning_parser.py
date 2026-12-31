@@ -343,6 +343,8 @@ class ReasoningParser:
     def should_insert_start_tag(self) -> bool:
         from .core import chat_context_var
 
+        if self.reasoning_start_tag == "<think:opensource>":
+            return self.auto_insert_start_tag and self.check_content_parser()
         return self.auto_insert_start_tag or (
             self.reasoning_start_tag == "<think>"
             and chat_context_var.get({}).get("reasoning_content", False)
@@ -534,6 +536,13 @@ class ReasoningParser:
         several samples into one chunk, so ``states`` keeps, per choice index,
         whether that choice has started, leading whitespace and any incomplete
         opening tag."""
+        # A lazy Hy4 processor only knows the rendered prompt after the
+        # first next() call. Do not synthesize a tag for a closed prompt.
+        if (
+            self.reasoning_start_tag == "<think:opensource>"
+            and not self.should_insert_start_tag()
+        ):
+            return [chunk]
         prepared: List[Any] = []
         choices = cast(List[Dict[str, Any]], chunk.get("choices") or [])
         if not choices:

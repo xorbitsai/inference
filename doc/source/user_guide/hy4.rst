@@ -101,6 +101,11 @@ Use ``tool_choice="auto"`` to let Hy4 decide whether to call a tool.
 To select a specific function, pass
 ``tool_choice={"type": "function", "function": {"name": "weather"}}``.
 Validate names and arguments before executing calls in your application.
+For forced tool calls on vLLM, SGLang and Transformers, omit
+``response_format`` or use ``{"type": "text"}``. A forced choice requires a
+matching tool declaration and cannot be combined with ``json_object`` or
+``json_schema`` output.
+
 Request structured JSON separately. With automatic tool selection, the
 Hy4 vLLM, SGLang and Transformers adapters remove tool definitions before
 rendering the prompt and disable tool parsing for JSON output. This also
