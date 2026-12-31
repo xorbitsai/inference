@@ -3811,6 +3811,12 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
 
     async def _launch_recovered_model(self, launch_args: Dict):
         """Previously placed replicas can recover without a live topology probe."""
+        peft_model_config = launch_args.get("peft_model_config")
+        if isinstance(peft_model_config, dict):
+            # The recovery file stores the LoRA settings as plain JSON.
+            launch_args["peft_model_config"] = PeftModelConfig.from_dict(
+                peft_model_config
+            )
         devices = launch_args.pop("_scheduler_last_gpus", None)
         launch_args.pop("_scheduler_reserved_gpus", None)
         if launch_args.get("gpu_idx") is not None or not valid_devices(devices):
@@ -3841,6 +3847,8 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 args = WorkerActor._recovery_args(self, uid, args)
                 serializable_args = {}
                 for k, v in args.items():
+                    if isinstance(v, PeftModelConfig):
+                        v = v.to_dict()
                     try:
                         json.dumps(v)
                         serializable_args[k] = v

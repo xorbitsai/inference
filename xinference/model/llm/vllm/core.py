@@ -3336,7 +3336,8 @@ class VLLMModel(WeightCachedModel, LLM):
             # We must set them to avoid falling back to the defaults
             # ("127.0.0.1" and 29501).
             if self._address and ":" in self._address:
-                master_addr = self._address.split(":", 1)[0]
+                # rsplit keeps IPv6 hosts such as "fd00::1" in "fd00::1:31000".
+                master_addr = self._address.rsplit(":", 1)[0].strip("[]")
             else:
                 master_addr = self._address
             model_config.setdefault("master_addr", master_addr)  # type: ignore

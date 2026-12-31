@@ -15,6 +15,10 @@ from ..replica_config import ReplicaConfig, validate_pd_replica_configs
 from ..rpc_context import actor_call, get_current_rpc_metadata, rpc_context
 
 
+def test_pd_model_actor_does_not_support_execution_handle():
+    assert PDModelActor.supports_execution_handle(None) is False
+
+
 def test_round_robin_updates():
     policy = RoundRobinSchedulingPolicy([1, 2])
     assert [policy.schedule() for _ in range(5)] == [1, 2, 1, 2, 1]

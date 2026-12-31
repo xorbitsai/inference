@@ -337,6 +337,7 @@ export function AdvancedRoutingEditor({
                   {(['thinking', 'tools_present', 'stream'] as const).map((key) => (
                     <EditorField key={key} label={t(`tokenRouter.conditions.${key}`)}>
                       <Select
+                        aria-label={t(`tokenRouter.conditions.${key}`)}
                         allowClear={false}
                         value={rule.match[key] === undefined ? 'any' : String(rule.match[key])}
                         options={conditionOptions(
@@ -356,6 +357,7 @@ export function AdvancedRoutingEditor({
                   ))}
                   <EditorField label={t('tokenRouter.actionType')}>
                     <Select
+                      aria-label={t('tokenRouter.actionType')}
                       allowClear={false}
                       value={rule.action.type}
                       options={[
@@ -375,6 +377,7 @@ export function AdvancedRoutingEditor({
                   {rule.action.type === 'route' ? (
                     <EditorField label={t('tokenRouter.targetBackend')}>
                       <Select
+                        aria-label={t('tokenRouter.targetBackend')}
                         allowClear={false}
                         value={rule.action.backend_id}
                         options={backendIds.map((backendId) => ({
@@ -411,6 +414,7 @@ export function AdvancedRoutingEditor({
         <div className="grid gap-3 md:grid-cols-2">
           <EditorField label={t('tokenRouter.actionType')}>
             <Select
+              aria-label={t('tokenRouter.actionType')}
               allowClear={false}
               value={value.defaultAction.type}
               options={[
@@ -429,6 +433,7 @@ export function AdvancedRoutingEditor({
           {value.defaultAction.type === 'route' ? (
             <EditorField label={t('tokenRouter.targetBackend')}>
               <Select
+                aria-label={t('tokenRouter.targetBackend')}
                 allowClear={false}
                 value={value.defaultAction.backend_id}
                 options={backendIds.map((backendId) => ({ value: backendId, label: backendId }))}

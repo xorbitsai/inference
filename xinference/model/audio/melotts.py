@@ -57,8 +57,11 @@ class MeloTTSModel:
 
         import nltk
 
-        # English language requires download averaged_perceptron_tagger_eng
-        nltk.download("averaged_perceptron_tagger_eng")
+        # Avoid fetching the remote NLTK index when the tagger is installed.
+        try:
+            nltk.data.find("taggers/averaged_perceptron_tagger_eng/")
+        except LookupError:
+            nltk.download("averaged_perceptron_tagger_eng")
 
         # The yaml config loaded from model has hard-coded the import paths. please refer to: load_hyperpyyaml
         sys.path.insert(0, os.path.join(os.path.dirname(__file__), "../../thirdparty"))

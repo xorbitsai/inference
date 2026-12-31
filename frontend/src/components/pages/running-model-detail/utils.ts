@@ -238,10 +238,24 @@ export function transformFileInfoForResult(message?: ChatChoicesMessage) {
   return undefined;
 }
 
+export function isExternalModel(model: unknown): boolean {
+  return isRecord(model) && model.virtual_model_type === 'external';
+}
+
+export function isRoutedModel(model: unknown): boolean {
+  return isRecord(model) && model.virtual_model_type === 'routed';
+}
+
 export function isTokenRouterModel(model: unknown): boolean {
+  return isVirtualModel(model) && !isExternalModel(model) && !isRoutedModel(model);
+}
+
+export function isVirtualModel(model: unknown): boolean {
   if (!isRecord(model)) return false;
   return (
     model.model_kind === 'virtual' ||
+    isExternalModel(model) ||
+    isRoutedModel(model) ||
     model.virtual_model_type === 'token_router' ||
     model.model_engine === 'token_router'
   );
@@ -250,7 +264,7 @@ export function isTokenRouterModel(model: unknown): boolean {
 export function transformRunningModelDetail<T extends object>(detail: T) {
   if (!isRecord(detail) || !detail) return {};
   const modelType = typeof detail.model_type === 'string' ? detail.model_type : undefined;
-  const fallbackAbilities = isTokenRouterModel(detail)
+  const fallbackAbilities = isVirtualModel(detail)
     ? [ModelAbility.Chat]
     : (modelType && MODEL_TYPE_ABILITY_MAP[modelType]) || [];
   return {

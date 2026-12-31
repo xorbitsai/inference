@@ -1,5 +1,5 @@
 import axios from 'axios';
-import type { AxiosRequestConfig } from 'axios';
+import type { AxiosRequestConfig, AxiosResponse } from 'axios';
 import { RequestEvents, NO_AUTH } from '@/constants';
 import { eventBus } from '@/lib/event-bus';
 import { requestManager } from '@/lib/request-manager';
@@ -20,6 +20,7 @@ import { withAuthRefreshLock } from '@/lib/auth-refresh-lock';
 declare module 'axios' {
   export interface AxiosRequestConfig {
     noTimeout?: boolean;
+    onResponseHeaders?: (headers: AxiosResponse['headers']) => void;
     skipAuthRefresh?: boolean;
     expectedUserId?: number;
     _retry?: boolean;
@@ -196,6 +197,7 @@ requestInstance.interceptors.request.use(
 /** Response Interception */
 requestInstance.interceptors.response.use(
   (response) => {
+    response.config.onResponseHeaders?.(response.headers);
     return response.data;
   },
   async (error) => {
