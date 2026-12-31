@@ -5230,13 +5230,29 @@ class RESTfulAPI(CancelMixin):
             if "chat_template_kwargs" in kwargs:
                 raw_kwargs["chat_template_kwargs"] = kwargs["chat_template_kwargs"]
 
+        model_request_id = uuid.uuid4().hex
         if not req.stream:
-            try:
-                data = await model.chat(messages, kwargs, raw_params=raw_kwargs)
+            model_call_kwargs: Dict[str, Any] = {"raw_params": raw_kwargs}
+
+            async def generate_response() -> Response:
+                data = await model.chat(messages, kwargs, **model_call_kwargs)
                 if isinstance(data, bytes):
                     data = data.decode("utf-8")
                 chat = json.loads(data) if isinstance(data, str) else data
                 return JSONResponse(content=chat_to_response(chat, req))
+
+            try:
+                if hasattr(model, "is_vllm_backend") and await model.is_vllm_backend():
+                    # Name the engine request so that a disconnect can abort it.
+                    model_call_kwargs["request_id"] = model_request_id
+                    return await _run_non_streaming_request(
+                        request,
+                        model,
+                        model_request_id,
+                        "responses",
+                        generate_response(),
+                    )
+                return await generate_response()
             except RequestIdConflictError as exc:
                 return self._responses_model_error(exc)
             except Exception as exc:
@@ -5245,7 +5261,6 @@ class RESTfulAPI(CancelMixin):
                 await self._report_error_event(model_uid, str(exc))
                 return self._responses_model_error(exc)
 
-        model_request_id = uuid.uuid4().hex
         try:
             iterator = await model.chat(
                 messages, kwargs, raw_params=raw_kwargs, request_id=model_request_id
