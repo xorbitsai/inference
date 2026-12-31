@@ -15,11 +15,19 @@
 # CI: linux
 
 import io
-import os.path
+import os
 import wave
+from pathlib import Path
 
 import pytest
-import requests
+
+
+def _auxiliary_models(**models: str) -> dict:
+    root = os.environ.get("XINFERENCE_TEST_AUDIO_ASSETS")
+    if not root:
+        return {}
+    paths = {key: str(Path(root) / name) for key, name in models.items()}
+    return {"disable_update": True, **paths}
 
 
 def test_restful_api_for_funasr(setup):
@@ -32,10 +40,10 @@ def test_restful_api_for_funasr(setup):
         model_uid="SenseVoiceSmall",
         model_name="SenseVoiceSmall",
         model_type="audio",
+        **_auxiliary_models(vad_model="fsmn-vad"),
     )
     model = client.get_model(model_uid)
-    response = requests.get("https://github.com/openai/whisper/raw/main/tests/jfk.flac")
-    audio = response.content
+    audio = Path(__file__).with_name("jfk.flac").read_bytes()
 
     response = model.transcriptions(audio)
     transcription = response["text"].lower()
@@ -67,11 +75,12 @@ def test_verbose_for_funasr(setup):
         model_uid="paraformer-zh-spk",
         model_name="paraformer-zh-spk",
         model_type="audio",
+        **_auxiliary_models(
+            vad_model="fsmn-vad", punc_model="ct-punc", spk_model="campplus"
+        ),
     )
     model = client.get_model(model_uid)
-    audio_path = os.path.join(os.path.dirname(__file__), "jfk.flac")
-    with open(audio_path, "rb") as f:
-        audio = f.read()
+    audio = Path(__file__).with_name("jfk.flac").read_bytes()
 
     response = model.transcriptions(audio, response_format="verbose_json")
     assert response["text"]

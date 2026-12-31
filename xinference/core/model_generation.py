@@ -73,6 +73,7 @@ class _KVRequest:
     target: Any
     cancelled: bool = False
     lease: Optional[str] = None
+    execution_handle: Optional[str] = None
 
 
 def _check_generation_capacity(model, caches, config, reused):
@@ -315,7 +316,16 @@ class ModelGenerationMixin:
                 )
             target = self.__dict__.get("_serving_generation")
             handoff = getattr(self.__dict__.get("_model"), "_kv_handoff", False)
-            if target is None and not handoff:
+            execution_handle = (
+                kwargs.get("inference_execution_handle")
+                if isinstance(kwargs, dict)
+                else None
+            )
+            if (
+                target is None
+                and not handoff
+                and not (request_id is not None and execution_handle is not None)
+            ):
                 return await super().__on_receive__(message)
             if target is not None and call_method != 0:
                 raise ValueError(
@@ -324,16 +334,25 @@ class ModelGenerationMixin:
             key = _generation_key(target)
             request = None
             result = None
-            if handoff and request_id is not None:
+            if request_id is not None and (handoff or execution_handle is not None):
                 # Reserve before the first await, even with unlimited slots. The
                 # stable actor sees both generations, the admitting actor owns
                 # the native stream and verifies disconnects again on delivery.
-                requests = self.__dict__.setdefault("_kv_requests", {})
+                requests = self.__dict__.get("_kv_requests", {})
                 if request_id in requests:
                     raise RequestIdConflictError(f"Duplicate request id: {request_id}")
+                from .utils import _check_execution_handle_conflict
+
+                _check_execution_handle_conflict(self, request_id, execution_handle)
+                requests = self.__dict__.setdefault("_kv_requests", {})
                 raw = kwargs.get("raw_params")
                 token = raw.get("_pending_stream_id") if isinstance(raw, dict) else None
-                request = requests[request_id] = _KVRequest(request_id, token, target)
+                request = requests[request_id] = _KVRequest(
+                    request_id,
+                    token,
+                    target,
+                    execution_handle=execution_handle,
+                )
             pending_calls = self.__dict__.setdefault("_generation_pending_calls", {})
             pending_calls[key] = pending_calls.get(key, 0) + 1
             try:
@@ -423,13 +442,6 @@ class ModelGenerationMixin:
             finally:
                 if request is not None:
                     if isinstance(result, IteratorWrapper):
-                        if target is None:
-                            leases = self.__dict__.setdefault("_kv_stream_leases", {})
-                        else:
-                            slots = self.__dict__.setdefault("_kv_forwarded", {})
-                            leases = slots.setdefault(key, {})
-                        if self.__dict__.get("_kv_slot_owner") is None:
-                            result._xinference_kv_anchor = self.ref()
                         # The iterator already came from a resolved actor. Avoid
                         # resolving the same UID again on the first SSE read.
                         owner = target if target is not None else self.ref()
@@ -438,6 +450,14 @@ class ModelGenerationMixin:
                             owner.uid,
                         ):
                             result._actor_ref = owner
+                    if handoff and isinstance(result, IteratorWrapper):
+                        if target is None:
+                            leases = self.__dict__.setdefault("_kv_stream_leases", {})
+                        else:
+                            slots = self.__dict__.setdefault("_kv_forwarded", {})
+                            leases = slots.setdefault(key, {})
+                        if self.__dict__.get("_kv_slot_owner") is None:
+                            result._xinference_kv_anchor = self.ref()
                         leases[result._uid] = request
                         request.lease = result._uid
                         result._xinference_kv_lease = result._uid
@@ -456,7 +476,25 @@ class ModelGenerationMixin:
             await iterator.destroy()
 
     async def _call_generation(self, target, method, args, kwargs, request):
-        call = getattr(target, method)(*args, **kwargs)
+        if kwargs is None:
+            kwargs = {}
+        call_kwargs = kwargs
+        if "inference_execution_handle" in kwargs:
+            call_kwargs = dict(kwargs)
+            supports = getattr(target, "supports_execution_handle", None)
+            supported = False
+            if callable(supports):
+                try:
+                    result = await xo.wait_for(supports(), timeout=1.0)
+                    supported = result is True
+                except Exception:
+                    supported = False
+            if not supported:
+                call_kwargs.pop("inference_execution_handle", None)
+                logger.warning(
+                    "inference_execution_handle unsupported; removed from generation kwargs"
+                )
+        call = getattr(target, method)(*args, **call_kwargs)
         if request is None:
             return await call
         from .model import _await_owned_task

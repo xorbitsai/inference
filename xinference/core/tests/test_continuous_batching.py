@@ -40,7 +40,7 @@ class BaseThread(threading.Thread):
             self._ex = e
 
     def join(self, timeout=None):
-        super().join()
+        super().join(timeout)
         if self._ex is not None:
             raise self._ex
 
@@ -78,13 +78,7 @@ class InferenceThread(BaseThread):
 
 
 class InferenceThreadWithError(InferenceThread):
-    def __init__(self, prompt, generate_config, client, model, sleep=None):
-        super().__init__(prompt, generate_config, client, model)
-        self._sleep = sleep
-
     def run_internal(self):
-        if self._sleep is not None:
-            time.sleep(self._sleep)
         if self.stream:
             with pytest.raises(Exception):
                 for res in self._model.chat(
@@ -94,22 +88,6 @@ class InferenceThreadWithError(InferenceThread):
         else:
             with pytest.raises(Exception):
                 self._model.chat(self._prompt, generate_config=self._generate_config)
-
-
-class AbortThread(BaseThread):
-    def __init__(self, client, model_uid, request_id, expected_res, sleep=None):
-        super().__init__()
-        self._client = client
-        self._model_uid = model_uid
-        self._request_id = request_id
-        self._sleep = sleep
-        self._expected_res = expected_res
-
-    def run_internal(self):
-        if self._sleep is not None:
-            time.sleep(self._sleep)
-        result = self._client.abort_request(self._model_uid, self._request_id)
-        assert result["msg"] == self._expected_res
 
 
 @pytest.mark.skipif(
@@ -175,71 +153,68 @@ def test_continuous_batching(setup):
     thread3.join()
     thread4.join()
 
-    # test same request ids
-    # The first request must still be generating when the duplicate one
-    # arrives, otherwise its request id is already evicted from the scheduler
-    # and no error is raised; ask for a long completion to avoid the race.
-    thread1 = InferenceThread(
-        "请写一篇两百字左右的短文，介绍篮球运动的发展历史。",
-        {"stream": True, "request_id": "aaabbb", "max_tokens": 512},
-        client,
-        model,
+    # Wait for an actual chunk so the original request is registered before
+    # attempting a duplicate ID. A thread starting does not imply admission.
+    stream = model.chat(
+        [
+            {
+                "role": "user",
+                "content": "请写一篇两百字左右的短文，介绍篮球运动的发展历史。",
+            }
+        ],
+        generate_config={"stream": True, "request_id": "duplicate", "max_tokens": 512},
     )
-    thread2 = InferenceThreadWithError(
-        "中国的首都是哪座城市？",
-        {"stream": False, "request_id": "aaabbb"},
-        client,
-        model,
-        0.03,
-    )
-    thread1.start()
-    thread2.start()
-    thread1.join()
-    thread2.join()
+    assert next(stream)["choices"]
+    with pytest.raises(RuntimeError, match="Duplicate request id"):
+        model.chat(messages, generate_config={"request_id": "duplicate"})
+    assert list(stream)
 
-    # test abort request for stream
-    # Long completion for the same reason as above: the abort must land while
-    # the request is still running.
-    thread1 = InferenceThread(
-        "请写一篇两百字左右的短文，介绍猫和狗的区别。",
-        {"stream": True, "request_id": "aaabbb", "max_tokens": 512},
-        client,
-        model,
+    # The API blocks aborted IDs for 30 seconds. Keep the negative cases
+    # independent of the live stream, even when the model does not exist.
+    assert (
+        client.abort_request(model_uid_res, "missing")["msg"]
+        == AbortRequestMessage.NOT_FOUND.name
     )
-    thread2 = AbortThread(
-        client, model_uid_res, "bbbaaa", AbortRequestMessage.NOT_FOUND.name
+    assert (
+        client.abort_request("abcd", "unknown-model")["msg"]
+        == AbortRequestMessage.NO_OP.name
     )
-    thread3 = AbortThread(client, "abcd", "aaabbb", AbortRequestMessage.NO_OP.name)
-    thread4 = AbortThread(
-        client, model_uid_res, "aaabbb", AbortRequestMessage.DONE.name, 0.01
-    )
-    thread1.start()
-    thread2.start()
-    thread3.start()
-    thread4.start()
-    with pytest.raises(Exception):
-        thread1.join()
-    thread2.join()
-    thread3.join()
-    thread4.join()
 
-    # test abort request for non-stream
-    # Aborted IDs are blocked for 30 seconds. Use a new ID for this independent
-    # case instead of racing that cancellation tombstone.
-    thread1 = InferenceThread(
-        "请写一篇两百字左右的短文，介绍猫和狗的区别。",
-        {"request_id": "aaabbb-nonstream", "max_tokens": 512},
-        client,
-        model,
+    prompt = "请写一篇两百字左右的短文，介绍猫和狗的区别。"
+    stream = model.chat(
+        [{"role": "user", "content": prompt}],
+        generate_config={
+            "stream": True,
+            "request_id": "abort-stream",
+            "max_tokens": 512,
+        },
     )
-    thread2 = AbortThread(
-        client, model_uid_res, "aaabbb-nonstream", AbortRequestMessage.DONE.name, 0.01
+    assert next(stream)["choices"][0]["finish_reason"] is None
+    result = client.abort_request(model_uid_res, "abort-stream")
+    assert result["msg"] == AbortRequestMessage.DONE.name
+    # ModelActor._track_stream ends an explicitly aborted stream with EOF.
+    # Buffered chunks can arrive, but a normal stop/length finish must not.
+    for chunk in stream:
+        assert all(choice["finish_reason"] is None for choice in chunk["choices"])
+
+    # A non-streaming request has no first chunk to synchronize on. Probe
+    # without installing an abort block before the request is registered.
+    thread = InferenceThread(
+        prompt, {"request_id": "abort-nonstream", "max_tokens": 512}, client, model
     )
-    thread1.start()
-    thread2.start()
-    with pytest.raises(Exception):
-        thread1.join()
-    thread2.join()
+    thread.start()
+    deadline = time.monotonic() + 30
+    while True:
+        result = client.abort_request(
+            model_uid_res, "abort-nonstream", block_duration=0
+        )
+        if result["msg"] != AbortRequestMessage.NOT_FOUND.name or not thread.is_alive():
+            break
+        assert time.monotonic() < deadline, "Request never reached the scheduler"
+        time.sleep(0.05)
+    assert result["msg"] == AbortRequestMessage.DONE.name
+    with pytest.raises(RuntimeError):
+        thread.join(timeout=30)
 
     # correctly terminate model
     client.terminate_model(model_uid_res)

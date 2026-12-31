@@ -27,6 +27,7 @@ from requests.exceptions import ReadTimeout
 from ...core.pd_model import PDModelActor
 from ...core.supervisor import SupervisorActor
 from .. import restful_api
+from .test_llm_null_params import _api
 from .test_llm_request_abort import _new_api
 from .test_model_request_logging import _app
 
@@ -179,6 +180,32 @@ async def test_llm_routes_reject_a_body_that_is_not_a_json_object(
     assert response.json() == {"detail": detail}
     require_model.assert_not_awaited()
     api._get_supervisor_ref.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "prompt,expected",
+    [("hi", "hi"), (["hi"], "hi"), ([], None), (["a", "b"], None), ([1], None)],
+)
+async def test_completion_accepts_a_list_with_a_single_prompt(
+    monkeypatch, prompt, expected
+):
+    api, model = _api(monkeypatch, generate=AsyncMock(return_value=b"{}"))
+    path = "/v1/completions"
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=_app(path, api.create_completion)),
+        base_url="http://test",
+    ) as client:
+        response = await client.post(path, json={"model": "m", "prompt": prompt})
+
+    if expected is None:
+        assert response.status_code == 422
+        assert "exactly one string" in response.text
+        model.generate.assert_not_awaited()
+    else:
+        assert response.status_code == 200
+        assert model.generate.await_args.args[0] == expected
 
 
 class _PDStage(xo.Actor):
