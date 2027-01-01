@@ -645,31 +645,28 @@ class MLXXavierCache:
                         // self.contract.block_size
                         * self.contract.block_size
                     ]
-                if (
-                    len(published) + self.contract.block_size - 1
-                ) // self.contract.block_size > self._capacity_pages:
+                block = self.contract.block_size
+                limit = self._capacity_pages * block
+                protected_tail: tuple[str, ...] = ()
+                if self.config.get("native_scale_in") and cached_tokens % block:
+                    # Carry the original salted tail key into the same actor
+                    # operation as the suffix write, even under concurrent reads.
+                    protected_tail = (
+                        self.keys(published[:cached_tokens], cache_salt)[-1],
+                    )
+                    published = published[:limit]
+                elif len(published) > limit:
                     return
-                start = (
-                    cached_tokens // self.contract.block_size * self.contract.block_size
-                )
-                start = min(start, len(published))
+                start = min(cached_tokens // block * block, len(published))
                 keys = self.keys(published, cache_salt)
-                if (
-                    self.config.get("native_scale_in")
-                    and cached_tokens > start
-                    and len(keys) == self._capacity_pages
-                ):
-                    # The imported segment ends inside a page. Filling the
-                    # entire pool with this request would immediately evict
-                    # that shared tail before another replica can reuse it.
-                    return
                 pages = self.encode(cache, published, start)
                 await self._call(
                     "put",
                     self.contract.fingerprint,
                     keys,
                     pages,
-                    start // self.contract.block_size,
+                    start // block,
+                    *protected_tail,
                 )
             except Exception:
                 logger.warning("MLX Xavier prefix publication failed", exc_info=True)

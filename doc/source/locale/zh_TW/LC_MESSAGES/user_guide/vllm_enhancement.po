@@ -699,3 +699,7 @@ msgstr "兩種後端都支援縮減副本時的交接。Qwen3.5、Qwen3.6 和 Qw
 #: ../../source/user_guide/vllm_enhancement.rst
 msgid "For MLX replica policies with Xavier handoff, use ``enable_xavier=True`` and native storage. Before removing a replica, Xavier reserves space in the shared CPU cache for all prefixes still in its local prompt cache and copies missing pages. Surviving and new replicas can reuse matching prefixes on demand. If capacity is insufficient or the transfer fails, the replica keeps serving. MLX handoff during scale-in does not support LMCache or P/D."
 msgstr "MLX 使用支援 Xavier 交接的副本策略時，請設定 ``enable_xavier=True`` 並使用原生儲存。移除副本前，Xavier 會在共用 CPU 快取中，為該副本本機提示詞快取中仍保留的所有前綴預留空間，並補齊缺少的快取頁。其餘副本和新增副本均可按需重用相符的前綴。容量不足或傳輸失敗時，原副本會繼續提供服務。MLX 縮減副本時的交接不支援 LMCache 或 P/D。"
+
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid "Size ``xavier_cache_bytes`` for the distinct pages of all resident prompt prefixes on the departing replica and any pages reserved by other handoffs. Each 64-token page costs ``256 * num_layers * num_kv_heads * head_dim`` bytes, even for a partial page. Limit each replica's local cache with ``prompt_cache_size`` (default 2 entries) and ``prompt_cache_bytes`` (no byte limit by default)."
+msgstr "設定 ``xavier_cache_bytes`` 時，請計入待移除副本本機所有常駐提示詞前綴的快取頁，以及其他交接已預留的頁面。相同的頁面只計一次。每頁容納 64 個 token，占用 ``256 * num_layers * num_kv_heads * head_dim`` 位元組，未滿一頁也按整頁計算。可透過 ``prompt_cache_size`` （預設 2 筆）和 ``prompt_cache_bytes`` （預設不限位元組數）限制每個副本的本機快取。"

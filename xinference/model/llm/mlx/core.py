@@ -2505,13 +2505,13 @@ class MLXModel(PrefillMixin, LLM, ChatModelMixin):
                 )
             # Claim/copy/release the lease before returning a lazy stream. Even
             # an unconsumed or disconnected response cannot strand the handoff.
-            fetch_options: Dict[str, Any] = {}
-            if generate_config.get("cache_salt") is not None:
-                fetch_options["cache_salt"] = generate_config["cache_salt"]
-            if generate_config.get("prompt_cache_prefix_len") is not None:
-                fetch_options["prefix_len"] = generate_config["prompt_cache_prefix_len"]
             xavier_inputs = dict(
-                prepared_cache=await xavier.fetch(tokens, transfer, **fetch_options),
+                prepared_cache=await xavier.fetch(
+                    tokens,
+                    transfer,
+                    cache_salt=generate_config.get("cache_salt"),
+                    prefix_len=generate_config.get("prompt_cache_prefix_len"),
+                ),
                 prompt_token_ids=tokens,
             )
 
