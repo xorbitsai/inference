@@ -258,6 +258,10 @@ msgid "``enable_chunked_prefill`` (default ``true``): set to ``false`` to use th
 msgstr "设为 ``false`` 以使用之前的步进批处理。"
 
 #: ../../source/user_guide/continuous_batching.rst:102
+msgid "``enable_direct_prefill`` (default ``true``) lets eligible single-request prefill chunks append directly to reserved KV storage. Set it to ``false`` if your model changes cached keys or values in place."
+msgstr "启用 ``enable_direct_prefill`` （默认为 ``true`` ）后，符合条件的单请求预填充分块可直接追加到预留的 KV 缓存空间。如果模型会原地修改缓存中的键或值，请将此选项设为 ``false`` 。"
+
+#: ../../source/user_guide/continuous_batching.rst:102
 msgid "``enable_decode_cache`` (default ``true``): keep a persistent dense decode cache so decode steps do not rebuild the batch cache every token (auto-disabled for sliding-window models; lower memory/latency trade-off only)."
 msgstr "保留一个持久的稠密解码 cache，使解码步无需每个 token 都重建批 cache（滑动窗口模型会自动禁用；仅降低内存/延迟权衡）。"
 

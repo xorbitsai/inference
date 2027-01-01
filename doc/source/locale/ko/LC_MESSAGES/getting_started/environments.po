@@ -92,13 +92,15 @@ msgstr "Xinference 시작 시 건강 검사 타임아웃 시간(초). 기본값�
 msgid "XINFERENCE_DISABLE_HEALTH_CHECK"
 msgstr "XINFERENCE_DISABLE_HEALTH_CHECK"
 
-#: ../../source/getting_started/environments.rst:43
+#: ../../source/getting_started/environments.rst:138
 msgid ""
-"Xinference will automatically report health check at Xinference startup. "
-"Setting this environment to 1 can disable health check."
+"Set this variable to 1 to disable health checks and periodic resource "
+"reports. Administrators can still select registered workers for replica "
+"placement in the Web UI. Without a report, the UI shows the GPU count "
+"recorded at registration but cannot show live utilization."
 msgstr ""
-"조건이 충족되면, Xinference는 자동으로 worker 상태를 보고합니다. 환경 변수를 1로 설정하면 상태 확인을 비활성화할 "
-"수 있습니다."
+"이 변수를 1로 설정하면 상태 확인과 주기적인 리소스 보고가 비활성화됩니다. 관리자는 웹 UI에서 복제본을 배치할 때 등록된 워커를 계속 "
+"선택할 수 있습니다. 리소스 보고가 없으면 UI에 등록 시 기록된 GPU 수는 표시되지만 실시간 사용률은 표시되지 않습니다."
 
 #: ../../source/getting_started/environments.rst:47
 msgid "XINFERENCE_DISABLE_METRICS"
@@ -196,6 +198,50 @@ msgid ""
 "GPU allocation strategy for replicas. Default is "
 "``IDLE_FIRST_LAUNCH_STRATEGY``."
 msgstr "복제본의 GPU 할당 전략입니다. 기본값은 ``IDLE_FIRST_LAUNCH_STRATEGY`` 입니다."
+
+#: ../../source/getting_started/environments.rst:245
+msgid "XINFERENCE_SCHEDULER_NUMA_AWARE"
+msgstr "XINFERENCE_SCHEDULER_NUMA_AWARE"
+
+#: ../../source/getting_started/environments.rst:247
+msgid "Set to 1 on the worker to prefer GPUs on the same NUMA node for equal loads on Linux with CUDA. The default is 0. Explicit GPU choices, per-rank NUMA mappings and CUDA device order overrides take precedence. With all four scheduler options off, the worker skips topology discovery and keeps the original placement rules. Binding alone does not change GPU selection."
+msgstr "CUDA를 사용하는 Linux 워커에서 1로 설정하면 부하가 같을 때 같은 NUMA 노드의 GPU를 우선합니다. 기본값은 0입니다. 명시적으로 지정한 GPU, 랭크별 NUMA 매핑 및 CUDA 장치 순서가 우선합니다. 네 가지 스케줄러 옵션을 모두 끄면 워커는 토폴로지 탐색을 건너뛰고 기존 배치 규칙을 유지합니다. 바인딩만 켜면 GPU 선택은 바뀌지 않습니다."
+
+#: ../../source/getting_started/environments.rst:249
+msgid "XINFERENCE_SCHEDULER_NUMA_BIND"
+msgstr "XINFERENCE_SCHEDULER_NUMA_BIND"
+
+#: ../../source/getting_started/environments.rst:251
+msgid "Set to 1 on the worker to bind eligible single-GPU models to nearby CPUs and prefer local memory. The default is 0. This requires a known Linux CUDA topology and skips multi-worker launches, vLLM and SGLang. Multi-GPU Transformers models also qualify when all visible GPUs belong to the same NUMA node."
+msgstr "워커에서 1로 설정하면 해당 단일 GPU 모델을 가까운 CPU에 바인딩하고 로컬 메모리를 우선합니다. 기본값은 0입니다. Linux CUDA 토폴로지를 확인할 수 있어야 하며 여러 워커에서 실행하거나 vLLM 또는 SGLang을 사용하면 건너뜁니다. 여러 GPU를 사용하는 Transformers 모델도 보이는 모든 GPU가 동일한 NUMA 노드에 속하면 적용 대상입니다."
+
+#: ../../source/getting_started/environments.rst:253
+msgid "XINFERENCE_SCHEDULER_XOSCAR_RANK_NUMA_BIND"
+msgstr "XINFERENCE_SCHEDULER_XOSCAR_RANK_NUMA_BIND"
+
+#: ../../source/getting_started/environments.rst:255
+msgid "Set to 1 on the worker to bind each Xinference-managed Xoscar rank to CPUs near its GPU and prefer local memory. This includes the vLLM Xoscar executor. Native vLLM and SGLang processes keep their own policies. Explicit engine NUMA settings take precedence. The default is 0."
+msgstr "워커에서 1로 설정하면 Xinference가 관리하는 각 Xoscar 랭크를 해당 GPU에 가까운 CPU에 바인딩하고 로컬 메모리를 우선합니다. vLLM Xoscar 실행기도 포함됩니다. 기본 vLLM 및 SGLang 프로세스는 자체 정책을 유지합니다. 명시적 엔진 NUMA 설정이 우선합니다. 기본값은 0입니다."
+
+#: ../../source/getting_started/environments.rst:257
+msgid "XINFERENCE_SCHEDULER_GPU_TOPOLOGY"
+msgstr "XINFERENCE_SCHEDULER_GPU_TOPOLOGY"
+
+#: ../../source/getting_started/environments.rst:259
+msgid "Set to 1 on the worker to query nvidia-smi at startup. For equally loaded GPU groups, prefer stronger NVLink or shorter PCIe paths, comparing the weakest links first, then NUMA locality. Missing data and large searches fall back to NUMA placement. The default is 0."
+msgstr "워커에서 1로 설정하면 시작 시 nvidia-smi를 조회합니다. 부하가 같은 GPU 그룹에서는 가장 약한 연결부터 비교하여 더 강한 NVLink 또는 더 짧은 PCIe 경로를 우선하고 다음으로 NUMA 근접성을 고려합니다. 데이터가 부족하거나 검색 규모가 크면 NUMA 배치로 돌아갑니다. 기본값은 0입니다."
+
+#: ../../source/getting_started/environments.rst:261
+msgid "With NUMA-aware or GPU topology placement, initial launches and batch scale-ups account for other replicas’ pinned GPUs on each worker. Shared GPUs count pending assignments toward load. Exclusive GPUs stay reserved. If workers disagree on the download source, the supervisor retries placement once without topology preferences."
+msgstr "NUMA 또는 GPU 토폴로지 기반 배치에서는 처음 시작하거나 여러 복제본을 추가할 때 워커별로 다른 복제본에 지정된 GPU를 고려합니다. 공유 GPU의 부하에는 대기 중인 할당도 포함하며 전용 GPU는 예약합니다. 다운로드 출처가 다르면 슈퍼바이저가 토폴로지 우선순위를 적용하지 않고 배치를 한 번 더 시도합니다."
+
+#: ../../source/getting_started/environments.rst:263
+msgid "On recovery, explicit assignments take priority. The worker stores previous automatic assignments separately in scheduler_placement.json. It can reuse available GPUs even after you disable placement or if topology discovery fails. Older workers can still read models.json."
+msgstr "복구 시 명시적 할당을 우선합니다. 워커는 자동 할당을 scheduler_placement.json에 별도로 저장하며 최적화를 끄거나 토폴로지 검색에 실패해도 사용 가능한 기존 GPU를 다시 사용할 수 있습니다. 이전 버전의 워커도 models.json을 읽을 수 있습니다."
+
+#: ../../source/getting_started/environments.rst:265
+msgid "For rolling upgrades, upgrade the supervisor first. When an older supervisor cannot report pending GPU reservations, an upgraded worker uses the original GPU selection rules for automatic single-worker launches. Worker handoff keeps matching placement history even when topology detection fails or placement is disabled."
+msgstr "롤링 업그레이드 시 슈퍼바이저를 먼저 업그레이드하세요. 이전 슈퍼바이저가 대기 중인 GPU 예약을 알릴 수 없으면 새 워커는 단일 워커 복제본에 기존 자동 선택 규칙을 적용합니다. 토폴로지 검색에 실패하거나 최적화를 꺼도 워커 인계 시 실제 할당과 일치하는 이력을 유지합니다."
 
 #: ../../source/getting_started/environments.rst:95
 msgid "XINFERENCE_MAX_CONCURRENT_LAUNCHES"
@@ -624,3 +670,176 @@ msgstr ""
 "위젯 세션을 열거나 갱신하려면 로그인한 사용자에게 ``models:list`` 권한이 필요합니다. 도구 액세스는 최대 15분 동안 지속되며"
 " 로그인 토큰이 먼저 만료되면 즉시 종료됩니다. 동일한 사용자는 도구 액세스 만료 후 최대 1시간 이내에 유효한 로그인 토큰으로 세션을 "
 "갱신할 수 있습니다. 세션은 메모리에 유지되므로 Xinference를 재시작한 후에는 다시 열어야 합니다."
+
+#: ../../source/getting_started/environments.rst:456
+msgid "XINFERENCE_GATEWAY_CONFIG"
+msgstr "XINFERENCE_GATEWAY_CONFIG"
+
+#: ../../source/getting_started/environments.rst:458
+msgid "Path to a JSON file that maps aliases to OpenAI-compatible chat endpoints. Set the provider key on the API server and restart it after changes. Use HTTPS except for loopback tests. In this example, requests to ``/v1/chat/completions`` with ``model=\"external:deepseek\"`` send the conversation to DeepSeek and may incur charges. Restrict access to this alias with Xinference authentication."
+msgstr "별칭을 OpenAI 호환 채팅 엔드포인트에 연결하는 JSON 파일의 경로입니다. API 서버에 공급자 키를 설정하고 변경 후 서버를 다시 시작하세요. 루프백 테스트를 제외하고 HTTPS를 사용하세요. 이 예시에서 ``model=\"external:deepseek\"`` 로 ``/v1/chat/completions`` 에 요청하면 대화가 DeepSeek으로 전송되며 요금이 부과될 수 있습니다. Xinference 인증으로 이 별칭에 대한 접근을 제한하세요."
+
+#: ../../source/getting_started/environments.rst:480
+msgid "With advanced authentication, administrators can also open **Providers** to test an endpoint, select or enter chat model IDs and assign aliases. Testing reads the model list without sending a chat request. Saving applies immediately on this API host. The server encrypts these settings in ``$XINFERENCE_HOME/gateway/providers.enc`` with a key derived from the authentication encryption secret. File aliases are read-only in the UI. External models reject requests that require ``cache_salt``."
+msgstr "고급 인증을 활성화하면 관리자는 **모델 공급자** 에서 연결을 테스트하고 채팅 모델 ID를 선택하거나 입력하여 별칭을 지정할 수 있습니다. 테스트는 채팅 요청을 보내지 않고 모델 목록만 읽습니다. 저장 즉시 현재 API 호스트에 적용됩니다. 서버는 인증용 암호화 키에서 파생된 키로 설정을 암호화하여 ``$XINFERENCE_HOME/gateway/providers.enc`` 에 저장합니다. 파일에 지정된 별칭은 UI에서 읽기 전용입니다. 외부 모델은 ``cache_salt`` 가 필요한 요청을 거부합니다."
+
+#: ../../source/getting_started/environments.rst:488
+msgid "Discovery excludes known non-chat models from the list and count. If the provider returns only model IDs, Xinference uses the built-in catalog and common naming patterns. Check unfamiliar IDs before adding them."
+msgstr "채팅을 지원하지 않는 것으로 확인된 모델은 목록과 개수에서 제외됩니다. 공급자가 모델 ID만 반환하면 Xinference는 내장 카탈로그와 일반적인 명명 규칙을 사용해 모델을 필터링합니다. 낯선 ID를 추가하기 전에 채팅 지원 여부를 확인하세요."
+
+#: ../../source/getting_started/environments.rst:492
+msgid "The provider name is visible to users who can see the alias. Model Services and the model list and detail APIs use the name set in **Providers**. For a file alias, set the optional ``provider_name`` field to supply this display name."
+msgstr "별칭을 볼 수 있는 사용자는 공급자 이름도 볼 수 있습니다. 모델 서비스 화면과 모델 목록 및 상세 정보 API는 **공급자** 에 설정한 이름을 사용합니다. 파일에 정의한 별칭은 선택 필드인 ``provider_name`` 으로 표시 이름을 지정할 수 있습니다."
+
+#: ../../source/getting_started/environments.rst:496
+msgid "An invalid configuration or missing API key prevents startup. If a file alias conflicts with an enabled alias in **Providers**, Xinference omits it from the model list and returns HTTP 409 for that ID. Disable or rename the stored alias to resolve the conflict."
+msgstr "설정이 잘못되었거나 API 키가 없으면 시작할 수 없습니다. 파일의 별칭이 **공급자** 에서 활성화된 별칭과 충돌하면 해당 ID가 모델 목록에서 숨겨지고 요청 시 HTTP 409가 반환됩니다. 저장된 별칭을 비활성화하거나 이름을 변경하세요."
+
+#: ../../source/getting_started/environments.rst:501
+msgid "An enabled autostart entry reserves its model ID even before the model starts. At startup, Xinference logs any conflict with a file alias. It hides the conflicting ID from the model list and returns HTTP 409 for requests to that ID until you resolve the conflict."
+msgstr "자동 시작 항목을 활성화하면 모델이 시작되기 전에도 모델 ID가 예약됩니다. Xinference는 시작 시 설정 파일의 별칭과 충돌하는 ID를 로그에 기록합니다. 충돌을 해결할 때까지 해당 ID를 모델 목록에서 숨기고 이 ID에 대한 요청에 HTTP 409를 반환합니다."
+
+#: ../../source/getting_started/environments.rst:506
+msgid "Each API process shares a pool of 100 connections across external chat providers and keeps up to 20 idle connections. Requests wait up to 5 seconds for a connection from the pool before returning HTTP 504. Non-streaming responses larger than 8 MiB return HTTP 502."
+msgstr "각 API 프로세스의 외부 채팅 제공업체는 최대 100개의 연결을 지원하는 풀을 공유합니다. 풀에는 유휴 연결을 최대 20개까지 유지합니다. 5초 안에 풀에서 연결을 얻지 못하면 HTTP 504를 반환합니다. 비스트리밍 응답이 8 MiB를 초과하면 HTTP 502를 반환합니다."
+
+#: ../../source/getting_started/environments.rst:511
+msgid "For external chat requests, the connection timeout is 10 seconds. The read timeout is 300 seconds of inactivity, including gaps between chunks. A timeout before the response starts returns HTTP 504. If streaming has already started, the stream ends early."
+msgstr "외부 채팅 요청의 연결 제한 시간은 10초입니다. 데이터 청크 사이의 간격을 포함해 300초 동안 데이터를 받지 못하면 읽기 시간이 초과됩니다. 응답을 시작하기 전에 시간이 초과되면 HTTP 504를 반환합니다. 스트리밍이 이미 시작된 경우 스트림이 중간에 종료됩니다."
+
+#: ../../source/getting_started/environments.rst:516
+msgid "Changing ``XINFERENCE_AUTH_ENCRYPTION_KEY`` makes ``providers.enc`` unreadable (HTTP 503). Restore the original key or move the file aside and reconfigure the providers."
+msgstr "``XINFERENCE_AUTH_ENCRYPTION_KEY`` 를 변경하면 ``providers.enc`` 파일을 읽을 수 없습니다(HTTP 503). 원래 키를 복원하거나 파일을 다른 곳으로 옮긴 후 공급자를 다시 설정하세요."
+
+#: ../../source/getting_started/environments.rst:520
+msgid "Keep provider settings and startup aliases identical on all API servers sharing a supervisor. Xinference does not synchronize them across hosts."
+msgstr "같은 Supervisor를 공유하는 모든 API 서버에서 공급자 설정과 시작 파일의 별칭을 동일하게 유지하세요. Xinference는 호스트 간에 이 설정을 동기화하지 않습니다."
+
+#: ../../source/getting_started/environments.rst:523
+msgid "Administrators can list, create, test, update and delete providers using these endpoints. Use the current ``revision`` in the update body or delete query."
+msgstr "관리자는 다음 엔드포인트에서 공급자를 조회, 생성, 테스트, 수정 및 삭제할 수 있습니다. 현재 ``revision`` 값을 수정 요청의 본문이나 삭제 요청의 쿼리에 지정하세요."
+
+#: ../../source/getting_started/environments.rst:526
+msgid "These endpoints require advanced authentication and the ``admin`` scope. With advanced authentication disabled, they return HTTP 404."
+msgstr "이 엔드포인트에는 고급 인증과 ``admin`` 권한이 필요합니다. 고급 인증을 끄면 HTTP 404를 반환합니다."
+
+#: ../../source/getting_started/environments.rst:529
+msgid "Create and update return the saved provider with ``id`` and ``revision``, without ``api_key``. Send the full ``models`` list on update. To reuse a stored key, keep ``base_url`` unchanged and omit ``api_key``. For discovery with a stored key, also supply ``id`` and ``revision``."
+msgstr "생성 및 수정 시 저장된 공급자 정보에 ``id`` 와 ``revision`` 이 포함되고 ``api_key`` 는 제외됩니다. 수정 시 전체 ``models`` 목록을 보내세요. 저장된 키를 재사용하려면 ``base_url`` 을 그대로 두고 ``api_key`` 를 생략하세요. 저장된 키로 모델을 조회할 때는 ``id`` 와 ``revision`` 도 지정하세요."
+
+#: ../../source/getting_started/environments.rst:567
+#: ../../source/getting_started/environments.rst:617
+msgid "Cause"
+msgstr "원인"
+
+#: ../../source/getting_started/environments.rst:569
+msgid "Invalid JSON or a body that is not an object"
+msgstr "잘못된 JSON 또는 객체가 아닌 요청 본문"
+
+#: ../../source/getting_started/environments.rst:570
+msgid "Stale revision, missing provider or model ID conflict"
+msgstr "오래된 버전, 공급자 없음 또는 모델 ID 충돌"
+
+#: ../../source/getting_started/environments.rst:571
+msgid "Invalid fields, missing revision on delete or new key required"
+msgstr "잘못된 필드, 삭제 시 버전 누락 또는 새 키 필요"
+
+#: ../../source/getting_started/environments.rst:572
+msgid "Discovery failed or the provider returned an invalid catalog"
+msgstr "조회 실패 또는 공급자가 잘못된 모델 목록을 반환함"
+
+#: ../../source/getting_started/environments.rst:573
+msgid "Provider storage or model ownership check unavailable"
+msgstr "공급자 저장소에 접근할 수 없거나 모델 ID 소유권 확인 불가"
+
+#: ../../source/getting_started/environments.rst:574
+msgid "Provider discovery timed out"
+msgstr "공급자 모델 목록 조회 시간 초과"
+
+#: ../../source/getting_started/environments.rst:577
+msgid "Local-first chat routing"
+msgstr "로컬 우선 채팅 라우팅"
+
+#: ../../source/getting_started/environments.rst:580
+msgid "With advanced authentication, administrators configure routes separately on each API host. Routes do not sync across hosts. Each route requires a local chat model UID, an enabled external alias in ``fallback`` and explicit consent (``allow_external`` must be ``true``). Sending conversations may incur charges."
+msgstr "고급 인증을 사용하면 관리자가 API 호스트마다 경로를 별도로 설정합니다. 경로는 호스트 간에 동기화되지 않습니다. 각 경로에는 로컬 채팅 모델 UID와 ``fallback`` 에 지정할 활성 외부 별칭이 필요합니다. 외부 전송에 명시적으로 동의하려면 ``allow_external`` 값을 반드시 ``true`` 로 설정해야 합니다. 대화를 전송하면 요금이 발생할 수 있습니다."
+
+#: ../../source/getting_started/environments.rst:595
+msgid "The route appears in ``/v1/models``. The caller needs access to the route, the local model and, for fallback, the external alias. Send the header ``X-Xinference-Local-Only: true`` to prevent external calls."
+msgstr "경로는 ``/v1/models`` 에 표시됩니다. 호출자는 경로와 로컬 모델에 대한 접근 권한이 필요하며 대체 모델을 사용할 때는 외부 별칭에 대한 권한도 필요합니다. 외부 호출을 차단하려면 ``X-Xinference-Local-Only: true`` 헤더를 보내세요."
+
+#: ../../source/getting_started/environments.rst:599
+msgid "Xinference uses the fallback when the primary is missing or loading. Set ``fallback_on_overload`` to ``true`` to include exhausted local capacity. Authorization and admission failures never trigger fallback. Once local inference starts, Xinference never replays the request, even if a stream fails."
+msgstr "기본 모델이 없거나 로딩 중이면 Xinference는 대체 모델을 사용합니다. 로컬 처리 용량이 소진된 경우에도 전환하려면 ``fallback_on_overload`` 값을 ``true`` 로 설정하세요. 권한 확인이나 요청 승인에 실패하면 전환하지 않습니다. 로컬 추론이 시작되면 스트림이 중단되어도 요청을 다시 보내지 않습니다."
+
+#: ../../source/getting_started/environments.rst:604
+msgid "Use ``GET /v1/routed_models`` to list configurations. Include the current ``revision`` in the full configuration for ``PUT`` or in the query for ``DELETE``. Both use ``/v1/routed_models/smart-chat`` in this example. Stale revisions return HTTP 409."
+msgstr "``GET /v1/routed_models`` 로 설정 목록을 조회하세요. 현재 ``revision`` 값을 ``PUT`` 요청의 전체 설정이나 ``DELETE`` 요청의 쿼리에 포함하세요. 이 예에서는 두 작업 모두 ``/v1/routed_models/smart-chat`` 을 사용합니다. 이전 버전을 보내면 HTTP 409를 반환합니다."
+
+#: ../../source/getting_started/environments.rst:609
+msgid "``PUT`` replaces the entire route. Omitting ``enabled`` resets it to ``true``. Omitting ``fallback_on_overload`` resets it to ``false``."
+msgstr "``PUT`` 은 전체 경로를 대체합니다. ``enabled`` 를 생략하면 ``true`` 로, ``fallback_on_overload`` 를 생략하면 ``false`` 로 재설정됩니다."
+
+#: ../../source/getting_started/environments.rst:612
+msgid "Requests with ``cache_salt`` can only run locally. An attempted fallback returns HTTP 400. With ``XINFERENCE_REQUIRE_CACHE_SALT=1``, external fallback is unavailable."
+msgstr "``cache_salt`` 가 있는 요청은 로컬에서만 실행할 수 있습니다. 외부 모델로 전환을 시도하면 HTTP 400을 반환합니다. ``XINFERENCE_REQUIRE_CACHE_SALT=1`` 로 설정하면 외부 모델로 전환할 수 없습니다."
+
+#: ../../source/getting_started/environments.rst:619
+msgid "Invalid JSON or attempted fallback with cache isolation"
+msgstr "잘못된 JSON 또는 캐시 격리 상태에서 외부 모델로 전환 시도"
+
+#: ../../source/getting_started/environments.rst:620
+msgid "Model ID conflict or stale revision"
+msgstr "모델 ID 충돌 또는 오래된 버전"
+
+#: ../../source/getting_started/environments.rst:621
+msgid "Invalid route, missing consent or unknown fallback alias"
+msgstr "잘못된 경로, 외부 전송 동의 누락 또는 알 수 없는 대체 모델 별칭"
+
+#: ../../source/getting_started/environments.rst:622
+msgid "Route storage, ownership check or fallback unavailable"
+msgstr "경로 저장소, 소유권 확인 또는 대체 모델 사용 불가"
+
+#: ../../source/getting_started/environments.rst:625
+msgid "Ordered chat fallback"
+msgstr "순차적 채팅 대체"
+
+#: ../../source/getting_started/environments.rst:628
+msgid "Use ``fallback`` to try 2 to 8 distinct chat targets in order. You can mix local model UIDs and enabled external aliases. Set ``allow_external`` to ``true`` if any target is external."
+msgstr "``fallback`` 을 사용하면 서로 다른 채팅 대상 2~8개를 순서대로 시도합니다. 로컬 모델 UID와 활성화된 외부 별칭을 함께 사용할 수 있습니다. 외부 대상이 하나라도 있으면 ``allow_external`` 을 ``true`` 로 설정하세요."
+
+#: ../../source/getting_started/environments.rst:639
+msgid "Call ``routed:team-chat`` through ``/v1/chat/completions``. The caller needs access to the route and each attempted target. Both ``X-Xinference-Local-Only: true`` and ``cache_salt`` skip external targets."
+msgstr "``/v1/chat/completions`` 를 통해 ``routed:team-chat`` 을 호출합니다. 호출자는 경로와 실제로 시도하는 각 대상에 접근할 권한이 있어야 합니다. ``X-Xinference-Local-Only: true`` 또는 ``cache_salt`` 를 지정하면 외부 대상을 건너뜁니다."
+
+#: ../../source/getting_started/environments.rst:643
+msgid "Local targets follow the same fallback rules as ``local_first``. Xinference skips unavailable aliases and tries the next target if it cannot establish a connection or obtain one from the pool."
+msgstr "로컬 대상에는 ``local_first`` 와 동일한 대체 규칙이 적용됩니다. Xinference는 사용할 수 없는 별칭을 건너뛰며, 연결을 설정하거나 풀에서 연결을 얻을 수 없으면 다음 대상을 시도합니다."
+
+#: ../../source/getting_started/environments.rst:647
+msgid "Once a request may have reached a provider, Xinference stops switching targets. This includes HTTP errors, write or read timeouts and interrupted streams."
+msgstr "요청이 제공업체에 도달했을 가능성이 있으면 Xinference는 대상 전환을 중단합니다. 여기에는 HTTP 오류, 쓰기 또는 읽기 시간 초과, 스트림 중단이 포함됩니다."
+
+#: ../../source/getting_started/environments.rst:650
+msgid "For requests with ``logit_bias``, ``fallback`` follows the configured order. Xinference forwards the parameter unchanged to a selected external target. If it selects a local model, it returns HTTP 501 and stops."
+msgstr "``logit_bias`` 가 포함된 요청에도 ``fallback`` 은 설정된 순서를 따릅니다. Xinference는 외부 대상을 선택하면 매개변수를 그대로 전달합니다. 로컬 모델을 선택하면 HTTP 501을 반환하고 처리를 중단합니다."
+
+#: ../../source/getting_started/environments.rst:654
+msgid "Inspect a routed chat request"
+msgstr "채팅 요청의 라우팅 과정 확인"
+
+#: ../../source/getting_started/environments.rst:657
+msgid "For ``local_first`` and ``fallback``, inspect the response headers from ``/v1/chat/completions``. In this example a busy local model caused a switch to an external alias. The provider display name is optional. Decode percent escapes in the backend and provider values."
+msgstr "``local_first`` 또는 ``fallback`` 을 사용하면 ``/v1/chat/completions`` 의 응답 헤더를 확인하세요. 아래 예에서는 로컬 모델이 사용 중이어서 외부 별칭으로 전환했습니다. 제공업체 표시 이름은 선택 사항입니다. 백엔드와 제공업체 값의 퍼센트 인코딩을 디코딩하세요."
+
+#: ../../source/getting_started/environments.rst:671
+msgid "``primary`` means the first eligible target was selected. Otherwise the reason describes the last switch. Targets excluded by local-only or cache isolation rules do not count as attempts."
+msgstr "``primary`` 는 조건을 충족한 첫 번째 대상을 선택했음을 뜻합니다. 그 외의 경우에는 마지막으로 전환한 이유를 표시합니다. 로컬 전용 또는 캐시 격리 규칙으로 제외된 대상은 시도 횟수에 포함되지 않습니다."
+
+#: ../../source/getting_started/environments.rst:675
+msgid "Find ``X-Request-ID`` in the API host's ``routed_chat`` log to see the ordered attempts, outcome and elapsed time in milliseconds. This record excludes message content and credentials. Streaming duration includes generation. A stream can fail after HTTP 200. When OpenTelemetry is enabled, the request span also includes routing attributes and attempt events."
+msgstr "API 호스트의 ``routed_chat`` 로그에서 ``X-Request-ID`` 값을 검색하면 시도 순서, 결과 및 경과 시간(밀리초)을 볼 수 있습니다. 이 기록에는 메시지 내용이나 인증 정보가 포함되지 않습니다. 스트리밍 시간에는 생성 시간이 포함됩니다. HTTP 200 이후에도 스트림이 실패할 수 있습니다. OpenTelemetry를 활성화하면 요청 스팬에도 라우팅 속성과 시도별 이벤트가 포함됩니다."
+
+#: ../../source/getting_started/environments.rst:681
+msgid "With metrics enabled, query ``/metrics`` on the API host. Each request contributes one outcome and one duration. Each switch contributes one fallback. Model names and request IDs stay out of metric labels."
+msgstr "메트릭을 활성화한 경우 API 호스트에서 ``/metrics`` 를 조회하세요. 각 요청은 결과와 소요 시간을 한 번씩 기록하며 각 전환은 대체 한 번으로 계산됩니다. 메트릭 레이블에는 모델 이름과 요청 ID가 포함되지 않습니다."

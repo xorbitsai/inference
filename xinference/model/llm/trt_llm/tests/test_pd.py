@@ -99,6 +99,23 @@ def xavier_decode(model, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_late_stream_close_does_not_release_replacement_handoff(xavier_decode):
+    model, transfer = xavier_decode
+    config = {"stream": True, "_pd_kv_transfer_params": transfer}
+    old = await model.async_generate("hi", config, "same")
+    model.stop()
+    model.load()
+    model._pd = TRTLLMPD("decode", "xavier")
+    current = await model.async_generate("hi", config, "same")
+    try:
+        await old.aclose()
+        assert "same" in model._pd.active
+    finally:
+        await current.aclose()
+    assert not model._pd.active
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("method", ["async_generate", "async_chat"])
 @pytest.mark.parametrize("close", ["aclose", "destroy_wrapper"])
 async def test_unstarted_xavier_stream_releases_prepared_state(
@@ -183,6 +200,7 @@ async def test_native_context_round_trip_keeps_tokens_and_cleans_source(
     p._native = SimpleNamespace(release=release_native)
 
     def generate(tokens, params, streaming, disaggregated_params):
+        assert streaming is True  # P/D submissions keep their own streaming mode.
         request = Request()
         request.disaggregated_params = SimpleNamespace(
             first_gen_tokens=[9],
@@ -350,6 +368,7 @@ def test_xavier_callback_uses_native_salt_and_cleans_registration(monkeypatch):
     handle = SimpleNamespace(request_id=11)
     engine = SimpleNamespace(generate_async=Mock(return_value=handle))
     submit_xavier(engine, [1, 2], None, state)
+    assert engine.generate_async.call_args.kwargs["streaming"] is True
     callback = SimpleNamespace(request_id=101, cache_salt_id=456)
     assert request_state(callback) is state
     forget_request(handle)

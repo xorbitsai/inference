@@ -11,20 +11,23 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+# CI: linux
 
 import asyncio
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 import xoscar as xo
 
+from ..exceptions import BatchRequestRedirect
 from ..model import ModelActor, request_limit
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "streaming,metric_call",
-    [(False, call) for call in range(1, 5)] + [(True, call) for call in range(1, 4)],
+    [(False, call) for call in range(1, 5)] + [(True, call) for call in range(1, 3)],
 )
 async def test_cancelled_metrics_release_request_limit(metric_call, streaming):
     entered = asyncio.Event()
@@ -97,6 +100,31 @@ async def test_stream_retains_limit_until_client_releases_it():
     assert actor._serve_count == 1
     assert [chunk async for chunk in stream] == ["chunk"]
     assert actor._serve_count == 1
+
+
+@pytest.mark.asyncio
+async def test_request_metrics_suppressed_on_redirect():
+    destination = SimpleNamespace(generate=AsyncMock(return_value="destination result"))
+    actor = SimpleNamespace(
+        _replica_concurrency=1,
+        _request_limits=1,
+        _serve_count=0,
+        _metrics_labels={},
+        record_metrics=AsyncMock(),
+        model_uid=lambda: "test",
+    )
+
+    @request_limit
+    async def generate(self):
+        raise BatchRequestRedirect(destination, asyncio.get_running_loop().time() + 3)
+
+    assert await generate(actor) == "destination result"
+    destination.generate.assert_awaited_once()
+    assert [call.args[0] for call in actor.record_metrics.await_args_list] == [
+        "model_serve_count",
+        "model_serve_count",
+    ]
+    assert actor._serve_count == 0
 
 
 class _BlockingMetricsActor(xo.StatelessActor):

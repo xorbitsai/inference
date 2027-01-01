@@ -77,3 +77,44 @@ def test_non_streaming_request_throughput(capsys, successful, duration, expected
     assert int(stats["Successful requests"]) == successful
     assert stats["Request throughput (req/s)"].strip() == expected
     assert stats["Throughput"].strip() == f"{expected} requests/s"
+
+
+@pytest.mark.parametrize(
+    "samples, duration, mean_latency, per_token, per_output_token",
+    [
+        ([(0, 0, 0.5)], 2.0, 0.5, 0.0, 0.0),
+        # The mixed mean uses three per-token samples (1/4, 1/8 and 3/4).
+        ([(2, 2, 1.0), (0, 0, 2.0), (8, 0, 1.0), (0, 4, 3.0)], 4.0, 1.75, 0.375, 0.625),
+    ],
+    ids=["zero-only", "mixed"],
+)
+def test_non_streaming_zero_usage(
+    capsys, samples, duration, mean_latency, per_token, per_output_token
+):
+    runner = BenchmarkRunner("http://localhost", "test", [], stream=False)
+    runner.benchmark_time = duration
+    runner.outputs = [
+        RequestOutput(
+            success=True,
+            usage_received=True,
+            prompt_len=prompt,
+            completion_tokens=completion,
+            latency=latency,
+        )
+        for prompt, completion, latency in samples
+    ]
+
+    runner.print_stats()
+
+    stats = dict(
+        line.split(":", 1)
+        for line in capsys.readouterr().out.splitlines()
+        if ":" in line
+    )
+    assert int(stats["Successful requests"]) == len(samples)
+    assert int(stats["Total input tokens"]) == sum(p for p, _, _ in samples)
+    assert int(stats["Total generated tokens"]) == sum(c for _, c, _ in samples)
+    assert float(stats["Request throughput (req/s)"]) == len(samples) / duration
+    assert float(stats["Mean latency (s)"]) == mean_latency
+    assert float(stats["Mean latency per token (s)"]) == per_token
+    assert float(stats["Mean latency per output token (s)"]) == per_output_token

@@ -1,0 +1,187 @@
+[
+  {
+    "version": 2,
+    "context_length": 40960,
+    "model_name": "AmphionLive-1.0",
+    "model_lang": [
+      "en",
+      "zh"
+    ],
+    "model_ability": [
+      "full_duplex",
+      "audio"
+    ],
+    "model_description": "Full-duplex voice interaction with typed input and asynchronous tool calls in delegation mode.",
+    "model_specs": [
+      {
+        "model_format": "mlx",
+        "model_size_in_billions": "1_7",
+        "model_src": {
+          "huggingface": {
+            "quantizations": [
+              "4bit"
+            ],
+            "model_id": "AmphionLive/AmphionLive-1.0-1.7B-MLX-4bit",
+            "model_revision": "3181a32e58839f2f7e66331fc201509cfba29360",
+            "model_metadata": {
+              "vocab_size": 151936,
+              "num_attention_heads": 16,
+              "num_key_value_heads": 8,
+              "hidden_size": 2048,
+              "intermediate_size": 6144,
+              "num_hidden_layers": 28,
+              "config_source": "https://huggingface.co/AmphionLive/AmphionLive-1.0-1.7B-MLX-4bit/resolve/3181a32e58839f2f7e66331fc201509cfba29360/thinker_mlx/config.json",
+              "config_sha256": "dcc20afa15b7c7b7d1d32bcc4fa8a5f7c2ffce4b81129c1320724cfad97f8c36",
+              "architecture_type": "multimodal",
+              "head_dim": 128
+            }
+          }
+        }
+      },
+      {
+        "model_format": "mlx",
+        "model_size_in_billions": 4,
+        "model_src": {
+          "huggingface": {
+            "quantizations": [
+              "4bit"
+            ],
+            "model_id": "AmphionLive/AmphionLive-1.0-4B-MLX-4bit",
+            "model_revision": "3fbc36a9441c043878c8fb167025a0abf425c80f",
+            "model_metadata": {
+              "vocab_size": 151936,
+              "num_attention_heads": 32,
+              "num_key_value_heads": 8,
+              "hidden_size": 2560,
+              "intermediate_size": 9728,
+              "num_hidden_layers": 36,
+              "config_source": "https://huggingface.co/AmphionLive/AmphionLive-1.0-4B-MLX-4bit/resolve/3fbc36a9441c043878c8fb167025a0abf425c80f/thinker_mlx/config.json",
+              "config_sha256": "94aaf205ed4db4507dca4951d064a09f0ac7799aa789387fc7b78fffd006e403",
+              "architecture_type": "multimodal",
+              "head_dim": 128
+            }
+          }
+        }
+      },
+      {
+        "model_format": "mlx",
+        "model_size_in_billions": 9,
+        "model_src": {
+          "huggingface": {
+            "quantizations": [
+              "4bit"
+            ],
+            "model_id": "AmphionLive/AmphionLive-1.0-9B-MLX-4bit",
+            "model_revision": "efc9211ef8d07ef71815eeebb8ce330818c776ea",
+            "model_metadata": {
+              "vocab_size": 248320,
+              "num_attention_heads": 16,
+              "num_key_value_heads": 4,
+              "hidden_size": 4096,
+              "intermediate_size": 12288,
+              "num_hidden_layers": 32,
+              "config_source": "https://huggingface.co/AmphionLive/AmphionLive-1.0-9B-MLX-4bit/resolve/efc9211ef8d07ef71815eeebb8ce330818c776ea/thinker_mlx/config.json",
+              "config_sha256": "65f4dc5a6c528ab16dd69849411cfc4577a6b02a4c3f775a6c2ee2f6af87f7ef",
+              "architecture_type": "multimodal",
+              "head_dim": 256
+            }
+          }
+        }
+      },
+      {
+        "model_format": "pytorch",
+        "model_size_in_billions": "1_7",
+        "model_src": {
+          "huggingface": {
+            "quantizations": [
+              "none"
+            ],
+            "model_id": "AmphionLive/AmphionLive-1.0-1.7B",
+            "model_revision": "204d590760e0c1647d37494fb8f881db643be48d",
+            "model_metadata": {
+              "vocab_size": 151936,
+              "num_attention_heads": 16,
+              "num_key_value_heads": 8,
+              "hidden_size": 2048,
+              "intermediate_size": 6144,
+              "num_hidden_layers": 28,
+              "config_source": "https://huggingface.co/AmphionLive/AmphionLive-1.0-1.7B/resolve/204d590760e0c1647d37494fb8f881db643be48d/config.json",
+              "config_sha256": "d90aef4c6f77ef50f7893409e53ff1ec482548a64950141ad910c5fdddb80944",
+              "architecture_type": "multimodal",
+              "head_dim": 128
+            }
+          }
+        }
+      },
+      {
+        "model_format": "pytorch",
+        "model_size_in_billions": 4,
+        "model_src": {
+          "huggingface": {
+            "quantizations": [
+              "none"
+            ],
+            "model_id": "AmphionLive/AmphionLive-1.0-4B",
+            "model_revision": "5fc370e99a6cec1a69800f2159b5104b9fb4f3d6",
+            "model_metadata": {
+              "vocab_size": 151936,
+              "num_attention_heads": 32,
+              "num_key_value_heads": 8,
+              "hidden_size": 2560,
+              "intermediate_size": 9728,
+              "num_hidden_layers": 36,
+              "config_source": "https://huggingface.co/AmphionLive/AmphionLive-1.0-4B/resolve/5fc370e99a6cec1a69800f2159b5104b9fb4f3d6/config.json",
+              "config_sha256": "855a4a562e47f29d00ff0c06e244cd27319c381abff813d8461d1184894e97f5",
+              "architecture_type": "multimodal",
+              "head_dim": 128
+            }
+          }
+        }
+      },
+      {
+        "model_format": "pytorch",
+        "model_size_in_billions": 9,
+        "model_src": {
+          "huggingface": {
+            "quantizations": [
+              "none"
+            ],
+            "model_id": "AmphionLive/AmphionLive-1.0-9B",
+            "model_revision": "16d183e7e8d4d45f6e35b52343efc8d55fc02f2d",
+            "model_metadata": {
+              "vocab_size": 248320,
+              "num_attention_heads": 16,
+              "num_key_value_heads": 4,
+              "hidden_size": 4096,
+              "intermediate_size": 12288,
+              "num_hidden_layers": 32,
+              "config_source": "https://huggingface.co/AmphionLive/AmphionLive-1.0-9B/resolve/16d183e7e8d4d45f6e35b52343efc8d55fc02f2d/config.json",
+              "config_sha256": "d4476c357f4484c134bbf72f83d2fbe8aefa08593712c149752d401359a93a1b",
+              "architecture_type": "multimodal",
+              "head_dim": 256
+            }
+          }
+        }
+      }
+    ],
+    "architectures": [
+      "AmphionLive"
+    ],
+    "model_type": "amphionlive",
+    "updated_at": 1798172843,
+    "featured": false,
+    "virtualenv": {
+      "packages": [
+        "mlx>=0.29 ; #engine# == \"MLX\"",
+        "mlx-lm>=0.28 ; #engine# == \"MLX\"",
+        "transformers>=4.57 ; #engine# == \"MLX\"",
+        "scipy ; #engine# == \"MLX\"",
+        "soundfile ; #engine# == \"MLX\"",
+        "librosa ; #engine# == \"MLX\"",
+        "silero-vad==6.2.1 ; #engine# == \"MLX\"",
+        "onnxruntime>=1.18 ; #engine# == \"MLX\"",
+        "sglang-omni @ https://github.com/sgl-project/sglang-omni/archive/a75eaf948027a14a34fbf9a7766bf1a8d9d06a48.zip ; #engine# == \"SGLang-Omni\""
+      ]
+    }
+  }
+]

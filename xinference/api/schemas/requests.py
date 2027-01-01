@@ -22,6 +22,15 @@ class CreateCompletionRequest(CreateCompletion):
             }
         }
 
+    @validator("prompt", pre=True)
+    def validate_prompt(cls, value: Any) -> Any:
+        # Some OpenAI clients, such as LangChain, send a single prompt as a list.
+        if not isinstance(value, list):
+            return value
+        if len(value) != 1 or not isinstance(value[0], str):
+            raise ValueError("a list must contain exactly one string")
+        return value[0]
+
 
 class CreateEmbeddingRequest(BaseModel):
     model: str
@@ -173,6 +182,11 @@ class SpeechRequest(BaseModel):
     stream: Optional[bool] = False
     seed: Any = None  # Preserve JSON types for ModelActor.speech validation.
     kwargs: Optional[str] = None
+
+    @validator("response_format", pre=True, always=True)
+    def validate_response_format(cls, value: Any) -> Any:
+        # Clients that serialize unset fields send JSON null; use the default.
+        return "mp3" if value is None else value
 
     @validator("speed", pre=True)
     def validate_speed(cls, value: Any) -> float:

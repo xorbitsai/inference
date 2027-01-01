@@ -85,3 +85,99 @@ def test_virtualenv_marker_engine_is_still_accepted_and_cached():
         )
     cache.assert_called_once_with()
     assert isinstance(model, VLLMRerankModel)
+
+
+@pytest.mark.parametrize("enable_virtual_env", [False, True])
+@pytest.mark.parametrize("quantization", ["q4_k_m", "Q4_K_M"])
+def test_gguf_rerank_uses_matched_spec_quantization(quantization, enable_virtual_env):
+    from ..llama_cpp.core import XllamaCppRerankModel
+
+    model_name = "Qwen3-Reranker-0.6B"
+    engines = {
+        "llama.cpp": [
+            {
+                "model_name": model_name,
+                "model_format": "ggufv2",
+                "quantization": "Q4_K_M",
+                "rerank_class": XllamaCppRerankModel,
+            }
+        ]
+    }
+    with (
+        patch.dict(RERANK_ENGINES, {model_name: engines}),
+        patch.object(RerankCacheManager, "cache", return_value="/cache/model"),
+    ):
+        model = create_rerank_model_instance(
+            "uid",
+            model_name,
+            "llama.cpp",
+            model_format="ggufv2",
+            quantization=quantization,
+            enable_virtual_env=enable_virtual_env,
+        )
+    assert isinstance(model, XllamaCppRerankModel)
+    # The GGUF file name is rendered from this value, so it must keep the
+    # spelling of the registered spec.
+    assert model._quantization == "Q4_K_M"
+
+
+@pytest.mark.parametrize("enable_virtual_env", [False, True])
+@pytest.mark.parametrize(
+    "model_format,explicit_engine",
+    [
+        ("ggufv2", False),
+        ("GGUFv2", False),
+        ("GGUFv2", True),
+        ("PyTorch", False),
+        ("PyTorch", True),
+        ("not-a-format", True),
+    ],
+)
+def test_rerank_model_format_is_case_insensitive(
+    model_format, explicit_engine, enable_virtual_env
+):
+    from ..llama_cpp.core import XllamaCppRerankModel
+
+    model_name = "Qwen3-Reranker-0.6B"
+    classes = {
+        "llama.cpp": (XllamaCppRerankModel, "ggufv2", "Q4_K_M"),
+        "sentence_transformers": (SentenceTransformerRerankModel, "pytorch", "none"),
+    }
+    engines = {
+        name: [
+            {
+                "model_name": model_name,
+                "model_format": fmt,
+                "quantization": quant,
+                "rerank_class": cls,
+            }
+        ]
+        for name, (cls, fmt, quant) in classes.items()
+    }
+    engine = (
+        "llama.cpp" if model_format.lower() == "ggufv2" else "sentence_transformers"
+    )
+    with (
+        patch.dict(RERANK_ENGINES, {model_name: engines}),
+        patch.object(RerankCacheManager, "cache", return_value="/cache/model") as cache,
+    ):
+        if model_format == "not-a-format":
+            with pytest.raises(ValueError, match="not found"):
+                create_rerank_model_instance(
+                    "uid",
+                    model_name,
+                    engine,
+                    model_format=model_format,
+                    enable_virtual_env=enable_virtual_env,
+                )
+            cache.assert_not_called()
+            return
+        model = create_rerank_model_instance(
+            "uid",
+            model_name,
+            engine if explicit_engine else None,
+            model_format=model_format,
+            enable_virtual_env=enable_virtual_env,
+        )
+    assert isinstance(model, classes[engine][0])
+    assert model.model_family.model_specs[0].model_format == model_format.lower()

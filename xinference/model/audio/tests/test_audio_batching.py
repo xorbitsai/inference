@@ -142,6 +142,8 @@ async def test_qwen_groups_sampling_settings_seeds_and_batch_limit():
 
 
 class _WhisperBackend:
+    feature_extractor = SimpleNamespace(sampling_rate=16000)
+
     def __init__(self):
         self.calls = []
 

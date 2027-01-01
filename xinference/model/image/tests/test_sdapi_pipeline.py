@@ -1,8 +1,10 @@
-"""Real Diffusers smoke tests, enabled with XINFERENCE_SDAPI_TEST_MODEL.
+"""Real Diffusers smoke tests using local SD 1.5 and SDXL pipelines.
 
-Point the variable to a local StableDiffusionPipeline directory (the CI-friendly
-hf-internal-testing/tiny-stable-diffusion-pipe model also works).
+Set XINFERENCE_SDAPI_TEST_MODEL and XINFERENCE_SDAPI_TEST_SDXL_MODEL to the
+corresponding pipeline directories, for example tiny checkpoints for CPU runs.
 """
+
+# CI: linux
 
 import os
 from types import SimpleNamespace
@@ -11,8 +13,9 @@ import pytest
 import torch
 from PIL import Image
 
+from ..core import create_image_model_instance
 from ..stable_diffusion.core import DiffusionModel
-from ..utils import encode_pil_to_base64
+from ..utils import decode_base64_to_image, encode_pil_to_base64
 
 
 @pytest.fixture
@@ -39,6 +42,56 @@ def pipeline_model():
     model._torch_dtype = torch.float16 if model._device == "cuda" else torch.float32
     model._model.to(device=model._device, dtype=model._torch_dtype)
     return model
+
+
+@pytest.fixture(
+    params=[
+        ("stable-diffusion-v1.5", "XINFERENCE_SDAPI_TEST_MODEL"),
+        ("stable-diffusion-xl-base-1.0", "XINFERENCE_SDAPI_TEST_SDXL_MODEL"),
+    ],
+    ids=["sd15", "sdxl"],
+)
+def builtin_pipeline_model(request):
+    name, path_var = request.param
+    path = os.environ.get(path_var)
+    if not path:
+        pytest.skip(f"Set {path_var} to a local tiny pipeline")
+    device = os.environ.get("XINFERENCE_SDAPI_TEST_DEVICE", "cpu")
+    model = create_image_model_instance(
+        "builtin",
+        name,
+        download_hub="huggingface",
+        model_path=path,
+        model_engine="diffusers",
+        device=device,
+        torch_dtype="float16" if device == "cuda" else "float32",
+        enable_image_batching=0,
+    )
+    model.load()
+    return model
+
+
+@pytest.mark.asyncio
+async def test_real_builtin_sdapi_workflow(builtin_pipeline_model):
+    model = builtin_pipeline_model
+    options = dict(width=32, height=32, steps=2, seed=42)
+    batch = await model.txt2img(prompt="cat dog", batch_size=2, **options)
+    assert len(batch["images"]) == 2
+    assert batch["info"]["all_seeds"] == [42, 43]
+
+    weighted = await model.txt2img(prompt="(cat:1.0) dog", batch_size=2, **options)
+    assert weighted["images"] == batch["images"]
+    stronger = await model.txt2img(prompt="(cat:2.0) dog", batch_size=2, **options)
+    assert stronger["images"] != batch["images"]
+
+    edited = await model.img2img(
+        prompt="cat dog", init_images=batch["images"][:1], batch_size=2, **options
+    )
+    assert len(edited["images"]) == 2
+    hires = await model.txt2img(
+        prompt="cat dog", enable_hr=True, hr_scale=2, hr_upscaler="None", **options
+    )
+    assert decode_base64_to_image(hires["images"][0]).size == (64, 64)
 
 
 @pytest.mark.asyncio

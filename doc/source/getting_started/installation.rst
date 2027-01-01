@@ -4,6 +4,8 @@
 Installation
 ============
 
+Xinference requires Python 3.11 or later.
+
 Choose the :ref:`one-command installer <one_line_install>`, :ref:`pip <pip_installation>`, or :ref:`Docker Compose <installation_docker_compose>`.
 
 .. _one_line_install:
@@ -48,6 +50,8 @@ Upgrading an installation
    Starting with v4.2.0, administrators can upgrade a running deployment from the Web UI: click the version at the bottom left, check for updates, then choose **Install and upgrade**. Existing models continue serving while components are replaced. See :ref:`zero_downtime_upgrade` for requirements and supported deployments.
 
 Run the same one-command installer again to update to the latest stable release. Set ``XINFERENCE_VERSION`` each time to select a specific release, including a downgrade. Without this variable, a previously pinned installation also updates to the latest stable release. If the selected version, Python, extras, and PyTorch backend are unchanged and no new Xagent environment is needed, the installer keeps the existing environment without restarting a running service.
+
+If your installation uses Python 3.10, set ``XINFERENCE_PYTHON=3.12`` or ``XINFERENCE_PYTHON=3.11`` in your environment before rerunning the installer. After a successful upgrade, the installer reuses the selected Python version for future upgrades.
 
 With the default ``XINFERENCE_START=1``, the installer restarts a running managed service to activate a replacement Xagent environment. For example, rerunning the installer with the new default ``xagent-ai>=0.9.1`` replaces an environment recorded under the old ``xagent-ai`` default, even if the installed Xagent version already meets the new requirement.
 

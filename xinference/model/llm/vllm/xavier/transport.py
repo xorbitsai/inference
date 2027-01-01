@@ -81,6 +81,18 @@ def standalone_zero_budget(config: Dict[str, Any]) -> bool:
     )
 
 
+def snapshot_gpu_budget(config: Dict[str, Any], parallel: Any) -> Optional[int]:
+    """Return the GPU tier budget for ordinary Xavier snapshots."""
+    budget = config.get("gpu_cache_bytes")
+    tp = getattr(parallel, "tensor_parallel_size", 1)
+    pp = getattr(parallel, "pipeline_parallel_size", 1)
+    # Zero disables the extra GPU tier for a single replica or TP/PP shards.
+    # Unsharded peers still use the GPU transport with a zero budget.
+    if budget == 0 and (config.get("world_size") == 2 or tp * pp > 1):
+        return None
+    return budget
+
+
 def model_has_no_recurrent_cache(python, env, model_path, options):
     """Use vLLM's model classification without loading weights or starting NIXL."""
     if not model_path:

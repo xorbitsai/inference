@@ -18,12 +18,14 @@ class ArgumentStart:
     prefix: str = ""
     terminator: str = ""
     boundaries: str = ""
-    trim: bool = False
     call_position: Optional[int] = None
     preceding_calls: int = 0
     allow_control_chars: bool = False
     json_suffix: str = ""
     close_frame: Optional[Callable[[str, int], int]] = None
+    # A parser that validated the preceding field may supply just the
+    # continuation after that field, anchored to its absolute position.
+    continues_after: Optional[int] = None
 
 
 class ArgumentReader:
@@ -85,9 +87,6 @@ class ArgumentReader:
             if boundary != -1:
                 self.closed = True
                 end = boundary
-        if start.trim:
-            while end > self.position and text[end - 1].isspace():
-                end -= 1
         return end
 
     def finish(self, name: str, arguments: Dict[str, Any], text: str) -> Optional[str]:
@@ -122,10 +121,15 @@ class ArgumentReader:
             or start.position <= self.start.position
         ):
             return False
-        emitted = "".join(self.fragments)
-        if not start.prefix.startswith(emitted):
-            return False
-        self.start = replace(start, prefix=start.prefix[len(emitted) :])
+        if start.continues_after is not None:
+            if start.continues_after != self.start.position or not self.closed:
+                return False
+            self.start = start
+        else:
+            emitted = "".join(self.fragments)
+            if not start.prefix.startswith(emitted):
+                return False
+            self.start = replace(start, prefix=start.prefix[len(emitted) :])
         self.position = start.position
         self.closed = False
         return True
@@ -295,7 +299,7 @@ def tagged_string_start(
     *,
     explicitly_typed: bool = False,
     boundaries: str = "",
-    trim: bool = False,
+    cdata: bool = False,
     preceding_calls: int = 0,
     close_pattern: Optional[Pattern] = None,
 ) -> Optional[ArgumentStart]:
@@ -305,19 +309,20 @@ def tagged_string_start(
         key = match["key"].strip()
         close = terminator
         value_close = close
-        value_trim = trim
         value_boundaries = boundaries
         start = match.end()
-        if trim:
-            while start < len(text) and text[start].isspace():
-                start += 1
+        if cdata:
+            # Whitespace before a CDATA block is layout. Before anything else it
+            # belongs to the value, so wait until the text shows which it is.
+            content = start
+            while content < len(text) and text[content].isspace():
+                content += 1
             cdata_open = "<![CDATA["
-            if text.startswith(cdata_open, start):
-                start += len(cdata_open)
+            if text.startswith(cdata_open, content):
+                start = content + len(cdata_open)
                 value_close = "]]>"
-                value_trim = False
                 value_boundaries = ""
-            elif cdata_open.startswith(text[start : start + len(cdata_open)]):
+            elif cdata_open.startswith(text[content : content + len(cdata_open)]):
                 return None
         if close_pattern is not None:
             close_match = close_pattern.search(text, start)
@@ -347,7 +352,6 @@ def tagged_string_start(
             json.dumps(arguments, ensure_ascii=False)[:-2],
             value_close,
             value_boundaries,
-            value_trim,
             body_start,
             preceding_calls,
         )

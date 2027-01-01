@@ -124,7 +124,14 @@ class ChatTTSModel:
                 b = base64.b64decode(voice)
                 bio = BytesIO(b)
                 tensor = torch.load(bio, map_location="cpu", weights_only=True)
-                rnd_spk_emb = self._model._encode_spk_emb(tensor)
+                # ChatTTS 0.2 moved the encoder onto the speaker object.
+                encode = getattr(self._model, "_encode_spk_emb", None)
+                if encode is None:
+                    speaker = self._model.speaker
+                    if tensor.numel() != speaker.dim:
+                        raise ValueError("Unexpected ChatTTS speaker embedding size")
+                    encode = speaker._encode
+                rnd_spk_emb = encode(tensor)
                 logger.info("Speech by input speaker")
             except Exception as e:
                 logger.info("Fallback to random speaker due to %s", e)

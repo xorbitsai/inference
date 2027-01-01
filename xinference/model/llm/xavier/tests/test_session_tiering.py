@@ -279,6 +279,8 @@ async def test_timed_warmup_skips_busy_or_nonretaining_storage(
         if busy == "oversize":
             assert "over 16 MiB" in caplog.text
     finally:
+        if busy == "read":
+            store._prefetch_idle.set()  # Finish the simulated read before draining.
         await actor.__pre_destroy__()
 
 

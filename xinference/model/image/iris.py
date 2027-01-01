@@ -14,7 +14,6 @@
 
 """Iris-3B and Iris-3B Turbo through the bundled upstream sampling API."""
 
-import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, List, Optional
 
@@ -55,8 +54,6 @@ class IrisModel(SDAPIDiffusionModelMixin):
         return self._model_spec.model_ability or []
 
     def load(self) -> None:
-        if sys.version_info < (3, 11):
-            raise RuntimeError("Iris-3B requires Python >= 3.11")
         import torch
         from omegaconf import OmegaConf
 

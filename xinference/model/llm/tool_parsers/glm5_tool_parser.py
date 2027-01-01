@@ -1,10 +1,14 @@
 import logging
 import re
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, Iterator, List, Optional, Tuple, Union
 
 from . import register_tool_parser
-from .abstract_tool_parser import ToolParser
-from .argument_stream import ArgumentStart, open_block, tagged_string_start
+from .abstract_tool_parser import (
+    ToolParser,
+    find_outside_tagged_values,
+    flush_with_finish_reason,
+)
+from .argument_stream import ArgumentStart, tagged_string_start
 
 logger = logging.getLogger(__name__)
 
@@ -28,12 +32,30 @@ class Glm5ToolParser(ToolParser):
         super().__init__()
         self.tool_call_start_token = "<tool_call>"
         self.tool_call_end_token = "</tool_call>"
-        self.tool_call_complete_regex = re.compile(
-            r"<tool_call>(.*?)</tool_call>", re.DOTALL
-        )
         self.tool_arg_regex = re.compile(
             r"<arg_key>(.*?)</arg_key>\s*<arg_value>(.*?)</arg_value>", re.DOTALL
         )
+
+    def _tool_call_blocks(
+        self, text: str, position: int = 0, final: bool = False
+    ) -> Iterator[Tuple[int, int]]:
+        """Yield the ``(start, end)`` span of every complete tool call block."""
+        start_token = self.tool_call_start_token
+        end_token = self.tool_call_end_token
+        while (start := text.find(start_token, position)) != -1:
+            end = find_outside_tagged_values(
+                text,
+                end_token,
+                start + len(start_token),
+                "<arg_value>",
+                "</arg_value>",
+                start_token,
+                final,
+            )
+            if end == -1:
+                return
+            position = end + len(end_token)
+            yield start, position
 
     def _parse_xml_function_call(
         self, function_call_str: str
@@ -61,22 +83,29 @@ class Glm5ToolParser(ToolParser):
     def _parse_xml_tool_calls(
         self, model_output: str
     ) -> List[Tuple[Optional[str], Optional[str], Optional[Dict[str, Any]]]]:
-        matches = list(self.tool_call_complete_regex.finditer(model_output))
-        if not matches:
+        blocks = list(self._tool_call_blocks(model_output, final=True))
+        if not blocks:
             return [(model_output, None, None)]
+        return self._block_events(model_output, blocks, 0, len(model_output))
 
-        results: List[Tuple[Optional[str], Optional[str], Optional[Dict[str, Any]]]] = (
-            []
-        )
-        pos = 0
-        for match in matches:
-            if match.start() > pos:
-                results.append((model_output[pos : match.start()], None, None))
-            results.append(self._parse_xml_function_call(match.group(1)))
-            pos = match.end()
-        if pos < len(model_output):
-            results.append((model_output[pos:], None, None))
-        return results
+    def _block_events(
+        self, text: str, blocks: List[Tuple[int, int]], position: int, end: int
+    ) -> List[ToolEvent]:
+        """Return the calls in ``blocks`` and the text around them, in order."""
+        events: List[ToolEvent] = []
+        for block_start, block_end in blocks:
+            if block_start > position:
+                events.append((text[position:block_start], None, None))
+            body = text[
+                block_start
+                + len(self.tool_call_start_token) : block_end
+                - len(self.tool_call_end_token)
+            ]
+            events.append(self._parse_xml_function_call(body))
+            position = block_end
+        if position < end:
+            events.append((text[position:end], None, None))
+        return events
 
     def extract_tool_calls(
         self, model_output: str
@@ -126,9 +155,10 @@ class Glm5ToolParser(ToolParser):
     handles_tool_call_marker = True
 
     def locate_argument_start(self, text: str) -> Optional[ArgumentStart]:
-        body = open_block(text, self.tool_call_start_token, self.tool_call_end_token)
-        if body is None:
+        body = self._settled_length(text)
+        if not text.startswith(self.tool_call_start_token, body):
             return None
+        body += len(self.tool_call_start_token)
         start = text.find("<arg_key>", body)
         if start == -1:
             return None
@@ -168,17 +198,8 @@ class Glm5ToolParser(ToolParser):
             if end <= start:
                 return None
 
-            events: List[ToolEvent] = []
-            position = start
-            for match in self.tool_call_complete_regex.finditer(
-                current_text, start, end
-            ):
-                if match.start() > position:
-                    events.append((current_text[position : match.start()], None, None))
-                events.append(self._parse_xml_function_call(match.group(1)))
-                position = match.end()
-            if position < end:
-                events.append((current_text[position:end], None, None))
+            blocks = list(self._tool_call_blocks(current_text, start))
+            events = self._block_events(current_text, blocks, start, end)
             return events[0] if len(events) == 1 else events
         return (str(current_text), None, None)
 
@@ -190,22 +211,27 @@ class Glm5ToolParser(ToolParser):
             return None
         return text[settled:] or None
 
+    @flush_with_finish_reason
+    def flush_streaming_tool_calls(self, text: str) -> List[ToolEvent]:
+        """
+        Return the calls that streaming held back because a value without its
+        closing tag hid their end, and the text after them.
+        """
+        settled = self._settled_length(text)
+        blocks = list(self._tool_call_blocks(text, settled, final=True))
+        if not blocks:
+            return []
+        return self._block_events(text, blocks, settled, len(text))
+
     def _settled_length(self, text: str) -> int:
         """Return the length of the prefix of ``text`` that holds no unclosed
         tool call block and no trailing piece of a start tag."""
-        # Same result as walking tool_call_complete_regex.finditer(text), but
-        # str.find skips the text between tags instead of matching it lazily.
-        start_token = self.tool_call_start_token
-        end_token = self.tool_call_end_token
         position = 0
-        while True:
-            open_index = text.find(start_token, position)
-            if open_index == -1:
-                break
-            close_index = text.find(end_token, open_index + len(start_token))
-            if close_index == -1:
-                return open_index
-            position = close_index + len(end_token)
+        for _, position in self._tool_call_blocks(text):
+            pass
+        open_index = text.find(self.tool_call_start_token, position)
+        if open_index != -1:
+            return open_index
         return len(text) - self._partial_marker_length(
             text, [self.tool_call_start_token]
         )

@@ -40,7 +40,7 @@ from ...utils import check_dependency_available, virtual_env_allows_missing_engi
 from ..core import LLM, chat_context_var, get_model_speculative_tokens_default
 from ..llm_family import LLMFamilyV2, LLMSpecV1
 from ..qwen4 import QWEN4_MOE_ARCHITECTURE
-from ..utils import ChatModelMixin, normalize_response_format
+from ..utils import ChatModelMixin, normalize_response_format, normalize_stop_sequences
 
 logger = logging.getLogger(__name__)
 
@@ -53,7 +53,10 @@ def _runtime_version_error(
     model_family: LLMFamilyV2, *, allow_virtual_env: bool = False
 ) -> Optional[str]:
     architectures = getattr(model_family, "architectures", None) or []
-    if QWEN4_MOE_ARCHITECTURE in architectures:
+    if "HYV4VLForConditionalGeneration" in architectures:
+        model_name = "Hy4"
+        minimum_version = "2026.12.13499"
+    elif QWEN4_MOE_ARCHITECTURE in architectures:
         model_name = "Qwen4"
         minimum_version = QWEN4_MIN_XLLAMACPP_VERSION
     elif "MiniCPMV4_7ForConditionalGeneration" in architectures:
@@ -286,13 +289,25 @@ def _make_stream_stop_chunk(
     }
 
 
+def _prepare_stop_sequences(generate_config: Dict[str, Any]) -> List[str]:
+    stop = generate_config.get("stop")
+    stop_sequences = normalize_stop_sequences(stop)
+    if isinstance(stop, (str, list)):
+        if stop_sequences:
+            generate_config["stop"] = stop if isinstance(stop, str) else stop_sequences
+        else:
+            generate_config.pop("stop", None)
+    return stop_sequences
+
+
 def _annotate_stop_sequence(
     response: Dict[str, Any],
     stop_sequences: Any,
     matched_stop_sequence: Optional[str] = None,
 ) -> Optional[str]:
     """Annotate a stop choice and carry early stream metadata forward."""
-    if not isinstance(stop_sequences, list) or not stop_sequences:
+    normalized_stops = normalize_stop_sequences(stop_sequences)
+    if not normalized_stops:
         return matched_stop_sequence
 
     verbose = response.pop("__verbose", None)
@@ -310,7 +325,7 @@ def _annotate_stop_sequence(
         )
 
     for candidate in candidates:
-        if isinstance(candidate, str) and candidate in stop_sequences:
+        if isinstance(candidate, str) and candidate in normalized_stops:
             matched_stop_sequence = candidate
             break
 
@@ -328,9 +343,7 @@ def _annotate_stop_sequence(
         text = message.get("content") if isinstance(message, dict) else None
     if isinstance(text, str):
         matches = [
-            (text.find(stop), stop)
-            for stop in stop_sequences
-            if isinstance(stop, str) and text.find(stop) >= 0
+            (text.find(stop), stop) for stop in normalized_stops if text.find(stop) >= 0
         ]
         if matches:
             matched_stop_sequence = min(matches)[1]
@@ -505,7 +518,10 @@ class XllamaCppModel(LLM, ChatModelMixin):
             llamacpp_model_config.setdefault("n_gpu_layers", -1)
         elif self._is_linux():
             llamacpp_model_config.setdefault("n_gpu_layers", -1)
-        llamacpp_model_config.setdefault("reasoning_content", False)
+        llamacpp_model_config.setdefault(
+            "reasoning_content",
+            self.model_family.has_architecture("HYV4VLForConditionalGeneration"),
+        )
 
         return llamacpp_model_config
 
@@ -667,15 +683,13 @@ class XllamaCppModel(LLM, ChatModelMixin):
     def generate(
         self, prompt: str, generate_config: Optional[dict] = None
     ) -> Union[Completion, Iterator[CompletionChunk]]:
-        generate_config = generate_config or {}
+        generate_config = dict(generate_config or {})
         _normalize_max_tokens(generate_config)
         _map_repetition_penalty(generate_config)
         _apply_response_format(generate_config)
         stream = generate_config.get("stream", False)
-        stop_sequences = generate_config.get("stop")
-        capture_stop_sequence = isinstance(stop_sequences, list) and bool(
-            stop_sequences
-        )
+        stop_sequences = _prepare_stop_sequences(generate_config)
+        capture_stop_sequence = bool(stop_sequences)
         q: queue.Queue = queue.Queue()
 
         def _handle_completion():
@@ -797,15 +811,13 @@ class XllamaCppModel(LLM, ChatModelMixin):
         messages: List[dict],
         generate_config: Optional[dict] = None,
     ) -> Union[ChatCompletion, Iterator[ChatCompletionChunk]]:
-        generate_config = generate_config or {}
+        generate_config = dict(generate_config or {})
         _normalize_max_tokens(generate_config)
         _map_repetition_penalty(generate_config)
         _apply_response_format(generate_config)
         stream = generate_config.get("stream", False)
-        stop_sequences = generate_config.get("stop")
-        capture_stop_sequence = isinstance(stop_sequences, list) and bool(
-            stop_sequences
-        )
+        stop_sequences = _prepare_stop_sequences(generate_config)
+        capture_stop_sequence = bool(stop_sequences)
 
         chat_template_kwargs = (
             self._get_chat_template_kwargs_from_generate_config(
@@ -815,7 +827,9 @@ class XllamaCppModel(LLM, ChatModelMixin):
         )
         chat_context_var.set(chat_template_kwargs)
 
-        tools = list(generate_config.pop("tools", [])) if generate_config else []
+        tools = (
+            list(generate_config.pop("tools", None) or []) if generate_config else []
+        )
         q: queue.Queue = queue.Queue()
 
         def _handle_chat_completion():

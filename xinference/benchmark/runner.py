@@ -305,9 +305,9 @@ class BenchmarkRunner:
                     actual_output_lens.append(output.completion_tokens)
                     total_input += output.prompt_len
                     latencies.append(output.latency)
-                    per_token_latencies.append(
-                        output.latency / (output.prompt_len + output.completion_tokens)
-                    )
+                    total_tokens = output.prompt_len + output.completion_tokens
+                    if total_tokens > 0:
+                        per_token_latencies.append(output.latency / total_tokens)
                     if output.completion_tokens > 0:
                         per_output_token_latencies.append(
                             output.latency / output.completion_tokens

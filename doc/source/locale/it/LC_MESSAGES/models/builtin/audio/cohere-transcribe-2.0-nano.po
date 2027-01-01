@@ -40,9 +40,37 @@ msgid "Specifications"
 msgstr "Specifiche"
 
 #: ../../source/models/builtin/audio/cohere-transcribe-2.0-nano.rst:15
-msgid "**Model ID:** CohereLabs/cohere-transcribe-2.0-nano"
-msgstr "**ID del modello:** CohereLabs/cohere-transcribe-2.0-nano"
+msgid "**transformers model ID:** CohereLabs/cohere-transcribe-2.0-nano"
+msgstr "**ID del modello per transformers:** CohereLabs/cohere-transcribe-2.0-nano"
 
-#: ../../source/models/builtin/audio/cohere-transcribe-2.0-nano.rst:17
+#: ../../source/models/builtin/audio/cohere-transcribe-2.0-nano.rst:16
+msgid "**vLLM model ID:** CohereLabs/cohere-transcribe-2.0-nano-vllm"
+msgstr "**ID del modello per vLLM:** CohereLabs/cohere-transcribe-2.0-nano-vllm"
+
+#: ../../source/models/builtin/audio/cohere-transcribe-2.0-nano.rst:22
 msgid "Execute the following command to launch the model::"
 msgstr "Esegui il comando seguente per avviare il modello::"
+
+#: ../../source/models/builtin/audio/cohere-transcribe-2.0-nano.rst:27
+msgid "Available engines"
+msgstr "Motori disponibili"
+
+#: ../../source/models/builtin/audio/cohere-transcribe-2.0-nano.rst:29
+msgid "``transformers``"
+msgstr "``transformers``"
+
+#: ../../source/models/builtin/audio/cohere-transcribe-2.0-nano.rst:30
+msgid "``vLLM``"
+msgstr "``vLLM``"
+
+#: ../../source/models/builtin/audio/cohere-transcribe-2.0-nano.rst:20
+msgid ""
+"Use ``--model-engine vLLM`` on Linux with an NVIDIA GPU and "
+"``vllm[audio]==0.36.0``. For word timestamps, Xinference aligns the vLLM "
+"transcript on CPU using the same weights and the Transformers processor "
+"from the selected hub."
+msgstr ""
+"Usa ``--model-engine vLLM`` su Linux con una GPU NVIDIA e "
+"``vllm[audio]==0.36.0``. Per ottenere i tempi delle singole parole, "
+"Xinference allinea la trascrizione di vLLM all’audio sulla CPU usando gli"
+" stessi pesi e il processore Transformers dell’hub selezionato."

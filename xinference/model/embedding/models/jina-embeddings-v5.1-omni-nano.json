@@ -1,0 +1,59 @@
+[
+  {
+    "version": 2,
+    "model_name": "jina-embeddings-v5.1-omni-nano",
+    "dimensions": 768,
+    "max_tokens": 8192,
+    "model_ability": [
+      "embed_vision",
+      "embed_video",
+      "embed_audio"
+    ],
+    "language": [
+      "multilingual"
+    ],
+    "model_specs": [
+      {
+        "model_format": "pytorch",
+        "model_src": {
+          "huggingface": {
+            "model_id": "jinaai/jina-embeddings-v5.1-omni-nano",
+            "model_revision": "main",
+            "quantizations": [
+              "none"
+            ]
+          },
+          "modelscope": {
+            "model_id": "jinaai/jina-embeddings-v5.1-omni-nano",
+            "model_revision": "master",
+            "quantizations": [
+              "none"
+            ]
+          }
+        }
+      }
+    ],
+    "virtualenv": {
+      "packages": [
+        "sentence-transformers==5.7.0 ; #engine# == \"sentence_transformers\"",
+        "#system_torch# ; #engine# == \"sentence_transformers\"",
+        "#system_torchvision# ; #engine# == \"sentence_transformers\"",
+        "vllm==0.20.1 ; #engine# == \"vllm\"",
+        "torch==2.11.0 ; #engine# == \"vllm\"",
+        "#system_numpy# ; #engine# == \"vllm\"",
+        "#system_fastapi# ; #engine# == \"vllm\"",
+        "#system_scipy# ; #engine# == \"vllm\"",
+        "#system_opentelemetry-sdk# ; #engine# == \"vllm\"",
+        "transformers==5.7.0",
+        "peft==0.18.1",
+        "accelerate>=1.1.0",
+        "pillow",
+        "librosa",
+        "soundfile",
+        "av"
+      ]
+    },
+    "updated_at": 1798717655,
+    "featured": false
+  }
+]

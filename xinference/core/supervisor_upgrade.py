@@ -22,7 +22,10 @@ PROTOCOL_VERSION = 1
 INFERENCE_READS = {
     "get_model",
     "get_chat_model",
+    "large_prefill_event",
+    "reselect_prefill",
     "get_realtime_endpoint",
+    "release_realtime_ticket",
     "abort_request",
     "describe_model",
     "describe_running_model",
@@ -230,6 +233,15 @@ class SupervisorUpgradeState:
 
     def _require_idle(self):
         owner = self.supervisor
+        # Snapshots carry replica policies, but the live controller owns any
+        # unfinished rollback or retirement between maintenance ticks.
+        if any(
+            owner._replica_drain_pending(uid)
+            for uid in getattr(owner, "_replica_autoscalers", {})
+        ):
+            raise RuntimeError(
+                "A replica drain is still pending, retry after it settles"
+            )
         manager = getattr(owner, "_worker_relaunch_manager", None)
         if (
             owner._workers_launching

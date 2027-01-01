@@ -7,6 +7,7 @@ import importlib.metadata
 import json
 import logging
 import time
+import weakref
 from dataclasses import asdict
 from pathlib import Path
 
@@ -166,6 +167,10 @@ def configure_xavier(model, model_path, model_config, cache_config, n_worker):
     return MLXXavierCache(contract, cache_config)
 
 
+class _ResidentKV(list):
+    """Weak-referenceable layer list owned by mlx-lm's prompt LRU."""
+
+
 class MLXXavierCache:
     def __init__(self, contract: KVCacheContract, config: dict):
         self.contract, self.config = contract, dict(config)
@@ -174,6 +179,9 @@ class MLXXavierCache:
         self._configured = False
         self._capacity_pages = 0
         self._writes: set = set()
+        self._resident: weakref.WeakValueDictionary[
+            tuple[int, tuple[str, ...]], _ResidentKV
+        ] = weakref.WeakValueDictionary()
         self.imported_tokens = 0
         self._history = (
             MLXXavierCache(contract, config["prefix_cache"])
@@ -221,10 +229,14 @@ class MLXXavierCache:
                     cache = restored
                 else:
                     for prefix, suffix in zip(cache, restored):
-                        suffix.state = tuple(
-                            mx.concatenate([a, b], axis=2)
-                            for a, b in zip(prefix.state, suffix.state)
+                        # A native cache may have spare capacity beyond its offset.
+                        suffix.keys = mx.concatenate(
+                            [prefix.keys[:, :, :cached], suffix.keys], axis=2
                         )
+                        suffix.values = mx.concatenate(
+                            [prefix.values[:, :, :cached], suffix.values], axis=2
+                        )
+                        suffix.offset = cached + suffix_length
                     mx.eval([entry.state for entry in restored])
                 try:
                     await history._call(
@@ -324,13 +336,15 @@ class MLXXavierCache:
         return keys
 
     def encode(self, cache, tokens, start=0):
+        return self._encode_range(cache, len(tokens), start)
+
+    def _encode_range(self, cache, length, start):
         import mlx.core as mx
         from mlx_lm.models.cache import KVCache
 
         c = self.contract
         if len(cache) != c.num_layers:
             raise ValueError("MLX cache layer count differs from its contract")
-        length = len(tokens)
         if start % c.block_size or not 0 <= start <= length:
             raise ValueError("MLX page publication must start at a block boundary")
         if start == length:
@@ -343,7 +357,8 @@ class MLXXavierCache:
         for layer, entry in enumerate(cache):
             if type(entry) is not KVCache or entry.offset < length:
                 raise ValueError("MLX cache type or offset differs from its contract")
-            for kv, value in enumerate(entry.state):
+            # mlx-lm 0.32 includes the offset in KVCache.state.
+            for kv, value in enumerate((entry.keys, entry.values)):
                 if (
                     value.dtype != getattr(mx, c.logical_dtype)
                     or tuple(value.shape[:2]) != (1, c.num_kv_heads)
@@ -387,7 +402,7 @@ class MLXXavierCache:
         cache = []
         for layer in range(c.num_layers):
             entry = KVCache()
-            entry.state = tuple(
+            entry.keys, entry.values = (
                 mx.array(
                     data[:, layer, kv]
                     .reshape(-1, c.num_kv_heads, c.head_dim)[:length]
@@ -396,12 +411,62 @@ class MLXXavierCache:
                 ).view(getattr(mx, c.logical_dtype))
                 for kv in (0, 1)
             )
+            entry.offset = length
             cache.append(entry)
         mx.eval([entry.state for entry in cache])
         self.imported_tokens += length
         return cache
 
-    async def fetch(self, tokens, transfer=None, cache_salt=None):
+    def track_prefix(
+        self, cache: list, tokens: list[int], cache_salt: str | None
+    ) -> list:
+        if not self.config.get("native_scale_in"):
+            return cache
+        # Keep only salted page identities. LRU replacement, prefix pruning
+        # and byte-budget eviction release the corresponding inventory too.
+        layers = _ResidentKV(cache)
+        self._resident[len(tokens), tuple(self.keys(tokens, cache_salt))] = layers
+        return layers
+
+    async def preserve(self, lease: str, prompt_cache) -> None:
+        if not self.config.get("native_scale_in"):
+            raise RuntimeError("MLX Xavier replica handoff is not configured")
+        await self.flush(list(self._writes))
+        entries = list(self._resident.items())
+        if len(entries) != len(prompt_cache or ()):
+            raise RuntimeError("Incomplete MLX Xavier prompt cache inventory")
+        namespace = self.contract.fingerprint
+        # Protect the entire union before inserting any missing page. Check
+        # the lease even when the local prompt cache is empty or disabled.
+        groups = [keys for (_, keys), _ in entries] or [()]
+        for keys in groups:
+            if not await self._call("prepare_scale_in", namespace, keys, lease):
+                raise RuntimeError(
+                    "Cannot reserve MLX Xavier cache capacity for scale-in"
+                )
+        block = self.contract.block_size
+        batch = self._history_batch_size()
+        for (length, keys), cache in entries:
+            hits = await self._call("verified_pages", namespace, keys)
+            start = 0
+            while start < len(keys):
+                if hits[start]:
+                    start += 1
+                    continue
+                end = start + 1
+                while end < min(len(keys), start + batch) and not hits[end]:
+                    end += 1
+                pages = self._encode_range(
+                    cache, min(length, end * block), start * block
+                )
+                if not all(await self._call("put", namespace, keys[start:end], pages)):
+                    raise RuntimeError("MLX Xavier cache rejected scale-in pages")
+                start = end
+        for keys in groups:
+            if not await self._call("reserve_scale_in", namespace, keys, lease):
+                raise RuntimeError("MLX Xavier cache lost scale-in pages")
+
+    async def fetch(self, tokens, transfer=None, cache_salt=None, prefix_len=None):
         validate_cache_salt(cache_salt)
         if self.config.get("heterogeneous"):
             return await self._fetch_host(tokens, transfer, cache_salt)
@@ -430,6 +495,19 @@ class MLXXavierCache:
         try:
             pages = await self._call("get", self.contract.fingerprint, keys)
             length = min(len(prefix), len(pages) * self.contract.block_size)
+            # A chat segment can end inside the first missing page. Its
+            # partial key depends on the segment, not the new user message.
+            if (
+                self.config.get("native_scale_in")
+                and prefix_len is not None
+                and length < prefix_len < len(prefix)
+                and prefix_len - length < self.contract.block_size
+            ):
+                tail = self.keys(prefix[:prefix_len], cache_salt)[-1]
+                partial = await self._call("get", self.contract.fingerprint, [tail])
+                if partial:
+                    pages.extend(partial)
+                    length = prefix_len
             return (self.decode(pages, length), length) if pages else (None, 0)
         except Exception:
             logger.warning(
@@ -567,14 +645,19 @@ class MLXXavierCache:
                         // self.contract.block_size
                         * self.contract.block_size
                     ]
-                if (
-                    len(published) + self.contract.block_size - 1
-                ) // self.contract.block_size > self._capacity_pages:
+                block = self.contract.block_size
+                limit = self._capacity_pages * block
+                protected_tail: tuple[str, ...] = ()
+                if self.config.get("native_scale_in") and cached_tokens % block:
+                    # Carry the original salted tail key into the same actor
+                    # operation as the suffix write, even under concurrent reads.
+                    protected_tail = (
+                        self.keys(published[:cached_tokens], cache_salt)[-1],
+                    )
+                    published = published[:limit]
+                elif len(published) > limit:
                     return
-                start = (
-                    cached_tokens // self.contract.block_size * self.contract.block_size
-                )
-                start = min(start, len(published))
+                start = min(cached_tokens // block * block, len(published))
                 keys = self.keys(published, cache_salt)
                 pages = self.encode(cache, published, start)
                 await self._call(
@@ -582,7 +665,8 @@ class MLXXavierCache:
                     self.contract.fingerprint,
                     keys,
                     pages,
-                    start // self.contract.block_size,
+                    start // block,
+                    *protected_tail,
                 )
             except Exception:
                 logger.warning("MLX Xavier prefix publication failed", exc_info=True)

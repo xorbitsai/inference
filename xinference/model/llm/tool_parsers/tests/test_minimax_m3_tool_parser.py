@@ -406,6 +406,121 @@ def test_tool_call_rendered_by_the_m3_template_is_parsed(parser):
     assert parser.extract_tool_calls(prompt[start:end]) == [(None, "run", arguments)]
 
 
+# As Pydantic writes the schema of a tool that takes a list of models.
+TODO_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "write_todos",
+        "parameters": {
+            "type": "object",
+            "$defs": {
+                "Color": {"type": "string", "enum": ["red", "blue"]},
+                "Todo": {
+                    "type": "object",
+                    "properties": {
+                        "id": {"type": "string"},
+                        "content": {"type": "string"},
+                        "priority": {"type": "integer"},
+                        "tags": {"type": "array", "items": {"type": "string"}},
+                        "parent": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+                    },
+                },
+            },
+            "properties": {
+                "todos": {"type": "array", "items": {"$ref": "#/$defs/Todo"}},
+                "current": {"anyOf": [{"$ref": "#/$defs/Todo"}, {"type": "null"}]},
+                "color": {"anyOf": [{"$ref": "#/$defs/Color"}, {"type": "null"}]},
+                "labels": {
+                    "type": "object",
+                    "additionalProperties": {"type": "string"},
+                },
+                "order": {
+                    "type": "object",
+                    "properties": {"item": {"type": "string"}},
+                },
+            },
+        },
+    },
+}
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        # Strings inside objects and arrays that look like other JSON values.
+        {
+            "todos": [
+                {"id": "1", "content": "true", "priority": 2, "tags": ["404", "a"]},
+                {"id": "007", "content": "  indented", "parent": "12"},
+            ]
+        },
+        {"current": {"id": "1", "priority": 1}, "labels": {"zip": "02139"}},
+        # Empty arrays and objects.
+        {"todos": [], "labels": {}},
+        {"todos": [{"id": "1", "tags": []}]},
+        # A property named "item" does not make its object an array.
+        {"order": {"item": "book"}},
+    ],
+)
+def test_nested_arguments_follow_the_schema(arguments):
+    model = _m3_model()
+    family = _m3_family()
+    model.model_family = family
+    call = {
+        "id": "c1",
+        "type": "function",
+        "function": {"name": "write_todos", "arguments": json.dumps(arguments)},
+    }
+    prompt = model.get_full_context(
+        [
+            {"role": "user", "content": "Plan it"},
+            {"role": "assistant", "content": None, "tool_calls": [call]},
+            {"role": "tool", "tool_call_id": "c1", "content": "done"},
+        ],
+        family.chat_template,
+        tools=[TODO_TOOL],
+    )
+    start = prompt.index(f'{NS}<tool_call>\n{NS}<invoke name="write_todos">')
+    end = prompt.index(f"{NS}</tool_call>", start) + len(f"{NS}</tool_call>")
+
+    result = model._post_process_completion(
+        None, "test-model", _completion(prompt[start:end], "stop"), [TODO_TOOL]
+    )
+
+    (parsed,) = result["choices"][0]["message"]["tool_calls"]
+    assert json.loads(parsed["function"]["arguments"]) == arguments
+
+
+@pytest.mark.parametrize(
+    "markup, expected",
+    [
+        ("<color>null</color>", {"color": None}),
+        ("<color>red</color>", {"color": "red"}),
+        ("<current>null</current>", {"current": None}),
+        (
+            "<todos><item><parent>null</parent></item></todos>",
+            {"todos": [{"parent": None}]},
+        ),
+    ],
+)
+def test_references_in_a_nullable_union_keep_null(markup, expected):
+    # Pydantic writes the schema of ``Color | None`` as such a union.
+    markup = markup.replace("<", f"{NS}<")
+    output = (
+        f'{NS}<tool_call>\n{NS}<invoke name="write_todos">{markup}'
+        f"{NS}</invoke>\n{NS}</tool_call>"
+    )
+    model = _m3_model()
+    model.model_family = _m3_family()
+
+    result = model._post_process_completion(
+        None, "test-model", _completion(output, "stop"), [TODO_TOOL]
+    )
+
+    (parsed,) = result["choices"][0]["message"]["tool_calls"]
+    assert json.loads(parsed["function"]["arguments"]) == expected
+
+
 def _m3_model():
     from ...utils import ChatModelMixin
 
@@ -679,3 +794,326 @@ async def test_namespaced_unclosed_outer_block_after_inner_tool_call_arg(
     assert calls == []
     assert finish_reason == "length"
     assert parser.flush_streaming_content(truncated + "]<]mini") is None
+
+
+LEGACY_WEATHER_CALL = (
+    '<minimax:tool_call><invoke name="get_weather">'
+    "<city>Paris</city></invoke></minimax:tool_call>"
+)
+LEGACY_BEIJING_CALL = (
+    '<minimax:tool_call><invoke name="get_weather">'
+    "<city>Beijing</city></invoke></minimax:tool_call>"
+)
+
+
+def _m3_reasoning_model(reasoning_content=False):
+    from ...reasoning_parser import ReasoningParser
+
+    model = _m3_model()
+    model.reasoning_parser = ReasoningParser(
+        reasoning_content=bool(reasoning_content),
+        reasoning_start_tag="<mm:think>",
+        reasoning_end_tag="</mm:think>",
+        auto_insert_start_tag=False,
+    )
+    return model
+
+
+async def _run_m3(
+    model, text, finish_reason, stream, reasoning_content, extra_ctx=None
+):
+    from ...core import chat_context_var
+
+    ctx = (
+        {"reasoning_content": reasoning_content}
+        if reasoning_content is not None
+        else {}
+    )
+    if extra_ctx:
+        ctx.update(extra_ctx)
+    token = chat_context_var.set(ctx)
+    try:
+        if not stream:
+            choice = model._post_process_completion(
+                None, "test-model", _completion(text, finish_reason)
+            )["choices"][0]
+            content = choice["message"].get("content") or ""
+            calls = [
+                (call["function"]["name"], json.loads(call["function"]["arguments"]))
+                for call in choice["message"].get("tool_calls") or []
+            ]
+            return content, calls, choice["finish_reason"]
+
+        async def chunks():
+            for i in range(0, len(text), 7):
+                yield _completion(text[i : i + 7], None)
+            yield _completion("", finish_reason)
+
+        content, calls, reason = "", [], None
+        async for chunk in model._async_to_tool_completion_chunks(chunks(), ctx=ctx):
+            choice = chunk["choices"][0]
+            content += choice["delta"].get("content") or ""
+            for call in choice["delta"].get("tool_calls") or []:
+                calls.append(
+                    (
+                        call["function"].get("name"),
+                        json.loads(call["function"].get("arguments")),
+                    )
+                )
+            reason = choice["finish_reason"] or reason
+        return content, calls, reason
+    finally:
+        chat_context_var.reset(token)
+
+
+def _stream_m3(parser, deltas):
+    previous = []
+    current = ""
+    content = ""
+    calls = []
+    for delta in deltas:
+        current += delta
+        result = parser.extract_tool_calls_streaming(previous, current, delta)
+        previous.append(current)
+        if result is None:
+            continue
+        for event in result if isinstance(result, list) else [result]:
+            text, name, args = event[:3]
+            if text:
+                content += text
+            if name:
+                calls.append((name, args))
+    return content, calls
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "quoted_call,real_call,expected",
+    [
+        (
+            LEGACY_WEATHER_CALL,
+            LEGACY_BEIJING_CALL,
+            ("get_weather", {"city": "Beijing"}),
+        ),
+        (M3_CALL, M3_CALL, ("get_weather", {"city": "Beijing", "days": 3})),
+    ],
+    ids=["legacy", "namespaced"],
+)
+@pytest.mark.parametrize("reasoning_content", [None, False, True])
+@pytest.mark.parametrize("stream", [False, True])
+async def test_m3_call_quoted_in_think_is_not_emitted(
+    quoted_call, real_call, expected, stream, reasoning_content
+):
+    text = f"<mm:think>Maybe {quoted_call}</mm:think>No tool needed."
+    content, calls, finish_reason = await _run_m3(
+        _m3_reasoning_model(reasoning_content), text, "stop", stream, reasoning_content
+    )
+    assert calls == []
+    assert finish_reason == "stop"
+    assert content.endswith("No tool needed.")
+
+    text = f"<mm:think>Maybe {quoted_call}</mm:think>{real_call}"
+    _, calls, finish_reason = await _run_m3(
+        _m3_reasoning_model(reasoning_content), text, "stop", stream, reasoning_content
+    )
+    assert calls == [expected]
+    assert finish_reason == "tool_calls"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("quoted_call", [LEGACY_WEATHER_CALL, M3_CALL])
+@pytest.mark.parametrize("reasoning_content", [None, False, True])
+@pytest.mark.parametrize("stream", [False, True])
+async def test_m3_output_cut_off_in_think_keeps_length(
+    quoted_call, stream, reasoning_content
+):
+    text = f"<mm:think>Maybe {quoted_call}"
+    _, calls, finish_reason = await _run_m3(
+        _m3_reasoning_model(reasoning_content),
+        text,
+        "length",
+        stream,
+        reasoning_content,
+    )
+    assert calls == []
+    assert finish_reason == "length"
+
+
+@pytest.mark.parametrize(
+    "quoted_call,real_call,expected",
+    [
+        (
+            LEGACY_WEATHER_CALL,
+            LEGACY_BEIJING_CALL,
+            ("get_weather", {"city": "Beijing"}),
+        ),
+        (M3_CALL, M3_CALL, ("get_weather", {"city": "Beijing", "days": 3})),
+    ],
+    ids=["legacy", "namespaced"],
+)
+def test_m3_every_two_chunk_split_keeps_think_out_of_tool_calls(
+    parser, quoted_call, real_call, expected
+):
+    reasoning = f"<mm:think>Maybe {quoted_call}</mm:think>"
+    text = f"{reasoning}Now.{real_call}"
+    for split in range(1, len(text)):
+        content, calls = _stream_m3(parser, [text[:split], text[split:]])
+        assert content == f"{reasoning}Now."
+        assert calls == [expected]
+
+
+@pytest.mark.parametrize(
+    "call_text,expected",
+    [
+        (
+            '<minimax:tool_call><invoke name="write">'
+            '<parameter name="code"><mm:think></parameter>'
+            "</invoke></minimax:tool_call>Done.",
+            ("write", {"code": "<mm:think>"}),
+        ),
+        (
+            f"{NS}<tool_call>"
+            f'{NS}<invoke name="write">'
+            f"{NS}<code><mm:think>{NS}</code>"
+            f"{NS}</invoke>{NS}</tool_call>Done.",
+            ("write", {"code": "<mm:think>"}),
+        ),
+    ],
+    ids=["legacy", "namespaced"],
+)
+def test_m3_call_argument_may_quote_think_tag(parser, call_text, expected):
+    assert parser.extract_tool_calls(call_text) == [
+        (None, expected[0], expected[1]),
+        ("Done.", None, None),
+    ]
+    for split in range(1, len(call_text)):
+        content, calls = _stream_m3(parser, [call_text[:split], call_text[split:]])
+        assert content == "Done."
+        assert calls == [expected]
+
+
+def _m3_prompt_context(thinking_mode="enabled", user_content="hi"):
+    from ...llm_family import BUILTIN_LLM_FAMILIES
+    from ...utils import ChatModelMixin, with_prompt_reasoning
+
+    family = next(f for f in BUILTIN_LLM_FAMILIES if f.model_name == "MiniMax-M3")
+    model = _m3_reasoning_model(False)
+    model.model_family = family
+    kwargs = {"thinking_mode": thinking_mode} if thinking_mode is not None else {}
+    prompt = ChatModelMixin.get_full_context(
+        model,
+        [{"role": "user", "content": user_content}],
+        family.chat_template,
+        **kwargs,
+    )
+    return prompt, with_prompt_reasoning(kwargs, prompt, model.reasoning_parser)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "quoted_call,real_call,expected",
+    [
+        (
+            LEGACY_WEATHER_CALL,
+            LEGACY_BEIJING_CALL,
+            ("get_weather", {"city": "Beijing"}),
+        ),
+        (M3_CALL, M3_CALL, ("get_weather", {"city": "Beijing", "days": 3})),
+    ],
+    ids=["legacy", "namespaced"],
+)
+@pytest.mark.parametrize("reasoning_content", [None, False, True])
+@pytest.mark.parametrize("stream", [False, True])
+async def test_m3_prompt_opened_think_keeps_quoted_call_out_of_tool_calls(
+    quoted_call, real_call, expected, stream, reasoning_content
+):
+    prompt, extra_ctx = _m3_prompt_context("enabled")
+    assert prompt.endswith("<mm:think>")
+    assert extra_ctx["_prompt_opens_reasoning"] is True
+
+    text = f"Maybe {quoted_call}</mm:think>No call needed."
+    content, calls, finish_reason = await _run_m3(
+        _m3_reasoning_model(reasoning_content),
+        text,
+        "stop",
+        stream,
+        reasoning_content,
+        extra_ctx=extra_ctx,
+    )
+    assert calls == []
+    assert finish_reason == "stop"
+    assert content.endswith("No call needed.")
+
+    text = f"Maybe {quoted_call}</mm:think>{real_call}"
+    _, calls, finish_reason = await _run_m3(
+        _m3_reasoning_model(reasoning_content),
+        text,
+        "stop",
+        stream,
+        reasoning_content,
+        extra_ctx=extra_ctx,
+    )
+    assert calls == [expected]
+    assert finish_reason == "tool_calls"
+
+    text = f"Maybe {quoted_call}"
+    _, calls, finish_reason = await _run_m3(
+        _m3_reasoning_model(reasoning_content),
+        text,
+        "length",
+        stream,
+        reasoning_content,
+        extra_ctx=extra_ctx,
+    )
+    assert calls == []
+    assert finish_reason == "length"
+
+
+@pytest.mark.parametrize("thinking_mode", [None, "adaptive", "disabled"])
+def test_m3_prompt_without_open_think_keeps_literal_closing_tag_in_argument(
+    parser, thinking_mode
+):
+    _, extra_ctx = _m3_prompt_context(
+        thinking_mode, user_content="What does <mm:think> do?"
+    )
+    assert extra_ctx["_prompt_opens_reasoning"] is False
+
+    call_text = (
+        f"{NS}<tool_call>"
+        f'{NS}<invoke name="write">'
+        f"{NS}<code></mm:think>{NS}</code>"
+        f"{NS}</invoke>{NS}</tool_call>Done."
+    )
+    assert parser.extract_tool_calls(call_text) == [
+        (None, "write", {"code": "</mm:think>"}),
+        ("Done.", None, None),
+    ]
+
+
+@pytest.mark.parametrize(
+    "quoted_call,real_call,expected",
+    [
+        (
+            LEGACY_WEATHER_CALL,
+            LEGACY_BEIJING_CALL,
+            ("get_weather", {"city": "Beijing"}),
+        ),
+        (M3_CALL, M3_CALL, ("get_weather", {"city": "Beijing", "days": 3})),
+    ],
+    ids=["legacy", "namespaced"],
+)
+def test_m3_every_two_chunk_split_with_prompt_opened_think(
+    parser, quoted_call, real_call, expected
+):
+    from ..abstract_tool_parser import prompt_opens_reasoning_var
+
+    reasoning = f"Maybe {quoted_call}</mm:think>"
+    text = f"{reasoning}Now.{real_call}"
+    token = prompt_opens_reasoning_var.set(True)
+    try:
+        for split in range(1, len(text)):
+            content, calls = _stream_m3(parser, [text[:split], text[split:]])
+            assert content == f"{reasoning}Now."
+            assert calls == [expected]
+    finally:
+        prompt_opens_reasoning_var.reset(token)

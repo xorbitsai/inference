@@ -295,7 +295,7 @@
       },
       "targets": [
         {
-          "expr": "rate(xinference:model_request_errors_total{cluster=~\"$cluster\", model_type=\"LLM\", model_name=~\"$model_name\"}[5m]) / rate(xinference:model_request_total{cluster=~\"$cluster\", model_type=\"LLM\", model_name=~\"$model_name\"}[5m]) * 100",
+          "expr": "sum without (stream) (rate(xinference:model_request_errors_total{cluster=~\"$cluster\", model_type=\"LLM\", model_name=~\"$model_name\"}[5m])) / sum without (stream) (rate(xinference:model_request_total{cluster=~\"$cluster\", model_type=\"LLM\", model_name=~\"$model_name\"}[5m])) * 100",
           "legendFormat": "{{model_name}}",
           "refId": "A"
         }
@@ -1031,17 +1031,17 @@
       },
       "targets": [
         {
-          "expr": "histogram_quantile(0.50, sum by (le) (rate(xinference:time_to_first_token_seconds_bucket{model_type=\"LLM\"}[5m])))",
+          "expr": "histogram_quantile(0.50, sum by (le) (rate(xinference:time_to_first_token_seconds_bucket{cluster=~\"$cluster\", model_type=\"LLM\", model_name=~\"$model_name\"}[5m])))",
           "legendFormat": "P50",
           "refId": "A"
         },
         {
-          "expr": "histogram_quantile(0.95, sum by (le) (rate(xinference:time_to_first_token_seconds_bucket{model_type=\"LLM\"}[5m])))",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(xinference:time_to_first_token_seconds_bucket{cluster=~\"$cluster\", model_type=\"LLM\", model_name=~\"$model_name\"}[5m])))",
           "legendFormat": "P95",
           "refId": "B"
         },
         {
-          "expr": "histogram_quantile(0.99, sum by (le) (rate(xinference:time_to_first_token_seconds_bucket{model_type=\"LLM\"}[5m])))",
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(xinference:time_to_first_token_seconds_bucket{cluster=~\"$cluster\", model_type=\"LLM\", model_name=~\"$model_name\"}[5m])))",
           "legendFormat": "P99",
           "refId": "C"
         }
@@ -1068,17 +1068,17 @@
       },
       "targets": [
         {
-          "expr": "histogram_quantile(0.50, sum by (le) (rate(xinference:model_request_duration_seconds_bucket{model_type=\"LLM\"}[5m])))",
+          "expr": "histogram_quantile(0.50, sum by (le) (rate(xinference:model_request_duration_seconds_bucket{cluster=~\"$cluster\", model_type=\"LLM\", model_name=~\"$model_name\"}[5m])))",
           "legendFormat": "P50",
           "refId": "A"
         },
         {
-          "expr": "histogram_quantile(0.95, sum by (le) (rate(xinference:model_request_duration_seconds_bucket{model_type=\"LLM\"}[5m])))",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(xinference:model_request_duration_seconds_bucket{cluster=~\"$cluster\", model_type=\"LLM\", model_name=~\"$model_name\"}[5m])))",
           "legendFormat": "P95",
           "refId": "B"
         },
         {
-          "expr": "histogram_quantile(0.99, sum by (le) (rate(xinference:model_request_duration_seconds_bucket{model_type=\"LLM\"}[5m])))",
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(xinference:model_request_duration_seconds_bucket{cluster=~\"$cluster\", model_type=\"LLM\", model_name=~\"$model_name\"}[5m])))",
           "legendFormat": "P99",
           "refId": "C"
         }
@@ -1092,6 +1092,331 @@
       "fieldConfig": {
         "defaults": {
           "unit": "s"
+        }
+      }
+    },
+    {
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 181
+      },
+      "id": 403,
+      "title": "vLLM · Extra-large prefill routing",
+      "type": "row"
+    },
+    {
+      "id": 404,
+      "title": "Active XL prefills and 15m activity",
+      "description": "Active requests are shown per replica. Starts and first outputs are totals across the model over 15 minutes.",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "expr": "xinference:vllm_xl_prefill_active{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}",
+          "legendFormat": "{{cluster}} / {{model_uid}} · Active · replica {{replica_index}}",
+          "refId": "A"
+        },
+        {
+          "expr": "sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_started{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m]))",
+          "legendFormat": "{{cluster}} / {{model_uid}} · Starts · 15m",
+          "refId": "B"
+        },
+        {
+          "expr": "sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_first_outputs{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m]))",
+          "legendFormat": "{{cluster}} / {{model_uid}} · First outputs · 15m",
+          "refId": "C"
+        }
+      ],
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 182
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        }
+      }
+    },
+    {
+      "id": 405,
+      "title": "Initial routing and peer probes · 15m",
+      "description": "Initial redirects count placement decisions. Each probe checks whether the peer can accept more work.",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "expr": "max by (cluster, model_uid) (increase(xinference:xl_prefill_routing_events{cluster=~\"$cluster\", model_name=~\"$model_name\", event=\"initial_redirect\"}[15m]))",
+          "legendFormat": "{{cluster}} / {{model_uid}} · Initial redirects",
+          "refId": "A"
+        },
+        {
+          "expr": "max by (cluster, model_uid) (increase(xinference:xl_prefill_routing_events{cluster=~\"$cluster\", model_name=~\"$model_name\", event=\"probe_available\"}[15m]))",
+          "legendFormat": "{{cluster}} / {{model_uid}} · Capacity available",
+          "refId": "B"
+        },
+        {
+          "expr": "max by (cluster, model_uid) (increase(xinference:xl_prefill_routing_events{cluster=~\"$cluster\", model_name=~\"$model_name\", event=\"probe_full\"}[15m]))",
+          "legendFormat": "{{cluster}} / {{model_uid}} · No capacity",
+          "refId": "C"
+        },
+        {
+          "expr": "max by (cluster, model_uid) (increase(xinference:xl_prefill_routing_events{cluster=~\"$cluster\", model_name=~\"$model_name\", event=\"probe_error\"}[15m]))",
+          "legendFormat": "{{cluster}} / {{model_uid}} · Probe error",
+          "refId": "D"
+        }
+      ],
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 182
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        }
+      }
+    },
+    {
+      "id": 406,
+      "title": "Capacity checks that blocked diversion · 15m",
+      "description": "Counts include periodic probes and reservation checks. Multiple checks can occur for one request.",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "expr": "sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_blocked_actor{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m]))",
+          "legendFormat": "{{cluster}} / {{model_uid}} · Actor capacity",
+          "refId": "A"
+        },
+        {
+          "expr": "sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_blocked_engine_queue{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m]))",
+          "legendFormat": "{{cluster}} / {{model_uid}} · Engine queue",
+          "refId": "B"
+        },
+        {
+          "expr": "sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_blocked_engine_capacity{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m]))",
+          "legendFormat": "{{cluster}} / {{model_uid}} · Engine load",
+          "refId": "C"
+        },
+        {
+          "expr": "sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_blocked_kv{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m]))",
+          "legendFormat": "{{cluster}} / {{model_uid}} · KV cache",
+          "refId": "D"
+        },
+        {
+          "expr": "sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_blocked_pending{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m]))",
+          "legendFormat": "{{cluster}} / {{model_uid}} · Pending prefill",
+          "refId": "E"
+        },
+        {
+          "expr": "sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_blocked_slow{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m]))",
+          "legendFormat": "{{cluster}} / {{model_uid}} · Slow short requests",
+          "refId": "F"
+        },
+        {
+          "expr": "sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_blocked_unknown{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m]))",
+          "legendFormat": "{{cluster}} / {{model_uid}} · Missing data",
+          "refId": "G"
+        }
+      ],
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 190
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        }
+      }
+    },
+    {
+      "id": 407,
+      "title": "Reselection during admission · 15m",
+      "description": "A queued request can trigger multiple attempts but can be handed off only once. The destination counts arrivals and first outputs separately.",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "expr": "sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_reselect_attempts{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m]))",
+          "legendFormat": "{{cluster}} / {{model_uid}} · Attempts",
+          "refId": "A"
+        },
+        {
+          "expr": "sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_reselect_timeouts{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m]))",
+          "legendFormat": "{{cluster}} / {{model_uid}} · RPC timeouts",
+          "refId": "B"
+        },
+        {
+          "expr": "sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_reselect_errors{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m]))",
+          "legendFormat": "{{cluster}} / {{model_uid}} · RPC errors",
+          "refId": "C"
+        },
+        {
+          "expr": "sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_reselect_redirects{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m]))",
+          "legendFormat": "{{cluster}} / {{model_uid}} · Source handoffs",
+          "refId": "D"
+        },
+        {
+          "expr": "sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_target_arrivals{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m]))",
+          "legendFormat": "{{cluster}} / {{model_uid}} · Target arrivals",
+          "refId": "E"
+        },
+        {
+          "expr": "sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_target_admissions{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m]))",
+          "legendFormat": "{{cluster}} / {{model_uid}} · Target admissions",
+          "refId": "F"
+        },
+        {
+          "expr": "sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_target_first_outputs{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m]))",
+          "legendFormat": "{{cluster}} / {{model_uid}} · Target first outputs",
+          "refId": "G"
+        }
+      ],
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 190
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        }
+      }
+    },
+    {
+      "id": 408,
+      "title": "Handoffs per reselection attempt · 15m",
+      "description": "Source handoffs divided by attempts in the same window. Check response success separately. Events may straddle the window.",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "expr": "sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_reselect_redirects{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m])) / (sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_reselect_attempts{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m])) > 0)",
+          "legendFormat": "{{cluster}} / {{model_uid}} · Handoffs / attempts",
+          "refId": "A"
+        }
+      ],
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 198
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "min": 0
+        }
+      }
+    },
+    {
+      "id": 409,
+      "title": "Mean reselection and handoff times · 15m",
+      "description": "RPC time and the interval from reservation to arrival overlap. Read each separately. Admission wait covers only the destination queue.",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "expr": "sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_reselect_rpc_seconds{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m])) / (sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_reselect_attempts{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m])) > 0)",
+          "legendFormat": "{{cluster}} / {{model_uid}} · Reselection RPC",
+          "refId": "A"
+        },
+        {
+          "expr": "sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_handoff_seconds{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m])) / (sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_target_arrivals{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m])) > 0)",
+          "legendFormat": "{{cluster}} / {{model_uid}} · Reservation to arrival",
+          "refId": "B"
+        },
+        {
+          "expr": "sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_target_wait_seconds{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m])) / (sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_target_admissions{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m])) > 0)",
+          "legendFormat": "{{cluster}} / {{model_uid}} · Target admission wait",
+          "refId": "C"
+        }
+      ],
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 198
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0
+        }
+      }
+    },
+    {
+      "id": 410,
+      "title": "Replica totals since startup",
+      "description": "Use these snapshots to check events before the first scrape. Replacement resets the totals. Dropped logs are missing diagnostics, not failed handoffs.",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "expr": "xinference:vllm_xl_prefill_started{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}",
+          "legendFormat": "{{cluster}} / {{model_uid}} · Starts · replica {{replica_index}}",
+          "refId": "A"
+        },
+        {
+          "expr": "xinference:vllm_xl_prefill_first_outputs{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}",
+          "legendFormat": "{{cluster}} / {{model_uid}} · First outputs · replica {{replica_index}}",
+          "refId": "B"
+        },
+        {
+          "expr": "xinference:vllm_xl_prefill_reselect_redirects{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}",
+          "legendFormat": "{{cluster}} / {{model_uid}} · Source handoffs · replica {{replica_index}}",
+          "refId": "C"
+        },
+        {
+          "expr": "xinference:vllm_xl_prefill_redirect_log_dropped{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}",
+          "legendFormat": "{{cluster}} / {{model_uid}} · Dropped handoff logs · replica {{replica_index}}",
+          "refId": "D"
+        }
+      ],
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 206
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
         }
       }
     }

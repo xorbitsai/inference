@@ -282,10 +282,10 @@ In addition to the standard way of specifying package dependencies, such as ``tr
   ensures that the installed package matches the system site package version of numpy. This helps prevent dependency conflicts.
 
 
-.. _manage_virtual_enviroments:
+.. _manage_virtual_environments:
 
-Manage Virtual Enviroments
-##########################
+Manage Virtual Environments
+###########################
 
 .. versionadded:: v1.14.0
 
@@ -305,7 +305,7 @@ Key Features
 
 **Multiple Python Version Support**:
 Each model can have virtual environments
-with different Python versions (e.g., Python 3.10.18, 3.11.5),
+with different Python versions (e.g., Python 3.11.5, 3.12.3),
 enabling compatibility with various model requirements.
 
 **Isolated Dependencies**:

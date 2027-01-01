@@ -1,0 +1,72 @@
+#
+msgid ""
+msgstr ""
+"Project-Id-Version: Xinference\n"
+"Report-Msgid-Bugs-To: \n"
+"PO-Revision-Date: 2026-12-25 12:00+0800\n"
+"Last-Translator: Xinference contributors\n"
+"Language-Team: ko\n"
+"Language: ko\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+msgid "**Context Length:** 40960"
+msgstr "**컨텍스트 길이:** 40960"
+
+msgid "**Model Name:** MiniCPM-o-4.5"
+msgstr "**모델 이름:** MiniCPM-o-4.5"
+
+msgid "**Languages:** en, zh"
+msgstr "**언어:** en, zh"
+
+msgid "**Abilities:** full_duplex, audio, vision, omni"
+msgstr "**기능:** full_duplex, audio, vision, omni"
+
+msgid "**Description:** Full-duplex speech and visual interaction on a continuous audio clock. Use the realtime WebSocket endpoint."
+msgstr "**설명:** 연속 오디오에 맞춰 음성과 영상을 처리하는 전이중 대화입니다. 실시간 WebSocket 엔드포인트를 사용하세요."
+
+msgid "Specifications"
+msgstr "사양"
+
+msgid "Model Spec 1 (pytorch, 9 Billion)"
+msgstr "모델 사양 1 (pytorch, 9 십억 매개변수)"
+
+msgid "**Model Format:** pytorch"
+msgstr "**모델 형식:** pytorch"
+
+msgid "**Model Size (in billions):** 9"
+msgstr "**모델 크기(십억 단위):** 9"
+
+msgid "**Quantizations:** none"
+msgstr "**양자화:** none"
+
+msgid "**Model ID:** openbmb/MiniCPM-o-4_5"
+msgstr "**모델 ID:** openbmb/MiniCPM-o-4_5"
+
+msgid "**Model Hubs**:  `Hugging Face <https://huggingface.co/openbmb/MiniCPM-o-4_5>`__"
+msgstr "**모델 허브**:  `Hugging Face <https://huggingface.co/openbmb/MiniCPM-o-4_5>`__"
+
+msgid "See :ref:`full_duplex` for worker setup and the realtime protocol."
+msgstr "워커 설정과 실시간 프로토콜은 :ref:`full_duplex` 을 참조하세요."
+
+msgid "**Engines**: vLLM-Omni, Transformers, SGLang-Omni"
+msgstr "**엔진**: vLLM-Omni, Transformers, SGLang-Omni"
+
+msgid "Model Spec 2 (gptq, 9 Billion)"
+msgstr "모델 사양 2 (gptq, 9 십억 매개변수)"
+
+msgid "**Model Format:** gptq"
+msgstr "**모델 형식:** gptq"
+
+msgid "**Quantizations:** Int4"
+msgstr "**양자화:** Int4"
+
+msgid "**Model ID:** openbmb/MiniCPM-o-4_5-GPTQ"
+msgstr "**모델 ID:** openbmb/MiniCPM-o-4_5-GPTQ"
+
+msgid "**Model Hubs**:  `Hugging Face <https://huggingface.co/openbmb/MiniCPM-o-4_5-GPTQ>`__"
+msgstr "**모델 허브**:  `Hugging Face <https://huggingface.co/openbmb/MiniCPM-o-4_5-GPTQ>`__"
+
+msgid "**Engines**: SGLang-Omni"
+msgstr "**엔진**: SGLang-Omni"

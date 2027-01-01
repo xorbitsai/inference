@@ -16,7 +16,7 @@ import logging
 import math
 import os
 import re
-from io import BytesIO
+import tomllib
 from typing import TYPE_CHECKING, Optional, Union
 
 from ...core.exceptions import InvalidAudioInputError, InvalidModelRequestError
@@ -194,10 +194,8 @@ class F5TTSModel:
             raise InvalidModelRequestError("speed must be a positive number")
 
         import f5_tts
-        import soundfile
-        import tomli
 
-        from .utils import apply_audio_seed
+        from .utils import apply_audio_seed, encode_soundfile_audio
 
         if stream:
             raise InvalidModelRequestError("F5-TTS does not support stream generation.")
@@ -212,7 +210,7 @@ class F5TTSModel:
             base = os.path.dirname(f5_tts.__file__)
             config = os.path.join(base, "infer/examples/basic/basic.toml")
             with open(config, "rb") as f:
-                config_dict = tomli.load(f)
+                config_dict = tomllib.load(f)
             ref_audio = os.path.join(base, config_dict["ref_audio"])
             prompt_text = config_dict["ref_text"]
         else:
@@ -232,9 +230,4 @@ class F5TTSModel:
         )
 
         # Save the generated audio
-        with BytesIO() as out:
-            with soundfile.SoundFile(
-                out, "w", sample_rate, 1, format=response_format.upper()
-            ) as f:
-                f.write(wav)
-            return out.getvalue()
+        return encode_soundfile_audio(wav, sample_rate, response_format)

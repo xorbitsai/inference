@@ -1,5 +1,8 @@
 import json
+import logging
 import os
+import time
+from contextlib import closing
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -8,6 +11,7 @@ from fastapi import HTTPException
 
 from xinference.api.routers import runtime_logs
 from xinference.core import runtime_logs as log_reader
+from xinference.deploy.utils import SafeTimedAndSizeRotatingFileHandler
 
 
 def _body(response):
@@ -49,6 +53,38 @@ def test_runtime_log_tail_incremental_read_and_multiple_rotations(
     new = log_reader.read_runtime_log(intermediate["cursor"])
     assert new["text"] == "active line\n"
     assert not new["has_more"]
+
+
+def test_runtime_log_follows_daily_size_rotation_after_backup_cleanup(
+    tmp_path, monkeypatch
+):
+    path = tmp_path / "xinference.log"
+    now = 1_800_000_000
+    monkeypatch.setattr(time, "time", lambda: now)
+    monkeypatch.setattr(log_reader, "get_log_file", lambda _: str(path))
+    cursor, seen = "", []
+
+    with closing(
+        SafeTimedAndSizeRotatingFileHandler(
+            path, backupCount=3, maxBytes=100, encoding="utf8", delay=True, utc=True
+        )
+    ) as handler:
+        handler.setFormatter(logging.Formatter("%(message)s"))
+        logger = logging.Logger(__name__, level=logging.INFO)
+        logger.addHandler(handler)
+        for number in range(1, 25):
+            logger.info("L%02d %s", number, "x" * 21)
+            # Give the count cap a strict mtime order even on a coarse filesystem.
+            mtime = now + number
+            os.utime(path, (mtime, mtime))
+            while True:
+                chunk = log_reader.read_runtime_log(cursor)
+                cursor = chunk["cursor"]
+                seen.extend(line[:3] for line in chunk["text"].splitlines())
+                if not chunk["has_more"]:
+                    break
+
+    assert seen == [f"L{number:02d}" for number in range(1, 25)]
 
 
 def test_runtime_log_rotation_uses_filesystem_archive_identity(tmp_path, monkeypatch):
@@ -341,6 +377,22 @@ def test_runtime_log_resets_instead_of_reusing_cursor_after_repeated_path_change
     assert result["cursor"] == log_reader._cursor(real_stat(path), len(latest))
 
 
+@pytest.mark.parametrize("cursor", ["", "invalid"])
+def test_runtime_log_tail_keeps_a_line_that_exactly_fits(tmp_path, monkeypatch, cursor):
+    path = tmp_path / "xinference.log"
+    monkeypatch.setattr(log_reader, "get_log_file", lambda _: str(path))
+    latest = b"model failed to load\n"
+    monkeypatch.setattr(log_reader, "MAX_RUNTIME_LOG_BYTES", len(latest))
+    path.write_bytes(b"loading\n" + latest)
+
+    result = log_reader.read_runtime_log(cursor)
+
+    assert result["text"] == latest.decode()
+    assert result["reset"] is bool(cursor)
+    assert not result["has_more"]
+    assert log_reader.read_runtime_log(result["cursor"])["text"] == ""
+
+
 def test_runtime_log_read_is_bounded(tmp_path, monkeypatch):
     path = tmp_path / "xinference.log"
     monkeypatch.setattr(log_reader, "get_log_file", lambda _: str(path))
@@ -348,7 +400,7 @@ def test_runtime_log_read_is_bounded(tmp_path, monkeypatch):
     path.write_bytes(b"old\n" * 20 + b"latest\n")
 
     result = log_reader.read_runtime_log()
-    assert result["text"].endswith("latest\n")
+    assert result["text"] == "old\nold\nlatest\n"
     assert len(result["text"].encode()) <= 16
 
 

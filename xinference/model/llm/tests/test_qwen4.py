@@ -523,9 +523,9 @@ def test_mlx_qwen4_tool_images_follow_rendered_results(monkeypatch, second_resul
 
 
 def test_vllm_virtualenv_discovery_without_worker_vllm(monkeypatch):
-    if sys.version_info < (3, 11):
-        pytest.skip("The vLLM nightly requires Python 3.11 or newer")
-
+    family = match_llm(MODEL, "fp8", 35, "FP8", "huggingface")
+    assert 'vllm==0.36.0 ; #engine# == "vllm"' in family.virtualenv.packages
+    assert not family.virtualenv.online_only_engines
     engine = vllm.VLLMMultiModel
     monkeypatch.setattr(engine, "_is_linux", staticmethod(lambda: True))
     monkeypatch.setattr(engine, "_has_cuda_device", staticmethod(lambda: True))

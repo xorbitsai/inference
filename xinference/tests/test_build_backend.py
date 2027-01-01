@@ -19,11 +19,7 @@ import json
 import os
 import shutil
 import subprocess
-
-try:
-    import tomllib
-except ImportError:
-    import tomli as tomllib  # type: ignore[no-redef]
+import tomllib
 
 import pytest
 
@@ -297,8 +293,10 @@ def test_project_declares_supported_python_versions_and_xoscar_floor():
     with open(cpu_requirements_path) as f:
         cpu_requirements = {line.strip() for line in f if line.strip()}
 
-    assert project["requires-python"] == ">=3.10"
+    assert project["requires-python"] == ">=3.11"
     assert "Programming Language :: Python :: 3.9" not in project["classifiers"]
+    assert "Programming Language :: Python :: 3.10" not in project["classifiers"]
+    assert "Programming Language :: Python :: 3.11" in project["classifiers"]
     assert "Programming Language :: Python :: 3.14" in project["classifiers"]
     assert "xoscar>=0.12.2" in project["dependencies"]
     assert "xoscar>=0.12.2" in cpu_requirements

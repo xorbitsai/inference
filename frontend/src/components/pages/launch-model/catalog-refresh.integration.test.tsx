@@ -174,7 +174,7 @@ async function render(modelType: RequestModelType = ModelType.LLM) {
 
 it('maps exact hosted model releases and rejects unrelated families, variants and model types', () => {
   for (const [type, registered, hosted] of [
-    [ModelType.LLM, 'DeepSeek-V4.1-Flash-1017', 'deepseek-v4.1-flash'],
+    [ModelType.LLM, 'DeepSeek-V4.1-Flash-1214', 'deepseek-v4.1-flash'],
     [ModelType.LLM, 'GLM-5.3', 'glm-5.3'],
     [ModelType.Embedding, 'Qwen3-Embedding-0.6B', 'qwen3-embedding-0.6b'],
     [ModelType.Embedding, 'Qwen3-Embedding-8B', 'qwen3-embedding-8b'],
@@ -188,7 +188,14 @@ it('maps exact hosted model releases and rejects unrelated families, variants an
     assert.equal(url.pathname, '/en/hosted-models');
     assert.equal(url.searchParams.get('model'), hosted);
   }
-  for (const name of [undefined, '', 'DeepSeek-R1', 'DeepSeek-V4.1-Flash', 'constructor']) {
+  for (const name of [
+    undefined,
+    '',
+    'DeepSeek-R1',
+    'DeepSeek-V4.1-Flash',
+    'DeepSeek-V4.1-Flash-1017',
+    'constructor',
+  ]) {
     assert.equal(getCloudModelApi(ModelType.LLM, name), undefined);
   }
   assert.equal(getCloudModelApi(ModelType.Embedding, 'glm-5.3'), undefined);
@@ -254,12 +261,15 @@ for (const { type, name, id, unsupported } of [
 }
 
 it('offers Cloud API on supported built-in cards while keeping local Launch and model favorites', async () => {
-  catalog = ['DeepSeek-V4.1-Flash-1017', 'glm-5.3', 'DeepSeek-V4.1-Flash', 'DeepSeek-R1'].map(
-    (model_name) => ({
-      model_name,
-      is_builtin: true,
-    })
-  );
+  catalog = [
+    'DeepSeek-V4.1-Flash-1214',
+    'glm-5.3',
+    'DeepSeek-V4.1-Flash',
+    'DeepSeek-V4.1-Flash-1017',
+  ].map((model_name) => ({
+    model_name,
+    is_builtin: true,
+  }));
   await act(async () =>
     root.render(<LaunchModel routeType={ModelType.LLM} initialCustomType={ModelType.LLM} />)
   );
@@ -283,11 +293,11 @@ it('offers Cloud API on supported built-in cards while keeping local Launch and 
   )!;
   await act(async () => launch.click());
   assert.equal(launchDialogProps?.allowCloudApi, true);
-  assert.equal(launchDialogProps?.model?.model_name, 'DeepSeek-V4.1-Flash-1017');
+  assert.equal(launchDialogProps?.model?.model_name, 'DeepSeek-V4.1-Flash-1214');
 });
 
 it('does not advertise a hosted model for a custom registration with the same name', async () => {
-  catalog = [{ model_name: 'DeepSeek-V4.1-Flash-1017', is_builtin: false }];
+  catalog = [{ model_name: 'DeepSeek-V4.1-Flash-1214', is_builtin: false }];
   await act(async () =>
     root.render(<LaunchModel routeType={ModelType.Custom} initialCustomType={ModelType.LLM} />)
   );
@@ -298,7 +308,7 @@ it('does not advertise a hosted model for a custom registration with the same na
   assert.ok(launch);
   await act(async () => launch.click());
   assert.equal(launchDialogProps?.allowCloudApi, false);
-  assert.equal(launchDialogProps?.model?.model_name, 'DeepSeek-V4.1-Flash-1017');
+  assert.equal(launchDialogProps?.model?.model_name, 'DeepSeek-V4.1-Flash-1214');
 });
 
 function singleButton() {

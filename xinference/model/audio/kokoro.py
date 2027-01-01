@@ -14,7 +14,6 @@
 import logging
 import math
 import os
-from io import BytesIO
 from typing import TYPE_CHECKING, Optional
 
 import numpy as np
@@ -43,6 +42,13 @@ def check_kokoro_speed(speed) -> float:
             f"speed must be a positive number, got {speed!r}"
         )
     return float(speed)
+
+
+def encode_kokoro_audio(audio, response_format: str) -> bytes:
+    """Encode Kokoro's 24 kHz mono float samples as ``response_format``."""
+    from .utils import encode_soundfile_audio
+
+    return encode_soundfile_audio(audio, 24000, response_format)
 
 
 class KokoroModel:
@@ -123,12 +129,10 @@ class KokoroModel:
     ):
         speed = check_kokoro_speed(speed)
 
-        import soundfile
-
         from .utils import apply_audio_seed
 
         if stream:
-            raise Exception("Kokoro does not support stream mode.")
+            raise InvalidModelRequestError("Kokoro does not support stream mode.")
         apply_audio_seed(kwargs)
         assert self._model is not None
         if not voice:
@@ -143,14 +147,4 @@ class KokoroModel:
         generator = self._model(text=input, voice=voice, speed=speed, **kwargs)
         results = list(generator)
         audio = np.concatenate([r[2] for r in results])
-        # Save the generated audio
-        with BytesIO() as out:
-            with soundfile.SoundFile(
-                out,
-                "w",
-                24000,
-                1,
-                format=response_format.upper(),
-            ) as f:
-                f.write(audio)
-            return out.getvalue()
+        return encode_kokoro_audio(audio, response_format)

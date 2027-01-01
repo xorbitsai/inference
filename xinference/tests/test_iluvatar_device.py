@@ -24,6 +24,7 @@ from xinference import device_utils
 
 class _FakeIxML:
     def __init__(self, names, memory, util=17, fail_handles=None):
+        self.initialized = False
         self.names = list(names)
         self.memory = list(memory)
         self.util = util
@@ -33,12 +34,16 @@ class _FakeIxML:
         self.get_utilization = self._get_utilization
 
     def init(self):
+        self.initialized = True
         return 0
 
     def shutdown(self):
+        self.initialized = False
         return 0
 
     def get_count(self, count_ptr):
+        if not self.initialized:
+            return 1
         ctypes.cast(count_ptr, ctypes.POINTER(ctypes.c_uint))[0] = len(self.names)
         return 0
 
@@ -81,7 +86,7 @@ def reset_iluvatar_state(monkeypatch):
 
 
 def _install_fake_ixml(monkeypatch, fake):
-    monkeypatch.setattr(device_utils, "_load_ixml", lambda: fake)
+    monkeypatch.setattr(device_utils, "_ixml", fake)
 
 
 def _mock_visible_cuda(monkeypatch, available=True, count=2):
@@ -136,6 +141,18 @@ def test_iluvatar_backend_is_selected_before_cuda(monkeypatch, reset_iluvatar_st
     spec = device_utils._find_device()
     assert spec is not None
     assert spec.name == "iluvatar"
+
+
+def test_iluvatar_reinitializes_between_polls(monkeypatch, reset_iluvatar_state):
+    fake = _FakeIxML(["Iluvatar MR-V100"], [(4096, 1024, 3072)])
+    _install_fake_ixml(monkeypatch, fake)
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    _mock_visible_cuda(monkeypatch, count=1)
+    _isolate_backend(monkeypatch, "iluvatar")
+    for _ in range(2):
+        assert device_utils.is_iluvatar_available()
+        assert device_utils.get_gpu_info()["gpu-0"]["name"] == "Iluvatar MR-V100"
+        assert not fake.initialized
 
 
 def test_iluvatar_gpu_info_reports_memory_and_utilization(

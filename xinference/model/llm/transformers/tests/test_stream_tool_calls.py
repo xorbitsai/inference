@@ -13,6 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import pytest
 
 from ....scheduler.request import InferenceRequest
 from ...tool_parsers.qwen_tool_parser import QwenToolParser
@@ -40,12 +41,13 @@ PIECES = [
 ]
 
 
-def _model():
+def _model(reasoning_content=False):
     model = object.__new__(PytorchChatModel)
     model.model_family = _family()
     model.model_uid = "test-0"
     model.tool_parser = QwenToolParser()
-    model.reasoning_parser = None
+    # As load() does, also for families without reasoning tags.
+    model.prepare_parse_reasoning_content(reasoning_content)
     return model
 
 
@@ -59,10 +61,11 @@ def _request(stream):
     return req
 
 
-def test_streamed_tool_calls_are_parsed():
+@pytest.mark.parametrize("reasoning_content", [False, True])
+def test_streamed_tool_calls_are_parsed(reasoning_content):
     """Streamed chat output with tools goes through the tool parser, like the
     non-streaming response."""
-    model = _model()
+    model = _model(reasoning_content)
 
     non_stream = _request(False)
     non_stream.completion = [

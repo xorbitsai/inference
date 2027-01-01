@@ -512,7 +512,6 @@ def test_mlx_engine_rejects_unrelated_pypi_package_namespace():
 
     with (
         patch.object(MLXVideoEngineModel, "_is_apple_silicon", return_value=True),
-        patch("xinference.model.video.engine.sys.version_info", (3, 11)),
         patch("importlib.util.find_spec", side_effect=find_spec),
     ):
         result = MLXVideoEngineModel.check_lib()

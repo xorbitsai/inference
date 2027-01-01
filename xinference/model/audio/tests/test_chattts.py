@@ -11,13 +11,20 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+
+# CI: linux
+
+import base64
 import inspect
+import io
 import os
 import sys
 import tempfile
 from types import SimpleNamespace
+from unittest.mock import Mock
 
-import pandas as pd
+import numpy as np
+import pytest
 
 
 def test_voice_seed_hashes_utf8_bytes(monkeypatch):
@@ -32,6 +39,50 @@ def test_voice_seed_hashes_utf8_bytes(monkeypatch):
     assert _voice_seed("") == 42
     assert _voice_seed("测试音色") == 42
     assert inputs == [b"", "测试音色".encode("utf-8")]
+
+
+def _speaker_embedding() -> str:
+    import torch
+
+    # ChatTTS uses a 768-dimensional GPT embedding. Keep its RNG local.
+    buffer = io.BytesIO()
+    torch.save(torch.randn(768, generator=torch.Generator().manual_seed(42)), buffer)
+    return base64.b64encode(buffer.getvalue()).decode("ascii")
+
+
+@pytest.mark.parametrize("encoder", ["current", "legacy", "wrong-size"])
+def test_chattts_uses_supplied_speaker(monkeypatch, encoder):
+    from .. import chattts, utils
+    from ..chattts import ChatTTSModel
+
+    chat_class = Mock()
+    monkeypatch.setitem(sys.modules, "ChatTTS", SimpleNamespace(Chat=chat_class))
+    monkeypatch.setattr(utils, "audio_to_bytes", lambda **kwargs: b"audio")
+    encode = Mock(return_value="encoded")
+    chat = SimpleNamespace(infer=Mock(return_value=[np.zeros(240, dtype=np.float32)]))
+    if encoder == "legacy":
+        chat._encode_spk_emb = encode
+    else:
+        dim = 512 if encoder == "wrong-size" else 768
+        chat.speaker = SimpleNamespace(_encode=encode, dim=dim)
+    if encoder == "wrong-size":
+        import torch
+
+        monkeypatch.setattr(torch.backends, "cudnn", SimpleNamespace())
+        monkeypatch.setattr(chattts, "_voice_seed", lambda voice: 0)
+        monkeypatch.setattr(chattts, "set_all_random_seed", Mock())
+        chat.sample_random_speaker = Mock(return_value="fallback")
+    model = ChatTTSModel("chattts", "unused", SimpleNamespace())
+    model._model = chat
+    assert model.speech("test", voice=_speaker_embedding()) == b"audio"
+    speaker = chat_class.InferCodeParams.call_args.kwargs["spk_emb"]
+    if encoder == "wrong-size":
+        encode.assert_not_called()
+        assert speaker == "fallback"
+    else:
+        encode.assert_called_once()
+        assert encode.call_args.args[0].shape == (768,)
+        assert speaker == "encoded"
 
 
 def test_chattts(setup_real_actor_pool):
@@ -54,11 +105,7 @@ def test_chattts(setup_real_actor_pool):
     assert type(response) is bytes
     assert len(response) > 0
 
-    df = pd.read_csv(
-        "https://raw.githubusercontent.com/6drf21e/ChatTTS_Speaker/main/evaluation_results.csv"
-    )
-    speaker = df["emb_data"][0]
-
+    speaker = _speaker_embedding()
     response = model.speech(input_string, voice=speaker)
     assert type(response) is bytes
     assert len(response) > 0

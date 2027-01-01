@@ -94,7 +94,11 @@ async def test_async_client_error_responses(body, detail, operation):
             await getattr(client, operation)(*args)
         if detail is None:
             detail = "502, message='Bad Gateway', url='http://localhost:9997/test'"
-        assert str(exc.value) == "Failed to get cluster information, detail: " + detail
+        prefix = {
+            "vllm_models": "Failed to fetch VLLM models. detail: ",
+            "login": "Failed to login, detail: ",
+        }[operation]
+        assert str(exc.value) == prefix + detail
         response.release.assert_called_once_with()
         response.wait_for_close.assert_awaited_once_with()
     finally:

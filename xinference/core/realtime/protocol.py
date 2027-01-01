@@ -54,6 +54,8 @@ class RealtimeLimits:
     drain_timeout: float = 30
     # Independent byte bound, retaining the previous eight maximum-size frames.
     max_input_queue_bytes: int = 524288
+    # Independent of the client handshake. A cold native session may initialize KV and TTS.
+    session_open_timeout: float = 60
 
 
 def parse_event(text: str, max_bytes: int = 65536) -> Dict[str, Any]:

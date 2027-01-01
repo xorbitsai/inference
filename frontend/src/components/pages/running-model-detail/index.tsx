@@ -1,5 +1,14 @@
 'use client';
 
+import { toast } from 'sonner';
+import { useGenerationTasks } from '@/components/layout/generation-context';
+import {
+  generationReuseEvent,
+  takeGeneration,
+  matchesGenerationModel,
+  isActive,
+  type GenerationInput,
+} from '@/lib/generation-tasks';
 import { modelInstanceUrl } from '@/lib/model-instance-url';
 import { type FC, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, Info, WandSparkles, Code } from 'lucide-react';
@@ -15,22 +24,27 @@ import type { RunningModelDetail as RunningModelDetailType } from '@/types/servi
 
 import { CAPABILITY_CONFIGS } from './capability-config';
 import CapabilityTaskPanel, { CapabilityTaskPanelMethod } from './panels/capability-task-panel';
+import { DuplexPanel } from './panels/duplex-panel';
 import { ChatPanel } from './panels/chat-panel';
 import { Select } from '@/components/ui/select';
 import { useI18n } from '@/contexts/i18n-context';
 import { ReloadDialog } from './components/reload-dialog';
 import { type ModelRuntime, RuntimeContext, useModelRuntime } from './components/runtime-context';
-import { RealtimeTranscription } from './components/realtime-transcription';
+import { RealtimeSessionGuide } from './components/realtime-session-guide';
 import { TryApiDrawer } from './components/try-api-drawer';
 import { RouterStatusBadge } from '@/components/pages/token-router/router-status-badge';
 import {
   getDefaultModelAbility,
   getPrimaryModelAbilities,
+  isExternalModel,
+  isRoutedModel,
   isTokenRouterModel,
+  isVirtualModel,
   transformRunningModelDetail,
 } from './utils';
 
 interface RunningModelDetailProps {
+  service?: boolean;
   modelUid: string;
 }
 
@@ -66,12 +80,14 @@ function ModelDetails({
           : t('runningModels.detail.modelDetails')
       }
       description={
-        tokenRouterModel
-          ? t('runningModels.detail.tokenRouterDescription')
-          : t('runningModels.detail.modelDetailsDescription')
+        <span className="hidden sm:inline">
+          {tokenRouterModel
+            ? t('runningModels.detail.tokenRouterDescription')
+            : t('runningModels.detail.modelDetailsDescription')}
+        </span>
       }
       icon={<Info className="size-5 text-primary" />}
-      className="rounded-xl"
+      className="shrink-0 rounded-xl"
       contentClassName="p-5"
     >
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
@@ -82,7 +98,21 @@ function ModelDetails({
           label={t('runningModels.modelEngine')}
           value={model.model_engine || model.model_hub}
         />
-        {tokenRouterModel ? (
+        {isExternalModel(model) ? (
+          <>
+            <DetailItem label={t('runningModels.modelKind')} value={t('providers.external')} />
+            {model.provider_name && (
+              <DetailItem label={t('providers.name')} value={model.provider_name} />
+            )}
+          </>
+        ) : isRoutedModel(model) ? (
+          <>
+            <DetailItem label={t('runningModels.modelKind')} value={t('modelServices.routed')} />
+            {model.strategy && (
+              <DetailItem label={t('routing.strategy')} value={t('routing.' + model.strategy)} />
+            )}
+          </>
+        ) : tokenRouterModel ? (
           <>
             <DetailItem
               label={t('runningModels.modelKind')}
@@ -157,7 +187,7 @@ function ModelDetails({
 const EmptyForAbility = () => {
   const { t } = useI18n();
   return (
-    <div className="flex min-h-[calc(100vh-216px)] flex-col items-center justify-center rounded-3xl border bg-card text-center">
+    <div className="flex min-h-64 flex-1 flex-col items-center justify-center rounded-3xl border bg-card text-center">
       <WandSparkles className="mb-4 size-10 text-muted-foreground" />
       <h2 className="text-lg font-semibold">{t('runningModels.detail.noInteractiveCapability')}</h2>
       <p className="mt-2 text-sm text-muted-foreground">
@@ -166,7 +196,7 @@ const EmptyForAbility = () => {
     </div>
   );
 };
-const RunningModelDetail: FC<RunningModelDetailProps> = ({ modelUid }) => {
+const RunningModelDetail: FC<RunningModelDetailProps> = ({ modelUid, service = false }) => {
   const router = useRouter();
   const { t } = useI18n();
   const [model, setModel] = useState<RunningModelDetailType | null>(null);
@@ -174,11 +204,49 @@ const RunningModelDetail: FC<RunningModelDetailProps> = ({ modelUid }) => {
   const tokenRouterModel = isTokenRouterModel(model);
   const runtime = useModelRuntime(
     modelUid,
-    model?.model_type === 'LLM' && !tokenRouterModel ? model : null
+    model?.model_type === 'LLM' && !isVirtualModel(model) ? model : null
   );
   const routerCanServe =
     !tokenRouterModel || ['ready', 'degraded'].includes(model?.router_status || '');
   const [selectAbility, setSelectAbility] = useState<ModelAbility | undefined>(undefined);
+  const [reuse, setReuse] = useState<GenerationInput>();
+  const tasks = useGenerationTasks()?.tasks;
+  const chosenUid = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (!model || loading || !tasks || chosenUid.current === modelUid) return;
+    chosenUid.current = modelUid;
+    const task = tasks.find(
+      (item) =>
+        item.model_uid === modelUid && item.model_name === model.model_name && isActive(item)
+    );
+    if (!task) return;
+    const ability =
+      task.type === 'text_to_image' ? ModelAbility.Text2image : ModelAbility.Text2video;
+    if (model.model_ability.includes(ability)) setSelectAbility(ability);
+  }, [model, modelUid, loading, tasks]);
+  useEffect(() => {
+    if (!model || loading) return;
+    const receive = () => {
+      const input = takeGeneration(modelUid);
+      if (!input) return;
+      if (!matchesGenerationModel(input, modelUid, model.model_name || modelUid)) {
+        toast.error(t('generations.modelMismatch'));
+        return;
+      }
+      const ability =
+        input.type === 'text_to_image' ? ModelAbility.Text2image : ModelAbility.Text2video;
+      if (!model.model_ability.includes(ability)) {
+        toast.error(t('generations.modelMismatch'));
+        return;
+      }
+      setSelectAbility(ability);
+      chosenUid.current = modelUid;
+      setReuse(input);
+    };
+    receive();
+    window.addEventListener(generationReuseEvent, receive);
+    return () => window.removeEventListener(generationReuseEvent, receive);
+  }, [model, modelUid, loading, t]);
   const [tryApiOpen, setTryApiOpen] = useState(false);
   const [reloadOpen, setReloadOpen] = useState(false);
   const capabilityTaskPanelRef = useRef<CapabilityTaskPanelMethod>(null);
@@ -222,6 +290,8 @@ const RunningModelDetail: FC<RunningModelDetailProps> = ({ modelUid }) => {
 
   const handleAbility = (value?: ModelAbility) => {
     if (!value) return;
+    chosenUid.current = modelUid;
+    setReuse(undefined);
     setSelectAbility(value as ModelAbility);
     capabilityTaskPanelRef.current?.reset?.();
   };
@@ -238,8 +308,13 @@ const RunningModelDetail: FC<RunningModelDetailProps> = ({ modelUid }) => {
       );
     }
 
+    if (selectAbility === ModelAbility.FullDuplex) {
+      return (
+        <DuplexPanel key={modelUid} modelUid={modelUid} modelName={model.model_name || modelUid} />
+      );
+    }
     if (selectAbility === ModelAbility.Audio2textStreamingOnly) {
-      return <RealtimeTranscription modelUid={modelUid} />;
+      return <RealtimeSessionGuide modelUid={modelUid} duplex={false} />;
     }
 
     if (!selectAbility || !CAPABILITY_CONFIGS[selectAbility]) {
@@ -248,7 +323,8 @@ const RunningModelDetail: FC<RunningModelDetailProps> = ({ modelUid }) => {
 
     return (
       <CapabilityTaskPanel
-        key={selectAbility}
+        key={modelUid + selectAbility}
+        reuse={reuse}
         config={CAPABILITY_CONFIGS[selectAbility]}
         model={model}
         modelUid={modelUid}
@@ -268,8 +344,10 @@ const RunningModelDetail: FC<RunningModelDetailProps> = ({ modelUid }) => {
             variant="ghost"
             size="icon"
             className="size-8 shrink-0 rounded-full"
-            aria-label={t('runningModels.detail.backToRunningModels')}
-            onClick={() => router.back()}
+            aria-label={t(
+              service ? 'modelServices.back' : 'runningModels.detail.backToRunningModels'
+            )}
+            onClick={() => (service ? router.push('/model-services') : router.back())}
           >
             <ArrowLeft className="size-5" />
           </Button>
@@ -277,12 +355,14 @@ const RunningModelDetail: FC<RunningModelDetailProps> = ({ modelUid }) => {
         </div>
       }
       loading={loading}
-      className="gap-5"
+      className="h-full min-h-0 gap-5"
+      contentClassName="min-h-0 flex-1"
       headerClassName="flex-col items-stretch gap-3 sm:flex-row sm:items-center"
       extraContent={
         <div className="flex min-w-0 items-center gap-2">
           {abilityOptions.length > 1 && (
             <Select
+              aria-label={t('launchModel.modelAbility')}
               className="min-w-0 flex-1 sm:w-40 sm:flex-none"
               allowClear={false}
               options={abilityOptions}
@@ -290,7 +370,8 @@ const RunningModelDetail: FC<RunningModelDetailProps> = ({ modelUid }) => {
               onChange={handleAbility}
             />
           )}
-          {['vllm', 'sglang'].includes((model?.model_engine || '').toLowerCase()) &&
+          {!service &&
+            ['vllm', 'sglang'].includes((model?.model_engine || '').toLowerCase()) &&
             (model?.model_type || 'LLM') === 'LLM' &&
             (model?.n_worker || 1) === 1 && (
               <Button variant="outline" onClick={() => setReloadOpen(true)}>
@@ -305,8 +386,11 @@ const RunningModelDetail: FC<RunningModelDetailProps> = ({ modelUid }) => {
       }
     >
       {model && (
-        <div className="space-y-5">
+        <div className="flex h-full flex-col gap-5">
           <ModelDetails model={model} modelUid={modelUid} runtime={runtime} />
+          {(isExternalModel(model) || isRoutedModel(model)) && (
+            <p className="text-sm text-muted-foreground">{t('providers.privacy')}</p>
+          )}
           {!routerCanServe && (
             <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-800 dark:text-amber-200">
               {t('runningModels.routerRequestUnavailable', {

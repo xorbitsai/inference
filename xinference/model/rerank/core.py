@@ -28,6 +28,7 @@ from ..utils import ModelInstanceInfoMixin
 from .rerank_family import (
     check_engine_by_model_name_and_engine,
     check_engine_by_model_name_and_engine_with_virtual_env,
+    get_default_rerank_engine,
     match_rerank,
 )
 
@@ -297,15 +298,17 @@ def create_rerank_model_instance(
 
     enable_virtual_env = kwargs.pop("enable_virtual_env", None)
     model_family = match_rerank(model_name, model_format, quantization, download_hub)
+    if model_format:
+        # Use the registered spelling for the case-insensitively matched format.
+        model_format = model_family.model_specs[0].model_format
+    if quantization:
+        # ``match_rerank`` matches quantization case-insensitively; use the
+        # spelling from the matched spec for engine lookup and file names.
+        quantization = model_family.model_specs[0].quantization
 
     if model_engine is None:
-        # unlike LLM and for compatibility,
-        # we use sentence_transformers as the default engine for all models,
-        # except GGUF specs which can only run on llama.cpp.
-        model_engine = (
-            "llama.cpp"
-            if model_family.model_specs[0].model_format == "ggufv2"
-            else "sentence_transformers"
+        model_engine = get_default_rerank_engine(
+            model_family.model_specs[0].model_format
         )
 
     if enable_virtual_env is None:

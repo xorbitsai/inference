@@ -59,12 +59,11 @@ def normalize_launch_payload(
         raise ValueError("model_python_executable is reserved for internal recovery")
     if "_assistant_setup_id" in payload:
         raise ValueError("_assistant_setup_id is reserved for assistant provisioning")
-    # llama.cpp controls device placement through its own launch parameters.
+    # An explicit null n_gpu requests CPU placement.
     launch = {
         key: value
         for key, value in payload.items()
-        if value is not None
-        or (key == "n_gpu" and payload.get("model_engine") == "llama.cpp")
+        if value is not None or key == "n_gpu"
     }
     model_name = launch.get("model_name")
     if not isinstance(model_name, str) or not model_name.strip():

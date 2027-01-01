@@ -3,10 +3,10 @@ import { ModelType, XINFERENCE_MODEL_API_URL } from '@/constants';
 // Match registered models explicitly: other releases in the same family may
 // have different weights or capabilities from the hosted model.
 const hostedModels = new Map([
-  // The hosted 1017 checkpoint uses an undated public API alias.
+  // The hosted DeepSeek checkpoint uses an undated public API alias.
   [
-    'deepseek-v4.1-flash-1017',
-    { type: ModelType.LLM, id: 'deepseek-v4.1-flash', name: 'DeepSeek V4.1 Flash 1017' },
+    'deepseek-v4.1-flash-1214',
+    { type: ModelType.LLM, id: 'deepseek-v4.1-flash', name: 'DeepSeek V4.1 Flash 1214' },
   ],
   ['glm-5.3', { type: ModelType.LLM, id: 'glm-5.3', name: 'GLM-5.3' }],
   [

@@ -9,7 +9,7 @@ import random
 import sys
 import threading
 from dataclasses import asdict
-from typing import Any, Callable, Dict, Protocol
+from typing import Any, AsyncIterator, Callable, Dict, Protocol
 
 import aiohttp
 import numpy as np
@@ -284,6 +284,41 @@ class XinferenceRunner:
 RUNNERS = {"xinference": XinferenceRunner}
 
 
+def _emit(event: dict) -> None:
+    # A stage's inter-token timings can exceed the subprocess line limit.
+    # Frame each request separately and flush once at the stage boundary.
+    if event["type"] == "stage" and "raw_requests" in event["result"]:
+        result = event["result"].copy()
+        requests = result.pop("raw_requests")
+        for request in requests:
+            frame = {"type": "stage_request", "request": request}
+            print(json.dumps(frame, allow_nan=False))
+        event = {**event, "result": result, "raw_request_count": len(requests)}
+    print(json.dumps(event, allow_nan=False), flush=True)
+
+
+async def read_events(stream: asyncio.StreamReader) -> AsyncIterator[dict]:
+    """Publish a stage only after all of its request records have arrived."""
+    pending = []
+    async for line in stream:
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        kind = event.get("type")
+        if kind == "stage_request":
+            pending.append(event["request"])
+            continue
+        if kind == "stage" and (pending or "raw_request_count" in event):
+            if event.pop("raw_request_count", None) != len(pending):
+                raise RuntimeError("Incomplete benchmark stage: request count mismatch")
+            event["result"]["raw_requests"] = pending
+            pending = []
+        yield event
+    if pending:
+        raise RuntimeError("Incomplete benchmark stage: missing summary")
+
+
 def main():
     payload = json.loads(sys.stdin.readline())
 
@@ -296,11 +331,8 @@ def main():
 
     threading.Thread(target=watch_parent, daemon=True).start()
 
-    def emit(event):
-        print(json.dumps(event, allow_nan=False), flush=True)
-
     try:
-        asyncio.run(RUNNERS[payload["config"]["runner"]]().run(payload, emit))
+        asyncio.run(RUNNERS[payload["config"]["runner"]]().run(payload, _emit))
     except Exception as exc:
-        emit({"type": "log", "message": f"Error: {exc}"})
+        _emit({"type": "log", "message": f"Error: {exc}"})
         raise

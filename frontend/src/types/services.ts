@@ -11,6 +11,8 @@ export interface ClusterVersion {
 }
 export interface ClusterUIConfig {
   grafana_url: string;
+  grafana_bundled?: boolean;
+  grafana_dashboard_locales?: Record<string, Record<string, string>>;
   grafana_datasource: string;
   grafana_alert_datasource: string;
   grafana_dashboard_uid: string;
@@ -261,6 +263,8 @@ export interface RunningModelItem {
   model_engine?: string;
   model_kind?: string;
   virtual_model_type?: string;
+  strategy?: 'local_first' | 'fallback';
+  provider_name?: string;
   router_uid?: string;
   router_status?: string;
   route_profile?: string;
@@ -306,6 +310,8 @@ export interface RunningModelDetail {
   model_engine?: string;
   model_kind?: string;
   virtual_model_type?: string;
+  strategy?: 'local_first' | 'fallback';
+  provider_name?: string;
   router_uid?: string;
   router_status?: string;
   route_profile?: string;

@@ -462,3 +462,27 @@ def test_unscheduled_lease_is_released_when_the_request_finishes(
 
     connector.request_finished(SimpleNamespace(request_id="r"), [])
     connector._release_load_request.assert_awaited_once_with(load)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "addresses,reserved,local",
+    [
+        (["host:1", "host:2"], True, True),
+        (["host:1", "other:2"], True, False),
+        (["host:1", None], True, False),
+        (["host:1"], False, False),
+    ],
+)
+async def test_snapshot_reservation_checks_all_sources(addresses, reserved, local):
+    actor = SimpleNamespace(
+        _rank_address="host:3",
+        _world_addresses=addresses,
+        reserve_remote_blocks_v1=AsyncMock(return_value=reserved),
+    )
+    transfers = {0: {1: 0}, 1: {2: 1}}
+    assert await TransferActor.reserve_snapshot_load_v1(actor, "lease", transfers) == (
+        reserved,
+        local,
+    )
+    actor.reserve_remote_blocks_v1.assert_awaited_once_with("lease", transfers)

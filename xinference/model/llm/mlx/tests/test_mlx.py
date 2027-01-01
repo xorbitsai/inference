@@ -193,6 +193,29 @@ def test_mlx_model_uses_model_sampling_defaults():
     assert float_top_k["top_k"] == 20
 
 
+@pytest.mark.skipif(
+    sys.platform != "darwin" or platform.processor() != "arm",
+    reason="MLX only works for Apple silicon chip",
+)
+def test_prompt_cache_counts_retained_kv_buffers():
+    import mlx.core as mx
+    from mlx_lm.models.cache import KVCache
+
+    from ..prompt_cache import TimedPromptCache
+
+    entry = KVCache()
+    token = mx.zeros((1, 2, 1, 8), mx.float16)
+    entry.update_and_fetch(token, token)
+    retained = entry.keys.nbytes + entry.values.nbytes
+    assert retained > 2 * token.nbytes
+    cache = TimedPromptCache(max_bytes=retained)
+    assert cache.store([1], [entry], ttl=60)
+    assert cache.entries[(1,)].nbytes == retained
+    assert cache.store([2], [entry], ttl=60)
+    assert list(cache.entries) == [(2,)]
+    assert not TimedPromptCache(max_bytes=retained - 1).store([1], [entry], ttl=60)
+
+
 def test_mlx_batch_generator_normalizes_top_k():
     from ..core import MLXBatchModel
 

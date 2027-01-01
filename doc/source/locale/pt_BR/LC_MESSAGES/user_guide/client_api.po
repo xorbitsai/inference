@@ -71,6 +71,20 @@ msgstr "Inicialize um modelo de linguagem grande e converse com ele."
 msgid "Xinference Client"
 msgstr "Xinference Client"
 
+#: ../../source/user_guide/client_api.rst:81
+msgid ""
+"On HTTP failures, synchronous and asynchronous ``chat`` (before streaming "
+"begins), ``list_models``, ``get_model``, and ``describe_model`` raise "
+"``xinference.client.restful.XinferenceAPIError``, a ``RuntimeError`` "
+"subclass. Read ``status_code``, ``code``, and "
+"``headers.get(\"Retry-After\")`` to handle throttling."
+msgstr ""
+"Em caso de falhas HTTP, as chamadas ``chat`` síncronas e assíncronas (antes "
+"do início do streaming), ``list_models``, ``get_model`` e ``describe_model`` "
+"lançam ``xinference.client.restful.XinferenceAPIError``, uma subclasse de "
+"``RuntimeError``. Leia ``status_code``, ``code`` e "
+"``headers.get(\"Retry-After\")`` para lidar com limitação de taxa."
+
 #: ../../source/user_guide/client_api.rst:65
 #: ../../source/user_guide/client_api.rst:215
 #: ../../source/user_guide/client_api.rst:278

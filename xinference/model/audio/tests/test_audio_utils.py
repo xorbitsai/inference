@@ -14,12 +14,37 @@
 
 import contextlib
 import sys
-from types import ModuleType
+import wave
+from types import ModuleType, SimpleNamespace
 
 import pytest
 import torch
 
 from .. import utils as audio_utils
+
+
+@pytest.mark.parametrize("response_format", ["pcm", "PCM", "flac"])
+def test_audio_to_bytes_torchcodec_suffix(monkeypatch, response_format):
+    samples = b"\x00\xc0\x00\x00\x00\x20\x00\x40"
+
+    def save(path, tensor, sample_rate, **kwargs):
+        if path.endswith(".flac"):
+            with open(path, "wb") as f:
+                f.write(b"fLaC")
+            return
+        assert path.endswith(".wav")
+        with wave.open(path, "wb") as f:
+            f.setnchannels(1)
+            f.setsampwidth(2)
+            f.setframerate(sample_rate)
+            f.writeframes(samples)
+
+    torchaudio = SimpleNamespace(version=SimpleNamespace(__version__="2.9.0"))
+    torchaudio.save = save
+    monkeypatch.setitem(sys.modules, "torchaudio", torchaudio)
+    tensor = torch.tensor([[-0.5, 0.0, 0.25, 0.5]])
+    expected = b"fLaC" if response_format == "flac" else samples
+    assert audio_utils.audio_to_bytes(response_format, 24000, tensor) == expected
 
 
 def test_audio_stream_generator_reports_missing_torchcodec(monkeypatch):
@@ -246,3 +271,70 @@ def test_audio_stream_generator_stream_writer_without_audio(monkeypatch):
     monkeypatch.setitem(sys.modules, "torchaudio", torchaudio)
 
     assert list(audio_utils.audio_stream_generator("mp3", 24000, [], lambda x: x)) == []
+
+
+@pytest.mark.parametrize("response_format", ["pcm", "PCM"])
+def test_encode_soundfile_audio_pcm_returns_raw_s16le_and_clips(response_format):
+    import numpy as np
+
+    samples = np.array([0.0, 0.5, -0.5, 1.0, -1.0, 1.5, -1.5], dtype=np.float32)
+
+    output = audio_utils.encode_soundfile_audio(samples, 24000, response_format)
+
+    assert np.frombuffer(output, dtype="<i2").tolist() == [
+        0,
+        16384,
+        -16384,
+        32767,
+        -32768,
+        32767,
+        -32768,
+    ]
+
+
+def test_encode_soundfile_audio_opus_uses_ogg_container():
+    import numpy as np
+
+    samples = np.zeros(2400, dtype=np.float32)
+
+    output = audio_utils.encode_soundfile_audio(samples, 24000, "opus")
+
+    assert output[:4] == b"OggS"
+    assert b"OpusHead" in output
+
+
+def test_encode_soundfile_audio_rejects_unsupported_opus_sample_rate():
+    import numpy as np
+
+    samples = np.zeros(4410, dtype=np.float32)
+
+    with pytest.raises(audio_utils.InvalidModelRequestError, match="44100 Hz"):
+        audio_utils.encode_soundfile_audio(samples, 44100, "opus")
+
+
+@pytest.mark.parametrize("response_format", ["aac", "m4a"])
+def test_encode_soundfile_audio_rejects_unknown_format(response_format):
+    import numpy as np
+
+    samples = np.zeros(2400, dtype=np.float32)
+
+    with pytest.raises(
+        audio_utils.InvalidModelRequestError,
+        match=f"Unsupported speech format: {response_format}",
+    ):
+        audio_utils.encode_soundfile_audio(samples, 24000, response_format)
+
+
+def test_encode_soundfile_audio_wav_round_trip():
+    import io
+
+    import numpy as np
+
+    samples = np.array([0.0, 0.5, -0.5], dtype=np.float32)
+
+    output = audio_utils.encode_soundfile_audio(samples, 16000, "wav")
+
+    with wave.open(io.BytesIO(output), "rb") as wav_file:
+        assert wav_file.getnchannels() == 1
+        assert wav_file.getframerate() == 16000
+        assert wav_file.getnframes() == 3

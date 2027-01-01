@@ -14,6 +14,7 @@ from PIL import Image
 
 from ....core.exceptions import InvalidModelRequestError
 from .. import rng, utils
+from ..core import create_image_model_instance, match_diffusion
 from ..lora import process_loras, process_prompt
 from ..prompt_converter import parse_prompt_attention
 from ..sdapi import SDAPIDiffusionModelMixin
@@ -47,6 +48,116 @@ class FakeModel(SDAPIDiffusionModelMixin):
 @pytest.fixture(autouse=True)
 def cpu_rng(monkeypatch):
     monkeypatch.setattr(rng, "get_available_device", lambda: "cpu")
+
+
+BUILTIN_SD_MODELS = {
+    "stable-diffusion-v1.5": "SD 1.5",
+    "stable-diffusion-xl-base-1.0": "SDXL",
+}
+
+
+@pytest.fixture(params=BUILTIN_SD_MODELS)
+def builtin_sd_name(request):
+    return request.param
+
+
+@pytest.fixture
+def builtin_sd_model(builtin_sd_name, tmp_path):
+    return create_image_model_instance(
+        "sd",
+        builtin_sd_name,
+        download_hub="huggingface",
+        model_path=str(tmp_path),
+        device="cpu",
+    )
+
+
+@pytest.fixture
+def builtin_sd_generation(builtin_sd_model, monkeypatch):
+    calls = []
+
+    def stub(kind):
+        async def generate(n=1, _return_images=False, **kwargs):
+            calls.append((kind, n, kwargs))
+            size = tuple(map(int, kwargs["size"].split("*")))
+            images = [Image.new("RGB", size) for _ in range(n)]
+            if _return_images:
+                return images
+            return {
+                "created": 0,
+                "data": [{"b64_json": utils.encode_pil_to_base64(i)} for i in images],
+            }
+
+        return generate
+
+    monkeypatch.setattr(builtin_sd_model, "text_to_image", stub("txt2img"))
+    monkeypatch.setattr(builtin_sd_model, "image_to_image", stub("img2img"))
+    return calls
+
+
+@pytest.mark.parametrize("hub", ["huggingface", "modelscope"])
+def test_builtin_sdapi_description(builtin_sd_name, hub, tmp_path):
+    model = create_image_model_instance(
+        "sd", builtin_sd_name, download_hub=hub, model_path=str(tmp_path)
+    )
+    spec = model.model_family
+    assert spec.model_hub == hub
+    assert spec.to_description()["model_base"] == BUILTIN_SD_MODELS[builtin_sd_name]
+
+
+@pytest.mark.asyncio
+async def test_builtin_sdapi_txt2img_batches(builtin_sd_model, builtin_sd_generation):
+    result = await builtin_sd_model.txt2img(
+        prompt="a (small cat:1.2)", width=64, height=64, seed=42, batch_size=2, n_iter=2
+    )
+    assert len(result["images"]) == 4
+    assert result["info"]["all_seeds"] == [42, 43, 44, 45]
+    assert result["parameters"]["batch_size"] == result["parameters"]["n_iter"] == 2
+    assert [call[2]["seed"] for call in builtin_sd_generation] == [[42, 43], [44, 45]]
+    assert builtin_sd_generation[0][2]["num_inference_steps"] == 20
+    assert builtin_sd_generation[0][2]["guidance_scale"] == 7.0
+
+
+@pytest.mark.asyncio
+async def test_builtin_sdapi_img2img_batches(builtin_sd_model, builtin_sd_generation):
+    result = await builtin_sd_model.img2img(
+        init_images=[encoded()],
+        width=32,
+        height=24,
+        seed=42,
+        batch_size=2,
+        steps=3,
+        denoising_strength=0.5,
+    )
+    assert len(result["images"]) == 2
+    assert result["info"]["all_seeds"] == [42, 43]
+    [(kind, n, kwargs)] = builtin_sd_generation
+    assert (kind, n) == ("img2img", 2)
+    assert kwargs["image"].size == (32, 24)
+    assert kwargs["num_inference_steps"] == 6
+
+    with pytest.raises(ValueError, match="one image or batch_size images"):
+        await builtin_sd_model.img2img(init_images=result["images"])
+
+
+@pytest.mark.asyncio
+async def test_builtin_sdapi_hires_dispatch(builtin_sd_model, builtin_sd_generation):
+    result = await builtin_sd_model.txt2img(
+        width=16,
+        height=16,
+        seed=42,
+        steps=3,
+        enable_hr=True,
+        hr_upscaler="None",
+        hr_scale=2,
+        hr_second_pass_steps=4,
+        denoising_strength=0.5,
+    )
+    assert [call[0] for call in builtin_sd_generation] == ["txt2img", "img2img"]
+    second_pass = builtin_sd_generation[1][2]
+    assert second_pass["image"][0].size == (32, 32)
+    assert second_pass["num_inference_steps"] == 8
+    assert utils.decode_base64_to_image(result["images"][0]).size == (32, 32)
 
 
 @pytest.mark.asyncio
@@ -377,7 +488,7 @@ async def test_sdapi_rejects_lightning_for_an_instance_without_an_adapter(model_
 @pytest.mark.asyncio
 async def test_basic_non_sd_engine_is_preserved():
     model = FakeModel()
-    model._model_spec = SimpleNamespace(model_base="FLUX.1")
+    model._model_spec = match_diffusion("FLUX.1-schnell", "huggingface")
 
     async def basic(**kwargs):
         return {"data": [{"b64_json": "image"}], "created": 42}

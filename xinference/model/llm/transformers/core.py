@@ -22,6 +22,7 @@ from typing import Any, Dict, Iterable, Iterator, List, Optional, Set, Tuple, Un
 import torch
 
 from ....constants import XINFERENCE_MAX_TOKENS, XINFERENCE_TRUST_REMOTE_CODE
+from ....core.exceptions import InvalidModelRequestError
 from ....core.replica_load import EngineLoad
 from ....device_utils import (
     get_device_preferred_dtype,
@@ -44,7 +45,13 @@ from ...utils import check_dependency_available, select_device
 from ..core import LLM, chat_context_var
 from ..llm_family import LLMFamilyV2, LLMSpecV1
 from ..qwen4 import QWEN4_MOE_ARCHITECTURE
-from ..utils import CHAT_TEMPLATE_TOOL_PARSER_GROUPS, ChatModelMixin
+from ..utils import (
+    CHAT_TEMPLATE_TOOL_PARSER_GROUPS,
+    ChatModelMixin,
+    drop_repeated_bos,
+    strip_empty_stop_strings,
+    with_prompt_reasoning,
+)
 from .utils import (
     _get_pad_param,
     convert_to_cache_cls,
@@ -58,6 +65,22 @@ from .utils import (
 )
 
 logger = logging.getLogger(__name__)
+
+# Parameters this engine does not implement, with values that ask for nothing.
+_IGNORED_PARAMS = {
+    "frequency_penalty": 0,
+    "guided_choice": None,
+    "guided_decoding_backend": None,
+    "guided_grammar": None,
+    "guided_json": None,
+    "guided_json_object": None,
+    "guided_regex": None,
+    "guided_whitespace_pattern": None,
+    "logprobs": None,
+    "presence_penalty": 0,
+    "response_format": {"type": "text"},
+    "seed": None,
+}
 
 # !!!!! Do not add model_name to this list; register architectures via `register_non_default_model` instead!
 NON_DEFAULT_MODEL_LIST: List[str] = []
@@ -99,6 +122,7 @@ class PytorchModel(LLM):
     # Multimodal models set this to True: their regular path is direct chat, so
     # batching is only enabled when the chunked prefill engine works.
     _require_chunked_batching = False
+    _peft_model: Optional[List[LoRA]] = None
 
     def __init__(
         self,
@@ -118,6 +142,25 @@ class PytorchModel(LLM):
         self._batch_scheduler: Optional[Any] = None
         self._chunked_engine = None
         self._chunked_runner = None
+        self._warned_params: Set[str] = set()
+
+    def warn_ignored_params(self, generate_config: Optional[Dict]) -> None:
+        """Log each requested but unsupported parameter once per model."""
+        config = generate_config or {}
+        ignored = [
+            name
+            for name, noop in _IGNORED_PARAMS.items()
+            if config.get(name) is not None
+            and config[name] is not False  # logprobs=0 is a request, False is not
+            and config[name] != noop
+            and name not in self._warned_params
+        ]
+        if ignored:
+            self._warned_params.update(ignored)
+            logger.warning(
+                "Transformers engine ignores unsupported parameters: %s",
+                ", ".join(ignored),
+            )
 
     def _sanitize_model_config(
         self, pytorch_model_config: Optional[PytorchModelConfig]
@@ -160,8 +203,8 @@ class PytorchModel(LLM):
             generate_config["max_tokens"] = XINFERENCE_MAX_TOKENS  # type: ignore
         # An empty stop matches every output at offset zero.
         stop = generate_config.get("stop")
-        if isinstance(stop, list):
-            generate_config["stop"] = [item for item in stop if item != ""]
+        if isinstance(stop, (str, list)):
+            generate_config["stop"] = strip_empty_stop_strings(stop)  # type: ignore
         generate_config["model"] = self.model_uid
         return generate_config
 
@@ -266,6 +309,24 @@ class PytorchModel(LLM):
                 logger.info(
                     f"PEFT adaptor '{peft_model.lora_name}' successfully loaded for model '{self.model_uid}'."
                 )
+
+    def check_lora_name(self, lora_name: Optional[str]) -> None:
+        """Raise if the model has LoRAs, but not the one that a request names."""
+        loaded = [lora.lora_name for lora in self._peft_model or []]
+        if lora_name and loaded and lora_name not in loaded:
+            raise InvalidModelRequestError(f"LoRA `{lora_name}` is not loaded")
+
+    def get_lora_name(self, req: InferenceRequest) -> Optional[str]:
+        """Name of the LoRA that ``req`` runs with, None if no LoRA is loaded."""
+        if not self._peft_model:
+            return None
+        lora_name = (req.generate_config or {}).get("lora_name")
+        return lora_name or self._peft_model[0].lora_name
+
+    def _activate_lora(self, req: InferenceRequest) -> None:
+        lora_name = self.get_lora_name(req)
+        if lora_name and lora_name != self._model.active_adapter:
+            self._model.set_adapter(lora_name)
 
     def apply_bnb_quantization(
         self, kwargs: Optional[Dict[str, Any]] = None
@@ -449,6 +510,7 @@ class PytorchModel(LLM):
 
     def _create_chunked_engine(self):
         from .chunked_prefill import ChunkedPrefillEngine, extract_engine_config
+        from .prefill_sdpa import is_device_error
 
         if not self.supports_chunked_prompt_preparation():
             logger.info(
@@ -464,6 +526,8 @@ class PytorchModel(LLM):
             if engine.probe():
                 return engine
         except Exception as e:  # pragma: no cover - defensive
+            if is_device_error(e):
+                raise
             logger.warning(
                 "Could not initialise chunked prefill for %s: %s", self.model_uid, e
             )
@@ -525,6 +589,7 @@ class PytorchModel(LLM):
 
     async def generate(self, prompt: str, generate_config: Optional[dict] = None):
         """Generate method that handles both batching and non-batching"""
+        self.check_lora_name((generate_config or {}).get("lora_name"))
         if self._batch_scheduler:
             await self._ensure_scheduler_started()
             # Use batching path
@@ -647,7 +712,7 @@ class PytorchModel(LLM):
         """Whether this adapter's prompt preparation fits chunked batching.
 
         The default tokenizer hook only accepts plain string prompts.  Chat
-        adapters that return message lists (custom prefill inputs, e.g. Gemma3)
+        adapters that return message lists (custom prefill inputs, e.g. Gemma4)
         must override ``build_prompt_token_ids`` as well; otherwise the chunked
         path would fail on the first request and the model keeps the legacy
         batching implementation.
@@ -697,11 +762,13 @@ class PytorchModel(LLM):
     def chunked_forward(self, specs: List[Tuple[InferenceRequest, int]]):
         if self._chunked_engine is None:  # pragma: no cover - defensive
             raise RuntimeError("chunked prefill engine is not initialised")
+        self._activate_lora(specs[0][0])
         return self._chunked_engine.run_batch(specs)
 
     def chunked_launch(self, specs: List[Tuple[InferenceRequest, int]]):
         if self._chunked_engine is None:  # pragma: no cover - defensive
             raise RuntimeError("chunked prefill engine is not initialised")
+        self._activate_lora(specs[0][0])
         return self._chunked_engine.launch_batch(specs)
 
     def chunked_finish(self, pending):
@@ -1144,6 +1211,10 @@ class PytorchModel(LLM):
         from .utils import batch_inference_one_step
 
         self.prepare_batch_inference(req_list)
+        active_requests = [r for r in req_list if not r.stopped]
+        if active_requests:
+            # The scheduler only batches requests that share the same LoRA.
+            self._activate_lora(active_requests[0])
         batch_inference_one_step(
             self, req_list, self.model_uid, self._model, self._tokenizer
         )
@@ -1272,8 +1343,11 @@ class PytorchChatModel(PytorchModel, ChatModelMixin):
                 False,
                 "Qwen3.8-Flash-Next requires a dedicated multimodal Transformers adapter; use vLLM",
             )
+        if llm_family.has_architecture("MuseSparkForConditionalGeneration"):
+            return False, "Use vLLM or SGLang for Muse-Spark-Open"
         if llm_family.has_architecture(
-            "KimiK3ForConditionalGeneration", "KimiK31ForConditionalGeneration"
+            "KimiK3ForConditionalGeneration",
+            "KimiK31ForConditionalGeneration",
         ):
             return (
                 False,
@@ -1294,6 +1368,7 @@ class PytorchChatModel(PytorchModel, ChatModelMixin):
         generate_config: Optional[PytorchGenerateConfig] = None,
     ) -> Union[ChatCompletion, Iterator[ChatCompletionChunk]]:
         """Chat method that handles both batching and non-batching"""
+        self.check_lora_name((generate_config or {}).get("lora_name"))
         if generate_config and generate_config.get("tool_choice") == "none":
             generate_config = generate_config.copy()
             generate_config.pop("tools", None)
@@ -1377,7 +1452,10 @@ class PytorchChatModel(PytorchModel, ChatModelMixin):
                 if not r.stopped and r.is_prefill and r.call_ability != "generate":
                     config = r.generate_config
                     tools = config.get("tools")
-                    r.full_prompt = self._get_full_prompt(r.prompt, tools, config)
+                    r.full_prompt = drop_repeated_bos(
+                        self._get_full_prompt(r.prompt, tools, config),
+                        self._tokenizer,
+                    )
                     if tools:
                         r.tools = tools
             except Exception as e:
@@ -1417,7 +1495,11 @@ class PytorchChatModel(PytorchModel, ChatModelMixin):
                 "previous_tool_texts", [""]
             )
             tool_call_state = req.extra_kwargs.setdefault("tool_call_state", {})
-            if self.reasoning_parser and self.reasoning_parser.is_enable_thinking():
+            if (
+                self.reasoning_parser
+                and self.reasoning_parser.reasoning_end_tag
+                and self.reasoning_parser.is_enable_thinking()
+            ):
                 tool_reasoning_parser = self.reasoning_parser
                 inline_reasoning = not tool_reasoning_parser.check_content_parser()
         for i, c in enumerate(req.completion):
@@ -1458,14 +1540,28 @@ class PytorchChatModel(PytorchModel, ChatModelMixin):
                         delta["content"] = delta.pop("reasoning_content")
                     results.append(reasoning_chunk)
                 if tool_chunk is not None:
-                    parsed_chunks = self._post_process_completion_chunks(
-                        self.model_family,
-                        self.model_uid,
-                        tool_chunk,
-                        previous_texts=previous_tool_texts,
-                        tool_call_state=tool_call_state,
-                        tools=req.tools,
+                    context_token = (
+                        chat_context_var.set(
+                            {
+                                **chat_context_var.get({}),
+                                "_prompt_opens_reasoning": False,
+                            }
+                        )
+                        if tool_reasoning_parser is not None
+                        else None
                     )
+                    try:
+                        parsed_chunks = self._post_process_completion_chunks(
+                            self.model_family,
+                            self.model_uid,
+                            tool_chunk,
+                            previous_texts=previous_tool_texts,
+                            tool_call_state=tool_call_state,
+                            tools=req.tools,
+                        )
+                    finally:
+                        if context_token is not None:
+                            chat_context_var.reset(context_token)
                     if parsed_chunks and chunk.get("usage") is not None:
                         # The model actor reads the final chunk's usage for metrics.
                         parsed_chunks[-1]["usage"] = chunk["usage"]
@@ -1520,6 +1616,8 @@ class PytorchChatModel(PytorchModel, ChatModelMixin):
                         (parser.reasoning_end_tag, "<｜tool▁output▁end｜>")
                     ):
                         context["enable_thinking"] = False
+                if req.tools and self.tool_parser:
+                    context = with_prompt_reasoning(context, req.full_prompt, parser)
                 token = chat_context_var.set(context)
                 try:
                     if req.stream:

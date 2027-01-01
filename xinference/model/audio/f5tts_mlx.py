@@ -16,13 +16,14 @@ import datetime
 import io
 import logging
 import os
-from io import BytesIO
+import tomllib
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, Optional, Union
 
 import numpy as np
 from tqdm import tqdm
 
+from ...core.exceptions import InvalidAudioInputError, InvalidModelRequestError
 from ...utils import dependency_import_guard
 from .utils import MLXModelThreadMixin
 
@@ -138,7 +139,6 @@ class F5TTSMLXModel(MLXModelThreadMixin):
     ):
         import mlx.core as mx
         import soundfile as sf
-        import tomli
         from f5_tts_mlx.generate import (
             FRAMES_PER_SEC,
             SAMPLE_RATE,
@@ -147,10 +147,10 @@ class F5TTSMLXModel(MLXModelThreadMixin):
             split_sentences,
         )
 
-        from .utils import ensure_sample_rate
+        from .utils import encode_soundfile_audio, ensure_sample_rate
 
         if stream:
-            raise Exception("F5-TTS does not support stream generation.")
+            raise InvalidModelRequestError("F5-TTS does not support stream generation.")
 
         prompt_speech: Optional[bytes] = kwargs.pop("prompt_speech", None)
         prompt_text: Optional[str] = kwargs.pop("prompt_text", None)
@@ -166,14 +166,14 @@ class F5TTSMLXModel(MLXModelThreadMixin):
             base = os.path.join(os.path.dirname(__file__), "../../thirdparty/f5_tts")
             config = os.path.join(base, "infer/examples/basic/basic.toml")
             with open(config, "rb") as f:
-                config_dict = tomli.load(f)
+                config_dict = tomllib.load(f)
             prompt_speech_path = os.path.join(base, config_dict["ref_audio"])
             prompt_text = config_dict["ref_text"]
         else:
             prompt_speech_path = io.BytesIO(prompt_speech)
 
             if prompt_text is None:
-                raise ValueError("`prompt_text` cannot be empty")
+                raise InvalidAudioInputError("`prompt_text` cannot be empty")
 
         audio, sr = sf.read(prompt_speech_path)
         audio = ensure_sample_rate(audio, sr, SAMPLE_RATE)
@@ -256,9 +256,4 @@ class F5TTSMLXModel(MLXModelThreadMixin):
             )
 
         # Save the generated audio
-        with BytesIO() as out:
-            with sf.SoundFile(
-                out, "w", SAMPLE_RATE, 1, format=response_format.upper()
-            ) as f:
-                f.write(np.array(wave))
-                return out.getvalue()
+        return encode_soundfile_audio(np.array(wave), SAMPLE_RATE, response_format)

@@ -17,7 +17,7 @@ import math
 from io import BytesIO
 from typing import TYPE_CHECKING, Dict, Optional, Union
 
-from ...core.exceptions import InvalidAudioInputError
+from ...core.exceptions import InvalidAudioInputError, InvalidModelRequestError
 
 if TYPE_CHECKING:
     from .core import AudioModelFamilyV2
@@ -171,10 +171,12 @@ class MegaTTSModel:
         from .utils import apply_audio_seed
 
         if stream:
-            raise Exception("MegaTTS3 does not support stream generation.")
+            raise InvalidModelRequestError(
+                "MegaTTS3 does not support stream generation."
+            )
         apply_audio_seed(kwargs)
         if voice:
-            raise Exception(
+            raise InvalidModelRequestError(
                 "MegaTTS3 does not support voice, please specify prompt_speech and prompt_latent."
             )
 
@@ -207,11 +209,6 @@ class MegaTTSModel:
         self._validate_output_audio(wav_bytes)
 
         # Save the generated audio
-        import soundfile
+        from .utils import encode_soundfile_audio
 
-        with BytesIO() as out:
-            with soundfile.SoundFile(
-                out, "w", self._model.sr, 1, format=response_format.upper()
-            ) as f:
-                f.write(wav_bytes)
-            return out.getvalue()
+        return encode_soundfile_audio(wav_bytes, self._model.sr, response_format)

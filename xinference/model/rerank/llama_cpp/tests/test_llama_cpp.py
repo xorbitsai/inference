@@ -92,6 +92,22 @@ def test_rerank_model_raises_xllamacpp_error(nested):
     assert str(exc_info.value) == message
 
 
+def test_rerank_model_rejects_max_chunks_per_doc():
+    from .....core.exceptions import InvalidModelRequestError
+
+    model = XllamaCppRerankModel.__new__(XllamaCppRerankModel)
+    model._llm = _FakeLlamaCppServer(
+        {
+            "results": [{"index": 0, "relevance_score": 0.9}],
+            "usage": {"total_tokens": 3},
+        }
+    )
+
+    # llama.cpp does not chunk documents, so the option must not be dropped.
+    with pytest.raises(InvalidModelRequestError, match="max_chunks_per_doc"):
+        model.rerank(["doc"], "query", None, 2, False, False)
+
+
 def test_gguf_rerank_defaults_engine_and_quantization(tmp_path, monkeypatch):
     # A GGUF-only custom rerank model launched without ``--model-engine`` or
     # ``--quantization`` must pick llama.cpp and the spec's quantization

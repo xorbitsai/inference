@@ -27,6 +27,7 @@ from fastapi import APIRouter, FastAPI, HTTPException, Request
 from starlette.responses import JSONResponse, Response
 
 from ...core.model import ModelActor
+from ...core.rpc_context import RPC_METADATA_KEY
 from .. import model_request_logging, restful_api
 from ..model_request_logging import schema_error_fields
 from ..routers import llm
@@ -189,6 +190,37 @@ async def test_chat_template_kwargs_rejection_is_tagged(monkeypatch, caplog):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("path", [CHAT, "/v1/completions"])
+async def test_duplex_only_model_rejected_before_dispatch(
+    monkeypatch, caplog, stream, path
+):
+    api = _api(monkeypatch)
+    supervisor = await api._get_supervisor_ref()
+    model = supervisor.get_model.return_value
+    supervisor.describe_model.return_value = {
+        "model_ability": ["full_duplex", "vision"]
+    }
+    if path == CHAT:
+        handler, body = api.create_chat_completion, _chat_body(stream=stream)
+    else:
+        handler, body = api.create_completion, {
+            "model": "m",
+            "prompt": SENTINEL,
+            "stream": stream,
+        }
+    response = await _post(_app(path, handler), path, body)
+    assert response.status_code == 400
+    assert "/realtime" in response.json()["detail"]
+    assert [_fields(record)["reason"] for record in _rejections(caplog)] == [
+        "full_duplex_only"
+    ]
+    model.chat.assert_not_awaited()
+    model.generate.assert_not_awaited()
+    api._report_error_event.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_value_error_detail_is_not_logged_by_the_rejection_line(
     monkeypatch, caplog
 ):
@@ -315,7 +347,9 @@ async def test_flexible_infer_accepts_keyword_only_body(args):
     actor = ModelActor("test:123", "test:456", backend, f"{model_uid}-0")  # type: ignore[arg-type]
     actor._model_state = "ready"
     actor.record_metrics = AsyncMock()
-    model = SimpleNamespace(uid=b"flexible-kwargs-test-0", infer=actor.infer)
+    model = SimpleNamespace(
+        uid=b"flexible-kwargs-test-0", infer=AsyncMock(wraps=actor.infer)
+    )
     supervisor = SimpleNamespace(get_model=AsyncMock(return_value=model))
     api = _new_api()
     api._get_supervisor_ref = AsyncMock(return_value=supervisor)
@@ -325,11 +359,24 @@ async def test_flexible_infer_accepts_keyword_only_body(args):
     app = FastAPI()
     app.include_router(api._router)
 
-    body = {"model": model_uid, "source": "image-data"}
+    body = {
+        "model": model_uid,
+        "source": "image-data",
+        "inference_execution_handle": "fake-handle",
+        "_priority_request_id": "fake-priority-id",
+        "_request_priority": 7,
+        "_embedding_admitted": True,
+        "_minimum_context_window": 2048,
+    }
     if args != "omitted":
         body["args"] = args
     response = await _post(app, "/v1/flexible/infers", body)
 
+    model.infer.assert_awaited_once()
+    positional_args, call_kwargs = model.infer.await_args
+    assert positional_args == ()
+    assert set(call_kwargs) == {"source", RPC_METADATA_KEY}
+    assert call_kwargs["source"] == "image-data"
     assert response.status_code == 200, response.text
     assert response.json() == {"args": [], "options": {"source": "image-data"}}
 

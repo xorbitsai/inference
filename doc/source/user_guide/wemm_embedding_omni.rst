@@ -76,7 +76,7 @@ Media inputs accept HTTP(S) URLs and base64 data URLs. Server-local paths
 require ``XINFERENCE_MEDIA_ALLOW_LOCAL_PATH=true``.
 
 The WeMM-Embedding-Omni virtual environment installs PyAV 16.0.1,
-which provides wheels for CPython 3.10 through 3.14.
+which provides wheels for CPython 3.11 through 3.14.
 
 All engines pool the final ``<embedding>`` token and L2-normalize the output.
 Leave ``dimensions`` unset for the native size. All models support 64, 128, 256,

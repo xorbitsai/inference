@@ -17,6 +17,7 @@ from typing import (
     List,
     NamedTuple,
     Optional,
+    Pattern,
     Set,
     Tuple,
 )
@@ -44,6 +45,16 @@ request_tool_state_var: ContextVar[Optional[Dict[str, Any]]] = ContextVar(
 # content. Set by the flush that reads the complete output; a caller that does
 # not know why the output ended reads it as stopped.
 output_truncated_var: ContextVar[bool] = ContextVar("output_truncated", default=False)
+
+
+# Whether the rendered generation prompt ends inside an open reasoning block
+# (for example, ``<think>\n`` on MiniMax-M2.7 or ``<mm:think>`` on MiniMax-M3
+# with ``thinking_mode="enabled"``), so output can start inside reasoning
+# without repeating the opening tag. Cleared when a reasoning parser already
+# strips reasoning before the tool parser runs.
+prompt_opens_reasoning_var: ContextVar[bool] = ContextVar(
+    "prompt_opens_reasoning", default=False
+)
 
 
 def flush_with_finish_reason(flush: Callable[..., Any]) -> Callable[..., Any]:
@@ -466,6 +477,11 @@ class ToolParser:
         schema = (
             properties.get(parameter_name) if isinstance(properties, dict) else None
         )
+        return ToolParser._decode_value(value, schema, root)
+
+    @staticmethod
+    def _decode_value(value: str, schema: Any, root: Any = None) -> Any:
+        """Decode a raw-text value by its own schema, see ``_decode_argument``."""
         python_literal = False
         try:
             decoded = json.loads(value)
@@ -477,8 +493,9 @@ class ToolParser:
                 return value
             python_literal = True
         types = ToolParser._schema_types(schema)
-        accepts_strings = types is not None and "string" in types
-        if python_literal or accepts_strings:
+        # A local $ref can allow only strings even when no type is inline.
+        may_accept_strings = types is None or "string" in types
+        if python_literal or (schema and may_accept_strings):
             text_allowed = ToolParser._schema_accepts(schema, value, root)
             if text_allowed != ToolParser._schema_accepts(schema, decoded, root):
                 return value if text_allowed else decoded
@@ -733,6 +750,72 @@ def find_block_start(
             break
         found = text.find(start, found + 1)
     return found
+
+
+def _find_tag(
+    text: str,
+    literal: str,
+    pattern: Optional[Pattern[str]],
+    start: int,
+    end: int,
+) -> Optional[Tuple[int, int]]:
+    if pattern is None:
+        index = text.find(literal, start, end)
+        return (index, index + len(literal)) if index != -1 else None
+    match = pattern.search(text, start, end)
+    return match.span() if match is not None else None
+
+
+def find_outside_tagged_values(
+    text: str,
+    marker: str,
+    position: int,
+    value_start: str,
+    value_end: str,
+    restart: str,
+    final: bool = False,
+    *,
+    value_start_pattern: Optional[Pattern[str]] = None,
+    recovery_pattern: Optional[Pattern[str]] = None,
+) -> int:
+    """
+    Return the index of the first ``marker`` at or after ``position`` that is
+    not inside a ``value_start`` ... ``value_end`` pair, or -1 when there is
+    none yet.
+
+    A value that is still open hides the marker. When the start of the next call
+    (``restart``) and then another ``value_start`` follow the marker first (or
+    match ``recovery_pattern`` immediately after ``marker`` when provided), the
+    open value lost its ``value_end`` and the marker counts. It also counts with
+    ``final`` when the value never ends, except when the output was cut off at
+    the token limit (``output_truncated_var``).
+    """
+    found = text.find(marker, position)
+    while found != -1:
+        opening = _find_tag(text, value_start, value_start_pattern, position, found)
+        if opening is None:
+            return found
+        end = text.find(value_end, opening[1])
+        if end == -1 or end > found:
+            limit = len(text) if end == -1 else end
+            if recovery_pattern is not None:
+                if recovery_pattern.match(text, found + len(marker), limit) is not None:
+                    return found
+            else:
+                following = _find_tag(
+                    text, value_start, value_start_pattern, found, limit
+                )
+                if (
+                    following is not None
+                    and text.find(restart, found, following[0]) != -1
+                ):
+                    return found
+            if end == -1:
+                return found if final and not output_truncated_var.get() else -1
+        position = end + len(value_end)
+        if position > found:
+            found = text.find(marker, position)
+    return -1
 
 
 # The available body of a JSON string, including its closing quote if present.

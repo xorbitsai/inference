@@ -83,9 +83,6 @@ def test_minicpm5_sglang_uses_native_config_for_compatibility(monkeypatch):
     monkeypatch.setattr(core, "_virtual_env_allows_missing_sglang", lambda: True)
     module = "sglang.srt.configs.minicpm5"
     monkeypatch.setitem(sys.modules, module, None)
-    if sys.version_info < (3, 11):
-        assert "Python 3.11" in core._minicpm5_moe_runtime_error()
-        return
 
     assert core._minicpm5_moe_runtime_error() is None
     assert "native MiniCPM5 MoE" in core._minicpm5_moe_runtime_error(
@@ -116,3 +113,67 @@ def test_minicpm5_sglang_weight_cache_requires_opt_in(requested, expected):
         {"enable_weight_cache": requested},
     )
     assert model._weight_cache_option is expected
+
+
+def test_scale_in_runtime_without_weight_cache(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+
+    from ... import BUILTIN_LLM_FAMILIES
+    from .. import core, kv_handoff, kv_rank, runtime
+
+    family = next(f for f in BUILTIN_LLM_FAMILIES if f.model_name == "qwen3")
+    (tmp_path / "config.json").write_text('{"model_type":"qwen3"}')
+    (tmp_path / "model.safetensors").write_bytes(b"weights")
+    (tmp_path / "tokenizer.json").write_text("{}")
+    model = core.SGLANGChatModel(
+        "qwen3-rep0",
+        family,
+        str(tmp_path),
+        {"enable_weight_cache": False, "tp_size": 2},
+    )
+    model.set_xavier_config(
+        dict(
+            native_scale_in=True,
+            cpu_prefix_cache={"uid": "cache", "address": "a", "replicas": 2},
+            scale_in_path=str(tmp_path / "command"),
+        )
+    )
+    registry = Mock()
+    monkeypatch.setitem(
+        sys.modules, "sglang", SimpleNamespace(__version__="0.5.23", Runtime=object)
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "sglang.srt.plugins.hook_registry",
+        SimpleNamespace(
+            HookRegistry=registry, HookType=SimpleNamespace(AROUND="around")
+        ),
+    )
+    monkeypatch.delenv(kv_handoff.GENERATION, raising=False)
+    monkeypatch.delenv(kv_handoff.SCALE_IN, raising=False)
+    monkeypatch.setattr(core.multiprocessing, "set_start_method", Mock())
+    monkeypatch.setattr(core, "get_next_port", lambda: 30201)
+    monkeypatch.setattr(runtime, "prepare_jit_cache", Mock())
+    monkeypatch.setattr(kv_handoff, "entry_points", lambda group: [])
+    with pytest.raises(RuntimeError, match="requires the Xinference KV plugin"):
+        kv_handoff.start_runtime(model, lambda: pytest.fail("plugin is missing"))
+
+    def launch(*args, **kwargs):
+        assert os.environ[kv_handoff.SCALE_IN] == str(tmp_path)
+        assert kv_handoff.GENERATION not in os.environ
+        kv_handoff.register()
+        return object()
+
+    monkeypatch.setattr(runtime, "create_runtime", launch)
+    monkeypatch.setattr(
+        kv_handoff,
+        "entry_points",
+        lambda group: [SimpleNamespace(name=kv_handoff.PLUGIN)],
+    )
+    model.load()
+    registry.register.assert_called_once_with(
+        "sglang.srt.managers.scheduler.Scheduler.set_internal_state",
+        kv_rank._dispatch,
+        "around",
+    )
+    assert kv_handoff.SCALE_IN not in os.environ

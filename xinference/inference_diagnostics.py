@@ -2,18 +2,30 @@
 # Licensed under the Apache License, Version 2.0.
 """Content-free records for joining chat diagnostics across processes."""
 
+import asyncio
 import hashlib
 import json
 import logging
 import math
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextvars import ContextVar
 from typing import Any, Optional, TypeGuard
 
 from .constants import parse_env_bool
+from .core.exceptions import PrefillRedirect, RequestQueueFullError
 
 ENABLED = parse_env_bool("XINFERENCE_AGENT_DIAGNOSTICS", default=True)
 logger = logging.getLogger(__name__)
+
+
+MM_ADMISSION = parse_env_bool("XINFERENCE_MM_PREFILL_ADMISSION", default=False)
+MM_SHADOW = MM_ADMISSION or parse_env_bool(
+    "XINFERENCE_MM_PREFILL_SHADOW", default=False
+)
+mm_preflight: ContextVar[Optional[dict]] = ContextVar("mm_preflight", default=None)
+mm_handle: ContextVar[Optional[str]] = ContextVar("mm_handle", default=None)
 
 
 def correlation_id(value: str) -> str:
@@ -26,6 +38,8 @@ def chat_inference_id(request_id: str) -> str:
 
 
 def record(stage: str, **fields: Any) -> None:
+    if not logger.isEnabledFor(logging.INFO):
+        return
     try:
         logger.info(
             "agent_inference %s",
@@ -33,6 +47,27 @@ def record(stage: str, **fields: Any) -> None:
         )
     except Exception:
         logger.debug("Skipped inference diagnostics")
+
+
+# A single lazy writer keeps slow handlers off the actor's shared executor.
+_redirect_writer = ThreadPoolExecutor(max_workers=1, thread_name_prefix="prefill-log")
+_redirect_slots = threading.BoundedSemaphore(64)
+
+
+def record_redirect(**fields: Any) -> bool:
+    """Queue only scalar fields. A full queue must never delay the handoff."""
+    if not logger.isEnabledFor(logging.INFO):
+        return True
+    slots = _redirect_slots
+    if not slots.acquire(blocking=False):
+        return False
+    try:
+        future = _redirect_writer.submit(record, "prefill_redirect", **fields)
+    except RuntimeError:
+        slots.release()
+        return False
+    future.add_done_callback(lambda _: slots.release())
+    return True
 
 
 def _duration(value: Any) -> TypeGuard[float]:
@@ -112,6 +147,8 @@ class ChatDiagnostics:
         self.started = time.perf_counter()
         self.key = chat_inference_id(request_id)
         self.reply_key: Optional[str] = None
+        self.prefill_started: Optional[float] = None
+        self._finished = False
         self.fields: dict = {"name": labels.get("engine", "unknown")}
         replica = labels.get("replica_index")
         if isinstance(replica, str) and replica.isdecimal():
@@ -188,9 +225,38 @@ class ChatDiagnostics:
         except Exception:
             logger.debug("Skipped chat response diagnostics")
 
+    def interrupted(self, exc: BaseException) -> None:
+        """Preserve partial prefill timings without training the routing estimator."""
+        if self._finished or isinstance(exc, PrefillRedirect):
+            return
+        if self.prefill_started is None and "xl_handoff_ms" not in self.fields:
+            return
+        if isinstance(exc, (asyncio.CancelledError, GeneratorExit)):
+            outcome = "cancelled"
+        elif isinstance(exc, RequestQueueFullError):
+            outcome = "timeout" if str(exc).endswith("timed out") else "rejected"
+        elif isinstance(exc, (asyncio.TimeoutError, TimeoutError)):
+            outcome = "timeout"
+        else:
+            outcome = "error"
+        if self.prefill_started is not None and "local_admission_ms" not in self.fields:
+            self.fields["local_admission_ms"] = round(
+                (time.monotonic() - self.prefill_started) * 1000, 3
+            )
+        self._finish(outcome)
+
     def finish(self) -> None:
+        self._finish("completed")
+
+    def _finish(self, outcome: str) -> None:
+        if self._finished:
+            return
+        self._finished = True
+        if self.prefill_started is not None or "xl_handoff_ms" in self.fields:
+            self.fields["outcome"] = outcome
         if (
-            self.routing is not None
+            outcome == "completed"
+            and self.routing is not None
             and self.stage == "engine"
             and "pd_role" not in self.fields
         ):

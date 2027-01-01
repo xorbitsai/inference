@@ -312,12 +312,35 @@ async def test_exclusive_gpu_group_is_reserved_and_released_together():
 
 
 @pytest.mark.asyncio
-async def test_sglang_requires_both_native_counters():
+@pytest.mark.parametrize("pp", [1, 2])
+async def test_sglang_requires_both_native_counters(pp, tmp_path):
     model = SGLANGModel.__new__(SGLANGModel)
     model._n_worker = 1
-    model._model_config = {}
+    model._model_config = {"pp_size": pp}
+    samples = []
+    if pp > 1:
+        with pytest.raises(ValueError, match="Xavier replica handoff"):
+            model.enable_engine_load_reporting()
+        model._reload_config = {}
+        model.set_xavier_config(
+            dict(
+                native_scale_in=True,
+                cpu_prefix_cache={"uid": "cache"},
+                scale_in_path=str(tmp_path / "command"),
+            )
+        )
+        samples.extend(
+            [
+                'sglang:num_queue_reqs{pp_rank="1",tp_rank="0"} 2',
+                'sglang:num_running_reqs{pp_rank="1",tp_rank="0"} 1',
+                'sglang:num_running_reqs{pp_rank="0",tp_rank="1"} 1',
+            ]
+        )
     model.enable_engine_load_reporting()
-    samples = ["sglang:num_queue_reqs 2", "sglang:num_running_reqs 1"]
+    labels = '{pp_rank="0",tp_rank="0"}' if pp > 1 else ""
+    samples.extend(
+        [f"sglang:num_queue_reqs{labels} 2", f"sglang:num_running_reqs{labels} 1"]
+    )
 
     async def metrics(_request):
         return web.Response(text="\n".join(samples) + "\n")

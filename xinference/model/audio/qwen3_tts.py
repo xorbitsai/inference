@@ -11,7 +11,6 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-import io
 import logging
 import os
 import tempfile
@@ -89,7 +88,9 @@ class Qwen3TTSModel:
     ) -> dict:
         assert self._model is not None
         if stream:
-            raise Exception("qwen-tts does not support stream generation.")
+            raise InvalidModelRequestError(
+                "qwen-tts does not support stream generation."
+            )
         try:
             seed = resolve_media_seed(kwargs.pop("seed", None))
         except ValueError as exc:
@@ -99,13 +100,13 @@ class Qwen3TTSModel:
         language = kwargs.pop("language", "chinese")
         language_list = self._model.get_supported_languages()
         if language not in language_list:
-            raise ValueError(
+            raise InvalidModelRequestError(
                 f"Language '{language}' is not supported. Supported languages are: {', '.join(language_list)}"
             )
         instruct = kwargs.pop("instruct", None)
         if prompt_speech is not None:
             if prompt_text is None:
-                raise RuntimeError(
+                raise InvalidModelRequestError(
                     "prompt_text is required when prompt_speech is provided."
                 )
             method = "generate_voice_clone"
@@ -114,12 +115,12 @@ class Qwen3TTSModel:
         elif self.model_family.model_name.endswith("CustomVoice"):
             speaker_list = self._model.get_supported_speakers()
             if voice and voice not in speaker_list:
-                raise ValueError(
+                raise InvalidModelRequestError(
                     f"voice '{voice}' is not supported. Supported speakers are: {', '.join(speaker_list)}"
                 )
             method = "generate_custom_voice"
         else:
-            raise RuntimeError(
+            raise InvalidModelRequestError(
                 "Base does not support generate_voice_design and generate_custom_voice, Please add prompt speech and prompt text for voice cloning."
             )
         return dict(
@@ -153,14 +154,9 @@ class Qwen3TTSModel:
 
     @staticmethod
     def _encode_audio(audio, sample_rate: int, response_format: str) -> bytes:
-        import soundfile
+        from .utils import encode_soundfile_audio
 
-        with io.BytesIO() as out:
-            with soundfile.SoundFile(
-                out, "w", sample_rate, 1, format=response_format.upper()
-            ) as audio_file:
-                audio_file.write(audio)
-            return out.getvalue()
+        return encode_soundfile_audio(audio, sample_rate, response_format)
 
     def _run_speech_batch(self, requests: List[dict]) -> List[Union[bytes, Exception]]:
         assert self._model is not None

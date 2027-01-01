@@ -18,7 +18,7 @@ import os
 import platform
 import queue
 import sys
-from typing import Any, Optional, Tuple, Union
+from typing import Any, List, Optional, Tuple, Union
 
 from packaging import version
 
@@ -30,7 +30,12 @@ from ...batch import BatchMixin
 from ...llama_cpp_load import LlamaCppSchedulerLoad
 from ...llm.context_length import ContextLengthExceeded
 from ...utils import check_dependency_available
-from ..core import EmbeddingModel, EmbeddingModelFamilyV2, EmbeddingSpecV1
+from ..core import (
+    EmbeddingModel,
+    EmbeddingModelFamilyV2,
+    EmbeddingSpecV1,
+    validate_native_dimensions,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -232,6 +237,13 @@ class XllamaCppEmbeddingModel(EmbeddingModel, BatchMixin):
     async def get_engine_load(self) -> Optional[EngineLoad]:
         load = self._scheduler_load
         return await load.get_engine_load(self._llm) if load is not None else None
+
+    def _prepare_batch_inputs(self, sentences: List[Any], **kwargs) -> List[Any]:
+        if not self.supports_dimensions:
+            validate_native_dimensions(
+                kwargs.get("dimensions"), self.model_family.dimensions, "llama.cpp"
+            )
+        return super()._prepare_batch_inputs(sentences, **kwargs)
 
     def _create_embedding(self, sentences: Any, **kwargs) -> Embedding:
         if self._llm is None:

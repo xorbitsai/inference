@@ -335,6 +335,8 @@ def is_iluvatar_available() -> bool:
     if not _iluvatar_cuda_visible():
         return False
     try:
+        # Metrics collection shuts ixML down between polls.
+        _ixml_init()
         return _has_iluvatar_device(visible_only=True)
     except Exception:
         return False

@@ -21,6 +21,7 @@ from unittest.mock import Mock, patch
 
 import pytest
 
+from .....core.exceptions import InvalidModelRequestError
 from .... import vllm_load
 from ....llm.context_length import ContextLengthExceeded
 from ..core import VLLMEmbeddingModel
@@ -392,11 +393,18 @@ async def test_native_scheduler_load_exposes_waiting_below_http_limit(
 
 
 @pytest.mark.parametrize(
-    "engine_version, model_name",
-    [("0.18.0", "bge-m3"), ("0.19.0", "Qwen3-VL-Embedding-2B")],
+    "engine_version, model_name, load_options",
+    [
+        ("0.18.0", "bge-m3", {}),
+        (
+            "0.19.0",
+            "Qwen3-VL-Embedding-2B",
+            {"hf_overrides": {"is_matryoshka": True}},
+        ),
+    ],
 )
 def test_sync_pooling_reports_scheduler_metrics_while_batch_runs(
-    make_model, monkeypatch, engine_version, model_name
+    make_model, monkeypatch, engine_version, model_name, load_options
 ):
     vllm = sys.modules["vllm"]
     vllm.__version__ = engine_version
@@ -407,7 +415,7 @@ def test_sync_pooling_reports_scheduler_metrics_while_batch_runs(
     backend.llm_engine.vllm_config.scheduler_config.max_num_seqs = 2
     model.load()
     vllm.LLM.assert_called_once_with(
-        model="/model", runner="pooling", disable_log_stats=False
+        model="/model", runner="pooling", disable_log_stats=False, **load_options
     )
     backend.get_metrics.return_value = []
     assert model.get_engine_load() is None
@@ -441,3 +449,59 @@ def test_sync_pooling_reports_scheduler_metrics_while_batch_runs(
     backend.embed.side_effect = embed
     assert model._embed_sync(["queued"] * 8) == []
     assert model.get_engine_load() == (0, 0.0, 0)
+
+
+@pytest.mark.asyncio
+async def test_native_accepts_normalize_embeddings_false(model):
+    seen = []
+
+    async def encode(prompt, params, request_id):
+        seen.append(params)
+        yield output(prompt)
+
+    model._model.encode = encode
+    await model.create_embedding("a", model_uid="public", normalize_embeddings=False)
+    assert seen[0].use_activation is False
+
+
+@pytest.mark.parametrize(
+    "options, size, normalized",
+    [
+        ({}, 2048, True),
+        ({"dimensions": 1024}, 1024, True),
+        ({"dimensions": 64, "normalize_embeddings": False}, 64, False),
+    ],
+)
+def test_qwen3_vl_honours_dimensions_and_normalization(
+    make_model, monkeypatch, options, size, normalized
+):
+    utils = ModuleType("vllm.multimodal.utils")
+    utils.fetch_image = Mock()
+    monkeypatch.setitem(sys.modules, "vllm.multimodal", ModuleType("vllm.multimodal"))
+    monkeypatch.setitem(sys.modules, "vllm.multimodal.utils", utils)
+    llm = sys.modules["vllm"].LLM
+
+    def embed(prompts, *, use_tqdm, pooling_params=None):
+        # Like vLLM: no parameters means full size and normalized, and dimensions
+        # are refused unless the model is known to support them.
+        params = pooling_params or SimpleNamespace(dimensions=None, use_activation=True)
+        if params.dimensions is not None:
+            assert llm.call_args.kwargs["hf_overrides"]["is_matryoshka"]
+        scale = 1.0 if params.use_activation else 3.0
+        embedding = [scale] * (params.dimensions or 2048)
+        outputs = SimpleNamespace(embedding=embedding)
+        return [SimpleNamespace(outputs=outputs, prompt_token_ids=[0]) for _ in prompts]
+
+    llm.return_value.embed.side_effect = embed
+    family = SimpleNamespace(
+        model_name="Qwen3-VL-Embedding-2B", model_specs=[None], dimensions=2048
+    )
+    model = VLLMEmbeddingModel("replica", "/model", family)
+    model.load()
+    (item,) = model._create_embedding("a cat", **options)["data"]
+    assert len(item["embedding"]) == size
+    assert item["embedding"][0] == (1.0 if normalized else 3.0)
+
+    for invalid in (0, -1, 2049, True, "64"):
+        with pytest.raises(InvalidModelRequestError, match="at most 2048"):
+            model._create_embedding("a cat", dimensions=invalid)

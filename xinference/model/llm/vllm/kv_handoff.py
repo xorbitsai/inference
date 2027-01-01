@@ -19,14 +19,18 @@ from contextlib import ExitStack
 from pathlib import Path
 from typing import Any, Dict, Optional
 
+SUPPORTED_VLLM_VERSIONS = ("0.34.0", "0.35.0", "0.36.0")
 PROTOCOL = 5
 MODULE = "xinference.model.llm.vllm.kv_handoff_engine"
 GENERATION_KEY = "xinference_kv_generation"
 
 
 def configure(config: Dict[str, Any], version: str) -> None:
-    if sys.platform != "linux" or version.split("+")[0] != "0.34.0":
-        raise ValueError("KV handoff requires Linux and vLLM 0.34.0")
+    if sys.platform != "linux" or version.split("+")[0] not in SUPPORTED_VLLM_VERSIONS:
+        versions = ", ".join(SUPPORTED_VLLM_VERSIONS)
+        raise ValueError(
+            f"KV handoff requires Linux and one of these vLLM versions: {versions}"
+        )
     size = config.get("kv_cache_memory_bytes")
     if size is not None and (type(size) is not int or size <= 0 or size % 1024):
         raise ValueError(
@@ -73,6 +77,22 @@ def _cuda(result):
     if int(result[0]):
         raise RuntimeError(f"KV allocation CUDA error: {result[0]}")
     return result[1] if len(result) > 1 else None
+
+
+def reset_retired_pool(root: Path) -> None:
+    """Discard a crashed owner's records only after all importers have left."""
+    import fcntl
+    import shutil
+
+    if not root.exists():
+        return
+    with ExitStack() as stack:
+        for handle in root.glob("*.ipc"):
+            lease = stack.enter_context(handle.open("rb"))
+            fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        # This private directory belongs to the retained daemon. No candidate
+        # can start until the new public actor is registered and ready.
+        shutil.rmtree(root)
 
 
 class KVPool:
