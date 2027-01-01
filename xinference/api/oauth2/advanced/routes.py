@@ -58,13 +58,16 @@ def _refresh_key_gauges(auth: AdvancedAuthService) -> None:
             if not k.get("enabled", 1):
                 continue
             expires_at = k.get("expires_at")
-            if expires_at:
+            if expires_at is not None:
                 try:
                     if parse_expires_at(expires_at) < now:
                         expired += 1
                         continue
                 except ValueError:
-                    pass
+                    # Invalid expiry: the key is treated as expired
+                    # (see ApiKeyCache._build_entry), so count it that way.
+                    expired += 1
+                    continue
             active += 1
         _active_gauge.set({}, active)
         _expired_gauge.set({}, expired)
@@ -213,7 +216,13 @@ async def advanced_logout(request: Request) -> JSONResponse:
     body = await request.json()
     refresh_token = body.get("refresh_token", "")
     auth.logout(refresh_token)
-    return JSONResponse(content={"ok": True})
+    response = JSONResponse(content={"ok": True})
+    from ....core.monitor_config_store import GRAFANA_PATH, bundled_grafana_enabled
+    from ...routers.grafana import SESSION_COOKIE
+
+    if bundled_grafana_enabled():
+        response.delete_cookie(SESSION_COOKIE, path=f"{GRAFANA_PATH}/")
+    return response
 
 
 # --- Initial setup ---

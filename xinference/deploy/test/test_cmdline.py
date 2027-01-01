@@ -835,10 +835,12 @@ def test_cached_columns_align_for_mixed_worker_metadata(monkeypatch, legacy_firs
         "model_type": "LLM",
         "model_engine": ["vLLM"],
         "path": "/current",
+        "model_revision": "rev-2",
     }
     legacy = {
         "model_name": "legacy",
         "path": "/legacy",
+        "real_path": "/resolved",
         "model_type": None,
         "model_engine": None,
     }
@@ -859,12 +861,43 @@ def test_cached_columns_align_for_mixed_worker_metadata(monkeypatch, legacy_firs
         row["model_name"]: row
         for row in [dict(zip(rows[0], values)) for values in rows[1:]]
     }
+    assert by_name["current"]["model_revision"] == "rev-2"
+    assert by_name["legacy"]["model_revision"] == "-"
+    assert by_name["legacy"]["real_path"] == "/resolved"
+    assert by_name["current"]["real_path"] == "-"
     assert by_name["current"]["path"] == "/current"
     assert by_name["current"]["model_type"] == "LLM"
     assert by_name["current"]["model_engine"] == "['vLLM']"
     assert by_name["legacy"]["path"] == "/legacy"
     assert by_name["legacy"]["model_type"] == "-"
     assert by_name["legacy"]["model_engine"] == "-"
+
+
+@pytest.mark.parametrize(
+    "model_type", ["LLM", "embedding", "rerank", "image", "audio", "video"]
+)
+def test_list_preserves_numeric_identifiers(monkeypatch, model_type):
+    from unittest.mock import Mock
+
+    spec = {
+        "model_type": model_type,
+        "model_name": "1e3",
+        "model_format": "pytorch",
+        "model_size_in_billions": 7,
+        "quantization": "none",
+        "dimensions": 512,
+        "controlnet": None,
+    }
+    client = Mock()
+    client.list_models.return_value = {"2": spec, "2.0": spec}
+    monkeypatch.setattr(cmdline_module, "RESTfulClient", lambda **kwargs: client)
+    result = CliRunner().invoke(model_list, ["--api-key", "test-key"])
+
+    assert result.exit_code == 0, result.output
+    rows = [
+        line.split()[:3] for line in result.output.splitlines() if model_type in line
+    ]
+    assert rows == [["2", model_type, "1e3"], ["2.0", model_type, "1e3"]]
 
 
 @pytest.mark.parametrize("model_type", ["flexible", "3d"])
@@ -898,6 +931,7 @@ def test_list_shows_running_flexible_and_3d_models(monkeypatch, model_type):
     [
         ("--model-size-in-billions", "0.5", "Q4_K_M"),
         ("--quantization", "q4_k_m", "Q4_K_M"),
+        ("--model-format", "GGUFv2", "Q4_K_M"),
     ],
 )
 def test_engine_matches_parameters_like_launch(

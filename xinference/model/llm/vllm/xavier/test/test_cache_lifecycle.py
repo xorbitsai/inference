@@ -443,3 +443,51 @@ def test_full_checkpoint_lookup_skips_earlier_partial_boundaries(hybrid):
 
     assert [call.args[1] for call in lookup.call_args_list] == [40, 32, 16]
     connector._publish_checkpoint.assert_called_once_with(request, whole_groups, 16)
+
+
+def test_tiered_gpu_miss_is_reused_while_cpu_promotes(hybrid):
+    module, connector, _, ref, _ = hybrid
+    request = _request()
+    request.num_computed_tokens = 0
+    waiting = asyncio.Event()
+
+    async def miss(*args, **kwargs):
+        await waiting.wait()
+        return None
+
+    ref.query_gpu_prefix.side_effect = miss
+    cpu = Mock()
+    cpu.get_num_new_matched_tokens.side_effect = [(None, False), (32, True)]
+    tiered = SimpleNamespace(_connectors=[connector, cpu], _requests_to_connector={})
+    lookup = module.XavierHybridTieredConnector.get_num_new_matched_tokens
+    assert lookup(tiered, request, 0) == (None, False)
+    cpu.get_num_new_matched_tokens.assert_not_called()
+    waiting.set()
+    connector._call(connector._pending_prefetch_lookups[request.request_id].task)
+    assert lookup(tiered, request, 0) == (None, False)
+    assert lookup(tiered, request, 0) == (32, True)
+    assert tiered._requests_to_connector == {request.request_id: 1}
+    assert ref.query_gpu_prefix.await_count == 1
+    connector.update_state_after_alloc(request, None, 0)
+    assert request.request_id not in connector._prefetch_lookups
+
+
+def test_truncated_hybrid_checkpoint_cannot_restore_recurrent_state(hybrid):
+    _, connector, tracker, _, _ = hybrid
+    tracker.publish_gpu_prefix(2, ("model", b"last"), "ticket", 32, [[1, 2], [0, 3]])
+    request = _request()
+    assert connector.get_num_new_matched_tokens(request, 0) == (32, True)
+    connector.update_state_after_alloc(request, SimpleNamespace(blocks=([], [])), 16)
+    load = connector._mappings[request.request_id]
+    assert not connector._call(connector._load_prefix(load))
+
+
+def test_per_layer_hybrid_rejects_partial_recurrent_checkpoint(hybrid, monkeypatch):
+    module, connector, *_ = hybrid
+    monkeypatch.setattr(module.XavierConnector, "__init__", lambda *args, **kw: None)
+    connector._group_block_sizes = (576, 576)
+    connector._has_recurrent_cache = True
+    config = SimpleNamespace(cache_config=SimpleNamespace(prefix_match_unit=32))
+    groups = SimpleNamespace(kv_cache_groups=[SimpleNamespace(), SimpleNamespace()])
+    with pytest.raises(ValueError, match="Unset prefix_match_unit"):
+        connector.__init__(config, module.KVConnectorRole.SCHEDULER, groups)

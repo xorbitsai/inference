@@ -429,11 +429,29 @@ msgstr ""
 " Xagent 都透過持久磁碟區儲存資料。首次啟動後，請在本機查看產生的 Xinference 登入憑證::"
 
 #: ../../source/getting_started/using_docker_compose.rst:46
-msgid "Start Xinference Only (GPU)"
-msgstr "僅啟動 Xinference（GPU）"
+msgid "Start Xinference with monitoring (GPU)"
+msgstr "啟動 Xinference 與監控服務（GPU）"
 
 #: ../../source/getting_started/using_docker_compose.rst:48
-msgid ""
-"Use the base Compose file to start just Xinference with all GPUs of the "
-"host."
-msgstr "使用基礎 Compose 檔案啟動獨立的 Xinference 服務，使用主機上的所有 GPU。"
+msgid "The base Compose file starts Xinference with all host GPUs, Prometheus and Grafana. Use the Xinference image that matches this Compose release."
+msgstr "基本 Compose 檔案會啟動使用主機全部 GPU 的 Xinference，並同時啟動 Prometheus 和 Grafana。請使用與此 Compose 檔案版本相符的 Xinference 映像檔。"
+
+#: ../../source/getting_started/using_docker_compose.rst:63
+msgid "After signing in, open **Monitoring Center**. Allow up to a minute for the first samples. Users with ``monitor:view`` can view the dashboards through Xinference. Only the Xinference port is published. Model and router charts need corresponding traffic."
+msgstr "登入後開啟 **監控中心** 。首次收集資料可能需要一分鐘。具有 ``monitor:view`` 權限的使用者可以透過 Xinference 檢視儀表板。預設僅對外開放 Xinference 連接埠。模型與路由圖表需要相應的請求流量。"
+
+#: ../../source/getting_started/using_docker_compose.rst:65
+msgid "Built-in dashboards follow the Web UI language and support English, Simplified Chinese, Japanese and Korean. They fall back to English for other languages. To choose the Prometheus alert language for all users, set ``XINFERENCE_ALERT_LANGUAGE`` in ``.env`` to ``en`` (default), ``zh-CN``, ``ja`` or ``ko``. For offline deployments, also transfer the images listed by ``docker compose config --images``. Use ``XINFERENCE_PROMETHEUS_IMAGE`` and ``XINFERENCE_GRAFANA_IMAGE`` to select local mirrors."
+msgstr "內建儀表板會隨 Web UI 切換語言，支援英語、簡體中文、日語和韓語，其他語言則顯示英語。所有使用者共用同一種 Prometheus 警示語言。請在 ``.env`` 中將 ``XINFERENCE_ALERT_LANGUAGE`` 設為 ``en`` （預設）、 ``zh-CN`` 、 ``ja`` 或 ``ko`` 。離線部署時，另須傳輸 ``docker compose config --images`` 列出的映像檔。可用 ``XINFERENCE_PROMETHEUS_IMAGE`` 與 ``XINFERENCE_GRAFANA_IMAGE`` 指定本機鏡像站。"
+
+#: ../../source/getting_started/using_docker_compose.rst:67
+msgid "After changing the alert language or rules, run ``docker compose up -d --force-recreate prometheus`` to load the updated rules."
+msgstr "變更警示語言或規則後，執行 ``docker compose up -d --force-recreate prometheus`` 載入更新後的規則。"
+
+#: ../../source/getting_started/using_docker_compose.rst:143
+msgid "Pin Xinference and the PyPI mirror to the **same release tag** in ``.env`` so the wheels match the model and engine dependencies. Use the Prometheus and Grafana image tags from the Compose file or their local equivalents."
+msgstr "請在 ``.env`` 中為 Xinference 和 PyPI 鏡像站指定 **相同的發行標籤** ，確保 wheel 符合模型與引擎的相依需求。Prometheus 和 Grafana 請使用 Compose 檔案指定的映像檔版本或對應的本機映像檔。"
+
+#: ../../source/getting_started/using_docker_compose.rst:152
+msgid "Run ``docker compose --profile offline config --images`` with the same Compose overrides you plan to deploy. Transfer every listed image, including Prometheus and Grafana, to the offline host using ``docker save`` and ``docker load``."
+msgstr "使用與部署時相同的 Compose 覆寫檔執行 ``docker compose --profile offline config --images`` 。透過 ``docker save`` 和 ``docker load`` 將列出的所有映像檔（包括 Prometheus 和 Grafana）傳輸到離線主機。"

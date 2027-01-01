@@ -10,6 +10,7 @@ DeepSeek-V4.1-Flash-1017
 - **Abilities:** chat, vision, reasoning, hybrid, tools
 - **Description:** We introduce DeepSeek-V4.1-Flash-1017, a multimodal Mixture-of-Experts (MoE) model with 552B backbone parameters and support for contexts of up to one million tokens. The model natively processes images and text, and generates text autoregressively.
 
+
 Specifications
 ^^^^^^^^^^^^^^
 
@@ -20,7 +21,7 @@ Model Spec 1 (fp8, 552 Billion)
 - **Model Format:** fp8
 - **Model Size (in billions):** 552
 - **Quantizations:** fp8
-- **Engines**: vLLM
+- **Engines**: vLLM, SGLang
 - **Model ID:** deepseek-ai/DeepSeek-V4.1-Flash-1017
 - **Model Hubs**:  `Hugging Face <https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017>`__, `ModelScope <https://modelscope.cn/models/deepseek-ai/DeepSeek-V4.1-Flash-1017>`__
 

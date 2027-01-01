@@ -6,6 +6,8 @@ import asyncio
 import hashlib
 import logging
 import os
+import sys
+import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeoutError
@@ -26,7 +28,15 @@ from vllm.v1.kv_offload.base import (
     ScheduleEndContext,
 )
 from vllm.v1.kv_offload.file_mapper import FileMapper
-from vllm.v1.kv_offload.tiering.async_lookup import AsyncLookupManager
+
+try:
+    from vllm.v1.kv_offload.async_lookup import AsyncLookupManager
+except ImportError:  # vLLM < 0.35
+    from vllm.v1.kv_offload.tiering.async_lookup import AsyncLookupManager
+try:
+    from vllm.v1.kv_offload.tiering.base import SecondaryTierRequestContext
+except ImportError:
+    SecondaryTierRequestContext = RequestOffloadingContext
 from vllm.v1.kv_offload.tiering.base import JobResult, SecondaryTierManager, TransferJob
 from vllm.v1.metrics.cache_hit_source import CacheHitSource
 
@@ -36,23 +46,43 @@ from ...xavier.contract import fingerprint_metadata
 if TYPE_CHECKING:
     from vllm.v1.kv_offload.base import OffloadingSpec
     from vllm.v1.kv_offload.tiering.backpressure import BackpressureDetector
+    from vllm.v1.kv_offload.tiering.base import ParentContext
 
 logger = logging.getLogger(__name__)
 _RPC_TIMEOUT = 5
 _MAX_BATCH_BYTES = 16 * 1024**2
 
 
+class _Client(threading.local):
+    """The xoscar ref, its loop and any mapping belong to one worker."""
+
+    def __init__(self):
+        self.loop: Optional[asyncio.AbstractEventLoop] = None
+        self.ref = None
+        self.mapped = None
+
+
 class _XavierLookup(AsyncLookupManager):
-    def __init__(self, tier: "XavierOffloadTier"):
+    def __init__(self, tier: "XavierOffloadTier", *, serial: bool):
         self._tier = tier
+        self._serial = serial
         super().__init__(tier.tier_type)
 
     def batch_lookup(
         self, keys: list[OffloadKey], req_context: ReqContext
     ) -> Iterable[bool]:
-        return self._tier._executor.submit(
-            self._tier._contains, keys, req_context
-        ).result()
+        if self._serial:
+            # Keep replica handoff ordered with its transfers.
+            return self._tier._executor.submit(
+                self._tier._contains, keys, req_context
+            ).result()
+        # vLLM owns the calling thread and has no public teardown hook.
+        # Only the resolved ActorRef (address and uid) survives between
+        # batches on this thread. Loop-bound clients must drain here.
+        try:
+            return self._tier._contains(keys, req_context)
+        finally:
+            self._tier._release_loop(keep_ref=True)
 
 
 class XavierOffloadTier(SecondaryTierManager):
@@ -62,7 +92,6 @@ class XavierOffloadTier(SecondaryTierManager):
     def __init__(
         self,
         offloading_spec: "OffloadingSpec",
-        primary_kv_view: memoryview,
         tier_type: str,
         address: str,
         uid: bytes,
@@ -72,9 +101,15 @@ class XavierOffloadTier(SecondaryTierManager):
         prefix_hash_algorithm: Optional[str] = None,
         backpressure_detector: Optional["BackpressureDetector"] = None,
         native_scale_in: bool = False,
+        primary_kv_view: Optional[memoryview] = None,
+        parent_ctx: Optional["ParentContext"] = None,
     ) -> None:
+        # vLLM 0.36 passes the primary view inside a shared parent context.
         super().__init__(
-            offloading_spec, primary_kv_view, tier_type, backpressure_detector
+            offloading_spec,
+            parent_ctx if parent_ctx is not None else primary_kv_view,
+            tier_type,
+            backpressure_detector,
         )
         self.locality = Locality.REMOTE
         self._native_scale_in = native_scale_in
@@ -82,7 +117,7 @@ class XavierOffloadTier(SecondaryTierManager):
         self._uid = uid
         # One chunk occupies a row in the primary tier. Keep group IDs in
         # OffloadKey and include the actual host layout in the namespace.
-        self._rows = np.asarray(primary_kv_view)
+        self._rows = np.asarray(self._primary_kv_view)
         self._page_bytes = self._rows.shape[1]
         mapper = FileMapper.from_offloading_spec("", offloading_spec)
         layout = mapper.get_run_config()
@@ -112,8 +147,7 @@ class XavierOffloadTier(SecondaryTierManager):
         self._executor = ThreadPoolExecutor(
             max_workers=1, thread_name_prefix="xavier-kv"
         )
-        self._loop: Optional[asyncio.AbstractEventLoop] = None
-        self._ref = None
+        self._client = _Client()
         self._jobs: dict[Future[JobResult], TransferJob] = {}
         if checkpoint_identity is not None:
             # Reject a mismatched deployment namespace before the replica is READY.
@@ -125,30 +159,39 @@ class XavierOffloadTier(SecondaryTierManager):
                 self._executor.submit(self._release_loop)
                 self._executor.shutdown(wait=False)
                 raise
-        self._lookup = _XavierLookup(self)
+        self._lookup = _XavierLookup(self, serial=checkpoint_identity is not None)
+        self._gate = threading.Lock()
+        self._closed = False
+        self._stopped = threading.Event()
 
     def _rpc(self, method: str, *args, deadline: Optional[float] = None):
-        # Actor refs and clients belong to the executor thread and its loop.
+        # Resolve the actor separately on each calling thread. Only the
+        # transfer executor maps the primary rows into the shared arena.
         async def call():
-            if self._ref is None:
+            if self._client.ref is None:
                 ref = await xo.actor_ref(address=self._address, uid=self._uid)
-                await ref.configure_pages(self._namespace, self._page_bytes)
-                self._ref = ref
-            return await getattr(self._ref, method)(
+                config = await ref.configure_pages(self._namespace, self._page_bytes)
+                if method == "configure_pages" and isinstance(config, dict):
+                    self._client.mapped = self._attach(config.get("hybrid_pages"))
+                self._client.ref = ref
+                if method == "configure_pages":
+                    return config
+            return await getattr(self._client.ref, method)(
                 *((self._namespace, *args) if method != "bind_cache_session" else args)
             )
 
-        if self._loop is None:
-            self._loop = acquire_actor_loop()
+        if self._client.loop is None:
+            self._client.loop = acquire_actor_loop()
         timeout: float = _RPC_TIMEOUT
         if deadline is not None:
             timeout = min(timeout, deadline - time.monotonic())
             if timeout <= 0:
                 raise TimeoutError("Replica KV storage handoff timed out")
         try:
-            return self._loop.run_until_complete(xo.wait_for(call(), timeout))
+            return self._client.loop.run_until_complete(xo.wait_for(call(), timeout))
         except Exception:
-            self._ref = None
+            self._client.ref = None
+            self._client.mapped = None
             raise
 
     @staticmethod
@@ -191,7 +234,7 @@ class XavierOffloadTier(SecondaryTierManager):
         return LookupResult.HIT if found else LookupResult.MISS
 
     def on_new_request(self, req_context: ReqContext) -> RequestOffloadingContext:
-        return RequestOffloadingContext()
+        return SecondaryTierRequestContext()
 
     def on_request_finished(self, req_context: ReqContext) -> None:
         self._lookup.cleanup(req_context.req_id)
@@ -200,7 +243,21 @@ class XavierOffloadTier(SecondaryTierManager):
         self._lookup.flush()
 
     def submit_store(self, job_metadata: TransferJob) -> None:
-        self._jobs[self._executor.submit(self._transfer, job_metadata)] = job_metadata
+        with self._gate:
+            if self._closed:
+                raise RuntimeError("Xavier offload tier is closed")
+            # On vLLM 0.36, claim promotion slots under the manager lock.
+            # A declined allocation is a completed no-op. vLLM tracks the miss.
+            if (
+                job_metadata.is_promotion
+                and hasattr(job_metadata, "materialize")
+                and not job_metadata.materialize()
+            ):
+                future: Future[JobResult] = Future()
+                future.set_result(JobResult(job_id=job_metadata.job_id, success=True))
+            else:
+                future = self._executor.submit(self._transfer, job_metadata)
+            self._jobs[future] = job_metadata
 
     submit_load = submit_store
 
@@ -277,12 +334,87 @@ class XavierOffloadTier(SecondaryTierManager):
                     "Shared Xavier storage could not reserve every replica KV block"
                 )
 
+    def _attach(self, info):
+        if not info or sys.platform != "linux":
+            return None
+        from ...xavier.backends.torch.shared_pages import map_pages
+        from ...xavier.local_directory import _boot_id
+
+        try:
+            if info["boot_id"] != _boot_id() or info["page_bytes"] != self._page_bytes:
+                return None
+            nonce = info["nonce"]
+            pages = map_pages(
+                info["path"], bytes.fromhex(nonce), self._page_bytes, info["slots"]
+            )
+            return nonce, pages.numpy()
+        except (OSError, ValueError, RuntimeError, KeyError):
+            logger.debug("Xavier shared pages inaccessible, using RPC", exc_info=True)
+            return None
+
+    def _local_transfer(self, keys, rows, write):
+        if self._client.mapped is None:
+            return None
+        nonce, pages = self._client.mapped
+        # A single-use pipe identifies exactly this live operation to the
+        # actor, even after a timeout, fd reuse, or an EngineCore crash.
+        try:
+            read, write_fd = os.pipe()
+        except OSError:
+            return None
+        try:
+            stat = os.fstat(read)
+            marker = (threading.get_native_id(), read, stat.st_dev, stat.st_ino)
+            reservation = self._rpc("reserve_pages", nonce, keys, write, marker)
+            if reservation is False:
+                self._client.mapped = None
+                return None
+            if reservation is None:
+                return False
+            ticket, slots = reservation
+            ok = False
+            try:
+                for row, slot in zip(rows, slots, strict=True):
+                    if write and slot == -1:
+                        continue
+                    if not 0 <= slot < len(pages):
+                        raise ValueError("Invalid Xavier shared page slot")
+                    if write:
+                        pages[slot] = self._rows[row]
+                    else:
+                        self._rows[row] = pages[slot]
+                ok = True
+            finally:
+                finished = self._rpc("finish_pages", ticket, ok)
+            return finished
+        finally:
+            os.close(read)
+            os.close(write_fd)
+
     def _transfer(self, job: TransferJob) -> JobResult:
         started = time.monotonic()
         keys = [self._key(key) for key in job.keys]
         transferred = 0
         try:
-            for start in range(0, len(keys), self._batch_size):
+            if self._client.ref is None:
+                self._rpc("configure_pages", self._page_bytes)
+            # RPC payload limits apply only to byte copies.
+            start = 0
+            while start < len(keys):
+                end = min(
+                    start
+                    + (4096 if self._client.mapped is not None else self._batch_size),
+                    len(keys),
+                )
+                local = self._local_transfer(
+                    keys[start:end], job.chunk_ids[start:end], not job.is_promotion
+                )
+                if local is False:
+                    break
+                if local is True:
+                    transferred += end - start
+                    start = end
+                    continue
                 end = start + self._batch_size
                 batch = keys[start:end]
                 rows = job.chunk_ids[start:end]
@@ -301,6 +433,7 @@ class XavierOffloadTier(SecondaryTierManager):
                     if not all(published):
                         break
                 transferred += len(batch)
+                start += len(batch)
         except Exception:
             logger.warning("Xavier offload transfer failed", exc_info=True)
         return JobResult(
@@ -323,17 +456,34 @@ class XavierOffloadTier(SecondaryTierManager):
         return bool(self._jobs)
 
     def drain_jobs(self) -> None:
-        wait(self._jobs)
+        with self._gate:
+            jobs = list(self._jobs)
+        wait(jobs)
 
-    def _release_loop(self) -> None:
-        if self._loop is not None:
-            release_actor_loop(self._loop)
-            self._loop = None
+    def _release_loop(self, *, keep_ref: bool = False) -> None:
+        if not keep_ref:
+            self._client.ref = None
+            self._client.mapped = None
+        loop, self._client.loop = self._client.loop, None
+        if loop is not None:
+            release_actor_loop(loop)
 
     def shutdown(self) -> None:
-        self._lookup.shutdown()
-        self.drain_jobs()
-        self._executor.submit(self._release_loop).result()
-        self._executor.shutdown()
-        # Release the NumPy view before vLLM unmaps the primary cache.
-        del self._rows
+        with self._gate:
+            closing = self._closed
+            self._closed = True
+        if closing:
+            self._stopped.wait()
+            return
+        # Drain accepted lookups before releasing the transfer loop on
+        # its owning thread. Never hold the gate across a join or an RPC.
+        try:
+            try:
+                self._lookup.shutdown()
+            finally:
+                self._executor.submit(self._release_loop).result()
+        finally:
+            # Worker shutdown waits for the last CPU copy, even on failure.
+            self._executor.shutdown()
+            del self._rows
+            self._stopped.set()

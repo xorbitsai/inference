@@ -69,6 +69,14 @@ class ReasoningParser:
         self._end_token_ids = tuple(
             tokenizer.encode(self.reasoning_end_tag, add_special_tokens=False)
         )
+        if self.reasoning_start_tag == "<think:opensource>":
+            # Match prompt_opens_reasoning without decoding a long Hy4 prompt.
+            self._hy4_turn_ids = tuple(
+                tokenizer.encode("<｜hy_start:opensource｜>", add_special_tokens=False)
+            )
+            self._hy4_end_ids = tuple(
+                tokenizer.encode("<｜hy_end:opensource｜>", add_special_tokens=False)
+            )
         unknown = getattr(tokenizer, "unk_token_id", None)
         if (
             not self._start_token_ids
@@ -82,8 +90,10 @@ class ReasoningParser:
             )
 
     @staticmethod
-    def _last_token_marker(ids: Sequence[int], marker: Tuple[int, ...]) -> int:
-        for index in range(len(ids) - len(marker), -1, -1):
+    def _last_token_marker(
+        ids: Sequence[int], marker: Tuple[int, ...], *, after: int = -1
+    ) -> int:
+        for index in range(len(ids) - len(marker), after, -1):
             if all(ids[index + offset] == token for offset, token in enumerate(marker)):
                 return index
         return -1
@@ -91,6 +101,19 @@ class ReasoningParser:
     def is_reasoning_end(self, input_ids: Sequence[int]) -> bool:
         """Inspect the latest marker, including the generation prompt prefix."""
         start = self._last_token_marker(input_ids, self._start_token_ids)
+        if self.reasoning_start_tag == "<think:opensource>":
+            # A raw assistant prefill need not contain either thinking marker.
+            # Only boundaries after the last opening can close this block.
+            if start < 0:
+                return len(input_ids) > 0
+            return any(
+                self._last_token_marker(input_ids, marker, after=start) >= 0
+                for marker in (
+                    self._end_token_ids,
+                    self._hy4_turn_ids,
+                    self._hy4_end_ids,
+                )
+            )
         end = self._last_token_marker(input_ids, self._end_token_ids)
         return end >= 0 and end > start
 
@@ -130,6 +153,9 @@ class ReasoningParser:
         keep_tags: bool = False,
     ) -> ChatCompletionChunkDelta:
         """Split reasoning on complete markers, releasing unfinished text at the end."""
+        # A request can turn thinking on for a model without reasoning tags.
+        if not self.reasoning_end_tag:
+            return ChatCompletionChunkDelta(content=text)
         previous_text = previous_texts[-1]
         current_text = previous_texts[-1] = previous_text + text
         if self.reasoning_end_tag not in previous_text:
@@ -280,6 +306,8 @@ class ReasoningParser:
         """
         if not isinstance(model_output, str):
             model_output = model_output["text"]
+        if not self.reasoning_end_tag:
+            return None, model_output
         # DeepSeek R1 doesn't generate <think> now.
         # Thus we assume the reasoning content is always at the start.
         # Ref https://huggingface.co/deepseek-ai/DeepSeek-R1/commit/8a58a132790c9935686eb97f042afa8013451c9f
@@ -338,6 +366,8 @@ class ReasoningParser:
     def should_insert_start_tag(self) -> bool:
         from .core import chat_context_var
 
+        if self.reasoning_start_tag == "<think:opensource>":
+            return self.auto_insert_start_tag and self.check_content_parser()
         return self.auto_insert_start_tag or (
             self.reasoning_start_tag == "<think>"
             and chat_context_var.get({}).get("reasoning_content", False)
@@ -456,6 +486,8 @@ class ReasoningParser:
         async for chunk in chunks:
             for prepared in self._insert_start_tag(chunk, states):
                 yield prepared
+        for pending in self._flush_partial_starts(states):
+            yield pending
 
     def prepare_reasoning_content_sync(self, chunks: Iterator[CompletionChunk]):
         """Process the chunks from model output, check if the first chunk contains reasoning_start_tag,
@@ -481,7 +513,40 @@ class ReasoningParser:
 
         states: Dict[int, Dict[str, Any]] = {}
         for chunk in chunks:
+            # The sync converter treats top-level content as choice zero.
+            # Only fold it into the parser when a prefix is waiting for it.
+            content = cast(Optional[str], chunk.get("content"))
+            if not chunk.get("choices") and content is not None:
+                finish_reason = cast(Optional[str], chunk.get("finish_reason"))
+                if content and "pending" in states.get(0, {}):
+                    chunk = chunk.copy()
+                    chunk["choices"] = [
+                        CompletionChoice(
+                            index=0,
+                            text=content,
+                            logprobs=None,
+                            finish_reason=finish_reason,
+                        )
+                    ]
+                elif finish_reason is None:
+                    yield chunk
+                    continue
             yield from self._insert_start_tag(chunk, states)
+        yield from self._flush_partial_starts(states)
+
+    @staticmethod
+    def _flush_partial_starts(states: Dict[int, Dict[str, Any]]) -> Iterator[Any]:
+        """An incomplete opening tag at the end of a stream is ordinary text."""
+        for state in states.values():
+            if "pending" in state:
+                state["started"] = True
+                yield state.pop("pending")
+
+    def _has_reasoning_start_tag(self, text: str) -> bool:
+        # A literal tag in the answer or a tool argument does not count.
+        if self.reasoning_end_tag:
+            text = text.split(self.reasoning_end_tag, 1)[0]
+        return self.reasoning_start_tag in text
 
     def _insert_start_tag(
         self,
@@ -492,10 +557,19 @@ class ReasoningParser:
         whose first content has no start tag, then ``chunk`` itself. With
         n > 1 every sample starts its own message, and an engine can merge
         several samples into one chunk, so ``states`` keeps, per choice index,
-        whether that choice has started and the whitespace held back before
-        its first content."""
+        whether that choice has started, leading whitespace and any incomplete
+        opening tag."""
+        # A lazy Hy4 processor only knows the rendered prompt after the
+        # first next() call. Do not synthesize a tag for a closed prompt.
+        if (
+            self.reasoning_start_tag == "<think:opensource>"
+            and not self.should_insert_start_tag()
+        ):
+            return [chunk]
         prepared: List[Any] = []
         choices = cast(List[Dict[str, Any]], chunk.get("choices") or [])
+        if not choices:
+            prepared.extend(self._flush_partial_starts(states))
         for choice in choices:
             if not choice:
                 continue
@@ -510,40 +584,52 @@ class ReasoningParser:
             # standard completion chunks in choice["text"].
             target: Dict[str, Any]
             if is_delta:
-                delta = choice.get("delta")
-                if delta is None:
-                    continue
+                delta = choice.get("delta") or {}
                 assert isinstance(delta, dict)
                 target, key = delta, "content"
             else:
                 target, key = choice, "text"
             text = target.get(key)
+            finished = choice.get("finish_reason") is not None
             if not text:
+                if finished and "pending" in state:
+                    prepared.append(state.pop("pending"))
+                    state["started"] = True
+                    continue
                 logger.debug(
                     "[ReasoningParser] first chunk of choice %d has no content, waiting for next chunk",
                     index,
                 )
                 continue
+            if "pending" in state:
+                state.pop("pending")
+                text = target[key] = state.pop("prefix") + text
             if text.isspace():
                 # Whitespace can come before the start tag, so hold it
                 # back until a chunk shows whether the tag follows.
                 state["leading_space"] += text
                 target[key] = ""
                 continue
-            # If the first content of this choice doesn't contain the reasoning_start_tag
-            if self.reasoning_start_tag not in text:
+            if not self._has_reasoning_start_tag(text):
+                tag = f"{self.reasoning_start_tag}\n{state['leading_space']}"
+                create_chunk = (
+                    self._create_chat_completion_chunk
+                    if is_delta
+                    else self._create_completion_chunk
+                )
+                # The engine may emit the opening marker over several chunks.
+                # Hold only a possible prefix, keeping a fallback for EOF.
+                if not finished and self.reasoning_start_tag.startswith(text.lstrip()):
+                    state["prefix"] = text
+                    state["pending"] = create_chunk(chunk, tag + text, index)
+                    target[key] = ""
+                    continue
                 logger.debug(
                     "[ReasoningParser] inserting start tag chunk for choice %d, first content: %r",
                     index,
                     text,
                 )
-                tag = f"{self.reasoning_start_tag}\n{state['leading_space']}"
-                if is_delta:
-                    prepared.append(
-                        self._create_chat_completion_chunk(chunk, tag, index)
-                    )
-                else:
-                    prepared.append(self._create_completion_chunk(chunk, tag, index))
+                prepared.append(create_chunk(chunk, tag, index))
             state["started"] = True
         prepared.append(chunk)
         return prepared
@@ -576,14 +662,7 @@ class ReasoningParser:
             text = target.get(key)
             if not isinstance(text, str) or not text:
                 continue
-            # Only the reasoning can hold the start tag; a literal tag in the
-            # answer or a tool argument after the end tag does not count.
-            reasoning = (
-                text.split(self.reasoning_end_tag, 1)[0]
-                if self.reasoning_end_tag
-                else text
-            )
-            if self.reasoning_start_tag not in reasoning:
+            if not self._has_reasoning_start_tag(text):
                 logger.debug(
                     "[ReasoningParser] prepending start tag to choice %s, text: %r",
                     choice.get("index"),

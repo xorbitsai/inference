@@ -1,0 +1,7 @@
+apiVersion: 1
+providers:
+  - name: Xinference
+    type: file
+    folder: Xinference
+    options:
+      path: /etc/xinference/dashboards

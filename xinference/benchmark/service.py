@@ -213,9 +213,15 @@ class BenchmarkService:
                         self._save(job)
                     return await process.wait()
 
-                code = await asyncio.wait_for(
-                    collect(), timeout=BENCHMARK_TIMEOUT_SECONDS
-                )
+                try:
+                    code = await asyncio.wait_for(
+                        collect(), timeout=BENCHMARK_TIMEOUT_SECONDS
+                    )
+                except asyncio.TimeoutError:
+                    # str() of the timeout is empty, which hides the reason.
+                    raise RuntimeError(
+                        f"Benchmark timed out after {BENCHMARK_TIMEOUT_SECONDS} seconds"
+                    ) from None
                 if code:
                     raise RuntimeError(
                         job["logs"][-1]

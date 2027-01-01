@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import re
 from copy import deepcopy
 from typing import (
     TYPE_CHECKING,
@@ -31,6 +32,24 @@ if TYPE_CHECKING:
         ChatCompletionLogprob,
         ChatCompletionLogprobs,
     )
+
+
+def _optional_prefix(marker: str) -> str:
+    """A pattern for any incomplete start of ``marker``, or nothing."""
+    return f"(?:{'|'.join(re.escape(marker[:i]) for i in range(len(marker), 0, -1))})?"
+
+
+# gpt-oss can name a content type between the final channel and its message, as
+# in "<|channel|>final <|constrain|>json<|message|>" or
+# "<|channel|>final json<|message|>". Whitespace or "<|constrain|>" must separate the
+# two, so "finally" is not a final channel. The length limits keep other text flowing.
+_FINAL_HEADER = r"(?:<\|start\|>assistant)?<\|channel\|>final"
+_CONTENT_TYPE = r"(?:\s{1,8}|\s{0,8}<\|constrain\|>)[^<\n]{0,64}"
+_TYPED_FINAL_RE = re.compile(rf"{_FINAL_HEADER}{_CONTENT_TYPE}<\|message\|>")
+_PARTIAL_TYPED_FINAL_RE = re.compile(
+    rf"{_FINAL_HEADER}(?:{_CONTENT_TYPE}{_optional_prefix('<|message|>')}"
+    rf"|\s{{0,8}}{_optional_prefix('<|constrain|>')})\Z"
+)
 
 
 class HarmonyStreamParser:
@@ -104,6 +123,9 @@ class HarmonyStreamParser:
                 for marker, replacement in self._MARKERS
                 if self._marker_buffer.find(marker) >= 0
             ]
+            typed = _TYPED_FINAL_RE.search(self._marker_buffer)
+            if typed:
+                matches.append((typed.start(), typed.group(), self._RAW_FINAL_MARKER))
             if matches:
                 position, marker, replacement = min(
                     matches, key=lambda item: (item[0], -len(item[1]))
@@ -125,6 +147,9 @@ class HarmonyStreamParser:
                 for width in range(1, min(len(marker), len(self._marker_buffer)) + 1):
                     if self._marker_buffer.endswith(marker[:width]):
                         safe_length = min(safe_length, len(self._marker_buffer) - width)
+            partial = _PARTIAL_TYPED_FINAL_RE.search(self._marker_buffer)
+            if partial:
+                safe_length = min(safe_length, partial.start())
             if safe_length == 0:
                 break
             normalized.append(self._marker_buffer[:safe_length])

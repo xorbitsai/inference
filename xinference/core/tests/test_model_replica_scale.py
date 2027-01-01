@@ -2937,8 +2937,18 @@ async def test_scale_up_recommits_xavier_service_after_launch_or_rollback(failur
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("flag", ["autoscaling_lmcache", "native_scale_in"])
-@pytest.mark.parametrize("engine,other", [("vLLM", "SGLang"), ("SGLang", "vLLM")])
+@pytest.mark.parametrize(
+    "flag,engine,other",
+    [
+        ("autoscaling_lmcache", "vLLM", "SGLang"),
+        ("autoscaling_lmcache", "SGLang", "vLLM"),
+        ("native_scale_in", "vLLM", "SGLang"),
+        ("native_scale_in", "SGLang", "vLLM"),
+        ("native_scale_in", "TRT-LLM", "vLLM"),
+        ("native_scale_in", "MLX", "vLLM"),
+        ("autoscaling_lmcache", "TRT-LLM", "vLLM"),
+    ],
+)
 async def test_scale_up_reuses_the_deployments_cache_actor(flag, engine, other):
     cache_config = {"address": "old:9876", "uid": b"cache", "capacity_bytes": 1024}
     original = {

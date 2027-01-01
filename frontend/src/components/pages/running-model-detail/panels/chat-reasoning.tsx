@@ -47,12 +47,18 @@ export function ReasoningEffortInput({
   capability,
   error,
   disabled,
+  placeholder,
+  'aria-label': ariaLabel,
+  'aria-labelledby': ariaLabelledBy,
 }: {
   value?: string | number;
   onChange?: (value: string | number | undefined) => void;
   capability: ReasoningEffortCapability;
   error?: boolean;
   disabled?: boolean;
+  placeholder?: string;
+  'aria-label'?: string;
+  'aria-labelledby'?: string;
 }) {
   const { t } = useI18n();
   const [custom, setCustom] = useState(false);
@@ -68,8 +74,10 @@ export function ReasoningEffortInput({
   return (
     <div className="space-y-2">
       <Select
+        aria-label={ariaLabel}
+        aria-labelledby={ariaLabelledBy}
         value={numeric ? customValue : value || defaultValue}
-        placeholder={t('runningModels.detail.reasoningEffortDefault')}
+        placeholder={placeholder || t('runningModels.detail.reasoningEffortDefault')}
         error={error}
         disabled={disabled}
         allowClear={false}

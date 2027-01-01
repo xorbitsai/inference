@@ -35,18 +35,26 @@ msgstr ""
 "``Authorization: Bearer <API_KEY>`` を送信し、モデル権限と ``models:read`` "
 "スコープが適用されます。これは Xinference 独自のプロトコルであり、OpenAI Realtime API ではありません。"
 
-#: user_guide/realtime.rst:8
+#: user_guide/realtime.rst:10
 msgid ""
-"The initial adapter is opt-in segmental transcription for PyTorch ``Fun-ASR-"
-"Nano-2512``. Launch with ``realtime=True`` and a FunASR version providing "
-"``DynamicStreamingVAD``. It reuses loaded ASR and FSMN VAD weights; it does "
-"not load vLLM or promise incremental acoustic encoding. Other instances "
-"remain unchanged."
+"For segmental transcription on PyTorch, launch ``Fun-ASR-Nano-2512`` or "
+"``Fun-ASR-MLT-Nano-2512`` with ``realtime=True``. Both reuse the loaded "
+"ASR and FSMN VAD weights without vLLM. The model environment needs FunASR "
+"with ``DynamicStreamingVAD``."
 msgstr ""
-"最初のアダプターは PyTorch ``Fun-ASR-Nano-2512`` "
-"の明示的に有効化する分割文字起こしです。``realtime=True`` で起動し、``DynamicStreamingVAD`` を提供する "
-"FunASR を使用します。既存の ASR と FSMN VAD の重みを再利用し、vLLM "
-"をロードせず、音響エンコードの完全な増分処理は保証しません。他のインスタンスは変更されません。"
+"PyTorch で音声を区間ごとに文字起こしするには、``Fun-ASR-Nano-2512`` または "
+"``Fun-ASR-MLT-Nano-2512`` を ``realtime=True`` で起動します。どちらも vLLM "
+"を使わず、読み込み済みの ASR と FSMN VAD の重みを再利用します。モデルの実行環境には ``DynamicStreamingVAD`` "
+"を備えた FunASR が必要です。"
+
+#: user_guide/realtime.rst:24
+msgid ""
+"For MLT-Nano, omit ``--model-engine``. This command uses the worker's "
+"FunASR installation. Set ``language`` to ``auto`` in the session to "
+"transcribe without a language hint."
+msgstr ""
+"MLT-Nano では ``--model-engine`` を省略します。このコマンドはワーカーにインストール済みの FunASR "
+"を使います。言語を指定せずに文字起こしするには、セッションの ``language`` を ``auto`` に設定します。"
 
 #: user_guide/realtime.rst:22
 msgid ""

@@ -57,8 +57,11 @@ class MeloTTSModel:
 
         import nltk
 
-        # English language requires download averaged_perceptron_tagger_eng
-        nltk.download("averaged_perceptron_tagger_eng")
+        # Avoid fetching the remote NLTK index when the tagger is installed.
+        try:
+            nltk.data.find("taggers/averaged_perceptron_tagger_eng/")
+        except LookupError:
+            nltk.download("averaged_perceptron_tagger_eng")
 
         # The yaml config loaded from model has hard-coded the import paths. please refer to: load_hyperpyyaml
         sys.path.insert(0, os.path.join(os.path.dirname(__file__), "../../thirdparty"))
@@ -96,7 +99,7 @@ class MeloTTSModel:
         from .utils import apply_audio_seed, encode_soundfile_audio
 
         if stream:
-            raise Exception("MeloTTS does not support stream mode.")
+            raise InvalidModelRequestError("MeloTTS does not support stream mode.")
         apply_audio_seed(kwargs)
         assert self._model is not None
         speaker_ids = self._model.hps.data.spk2id

@@ -33,7 +33,8 @@ import pytest_asyncio
 import xoscar as xo
 from xoscar import MainActorPoolType, create_actor_pool, get_pool_config
 
-from ...model.core import VirtualEnvSettings
+from ...model.core import OnlineVirtualEnvRecipe, VirtualEnvSettings
+from ...types import LoRA, PeftModelConfig
 from .. import supervisor as supervisor_module
 from .. import system_settings_store as system_settings_store_module
 from .. import worker as worker_module
@@ -1410,11 +1411,7 @@ def test_prepare_virtual_env_vllm_request_find_links_are_isolated(
     [
         ("Transformers", "transformers>=5.25.0"),
         ("vLLM", "vllm==0.35.0"),
-        (
-            "SGLang",
-            "sglang @ https://github.com/sgl-project/sglang/archive/"
-            "2b71d22d6a0acd96b045d87c8e71de2c1cc9a4a7.zip#subdirectory=python",
-        ),
+        ("SGLang", "sglang==1.0.1"),
     ],
     ids=["transformers", "vllm", "sglang"],
 )
@@ -1440,16 +1437,14 @@ def test_prepare_minicpm5_virtual_env_engine_sources(
     monkeypatch.setattr(
         worker_module, "XINFERENCE_VIRTUAL_ENV_OFFLINE_INSTALL", offline
     )
-    monkeypatch.setattr(
-        worker_module,
-        "get_pip_config_args",
-        lambda: (
-            {"index_url": index_url, "find_links": [str(inherited_wheels)]}
-            if index_url
-            else {}
-        ),
-    )
-    monkeypatch.setattr("xoscar.virtualenv.platform.get_cuda_version", lambda: "13.2")
+    pip_config = {}
+    if index_url:
+        pip_config = {"index_url": index_url, "find_links": [str(inherited_wheels)]}
+    if offline:
+        # The bundled pip.conf overrides the engine's public CUDA index too.
+        pip_config["extra_index_url"] = index_url
+    monkeypatch.setattr(worker_module, "get_pip_config_args", lambda: pip_config)
+    monkeypatch.setattr("xoscar.virtualenv.platform.get_cuda_version", lambda: "13.0")
     monkeypatch.setattr(WorkerActor, "_is_cuda_device_available", lambda: False)
 
     manager = DummyVirtualEnvManager()
@@ -1462,47 +1457,37 @@ def test_prepare_minicpm5_virtual_env_engine_sources(
         "virtual_env_find_links": [str(source_dir)],
     }
 
-    if offline and engine != "Transformers":
-        with pytest.raises(ValueError, match="requires online installation") as error:
-            WorkerActor._prepare_virtual_env(manager, settings, None, **launch_kwargs)
+    WorkerActor._prepare_virtual_env(manager, settings, None, **launch_kwargs)
 
-        reason = original_settings["online_only_engines"][engine.lower()]["reason"]
-        assert model_name in str(error.value)
-        assert engine.lower() in str(error.value).lower()
-        assert reason in str(error.value)
-        assert manager.calls == []
-    else:
-        WorkerActor._prepare_virtual_env(manager, settings, None, **launch_kwargs)
-
-        [(packages, kwargs)] = manager.calls
-        assert package in packages
-        assert kwargs["index_url"] == index_url
-        assert "online_only_engines" not in kwargs
-        expected_find_links = [str(source_dir.resolve())]
-        if index_url:
-            expected_find_links.append(str(inherited_wheels))
-        assert sorted(kwargs["find_links"]) == sorted(expected_find_links)
-
+    [(packages, kwargs)] = manager.calls
+    assert package in packages
+    assert kwargs["index_url"] == index_url
+    if offline:
+        assert kwargs["extra_index_url"] == index_url
+    assert "online_only_engines" not in kwargs
+    expected_find_links = [str(source_dir.resolve())]
+    if index_url:
+        expected_find_links.append(str(inherited_wheels))
+    assert sorted(kwargs["find_links"]) == sorted(expected_find_links)
     assert settings.dict() == original_settings
 
 
 @pytest.mark.parametrize("engine", ["vLLM", "SGLang"])
-@pytest.mark.parametrize("replace_engine", [True, False])
-def test_prepare_minicpm5_virtual_env_offline_named_wheel(
-    tmp_path, monkeypatch, engine, replace_engine
+@pytest.mark.parametrize("override", ["engine", "unrelated", None])
+def test_prepare_virtual_env_online_only_engine_named_wheel(
+    tmp_path, monkeypatch, engine, override
 ):
-    from ...model.llm.llm_family import match_llm
-
-    model_name = "MiniCPM5-15B-A2.5B"
-    family = match_llm(model_name, "pytorch", 15, "none", "modelscope")
-    assert family is not None
-    assert family.virtualenv is not None
+    model_name = "online-only-model"
+    reason = "The nightly wheel is unavailable in the mirror."
+    requirement = f"{engine.lower()}==1.0.0.dev1"
     private_index = "http://xinference-pypiserver:8080/simple"
-    monkeypatch.setattr(worker_module, "XINFERENCE_VIRTUAL_ENV_OFFLINE_INSTALL", True)
-    monkeypatch.setattr(
-        worker_module, "get_pip_config_args", lambda: {"index_url": private_index}
+    settings = VirtualEnvSettings(
+        packages=[requirement],
+        online_only_engines={engine.lower(): OnlineVirtualEnvRecipe(reason=reason)},
+        inherit_pip_config=False,
+        index_url=private_index,
     )
-    monkeypatch.setattr("xoscar.virtualenv.platform.get_cuda_version", lambda: "13.2")
+    monkeypatch.setattr(worker_module, "XINFERENCE_VIRTUAL_ENV_OFFLINE_INSTALL", True)
     monkeypatch.setattr(WorkerActor, "_is_cuda_device_available", lambda: False)
     monkeypatch.setattr(
         "xinference.core.virtual_env_manager.XINFERENCE_VIRTUAL_ENV_FIND_LINKS_ALLOWED_ROOTS",
@@ -1511,36 +1496,36 @@ def test_prepare_minicpm5_virtual_env_offline_named_wheel(
 
     wheel_dir = tmp_path / "wheels"
     wheel_dir.mkdir()
-    package = engine.lower() if replace_engine else "unrelated"
-    wheel = wheel_dir / f"{package}-1.0.0-py3-none-any.whl"
-    wheel.touch()
-    replacement = f"{package} @ {wheel.as_uri()}"
+    overrides = []
+    if override:
+        package = engine.lower() if override == "engine" else override
+        wheel = wheel_dir / f"{package}-1.0.0-py3-none-any.whl"
+        wheel.touch()
+        overrides.append(f"{package} @ {wheel.as_uri()}")
     manager = DummyVirtualEnvManager()
     manager.env_path = str(tmp_path / "venv")
     launch_kwargs = {
         "model_engine": engine,
         "model_name": model_name,
-        "architectures": family.architectures,
-        "model_format": "pytorch",
         "virtual_env_find_links": [str(wheel_dir)],
     }
 
-    if not replace_engine:
-        with pytest.raises(ValueError, match="requires online installation"):
+    if override != "engine":
+        with pytest.raises(ValueError, match="requires online installation") as error:
             WorkerActor._prepare_virtual_env(
-                manager, family.virtualenv, [replacement], **launch_kwargs
+                manager, settings, overrides, **launch_kwargs
             )
+        assert model_name in str(error.value)
+        assert engine.lower() in str(error.value).lower()
+        assert reason in str(error.value)
         assert manager.calls == []
         return
 
-    WorkerActor._prepare_virtual_env(
-        manager, family.virtualenv, [replacement], **launch_kwargs
-    )
+    WorkerActor._prepare_virtual_env(manager, settings, overrides, **launch_kwargs)
 
     [(packages, kwargs)] = manager.calls
-    assert replacement in packages
-    assert "vllm==0.35.0" not in packages
-    assert all("github.com/sgl-project" not in spec for spec in packages)
+    assert overrides[0] in packages
+    assert requirement not in packages
     assert kwargs["index_url"] == private_index
     assert kwargs["find_links"] == [str(wheel_dir.resolve())]
 
@@ -1559,6 +1544,41 @@ def test_jina_v3_allocator_env_is_persisted_for_recovery(monkeypatch):
 
     assert envs == {"PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True"}
     assert launch_args["envs"] == envs
+
+
+@pytest.mark.asyncio
+async def test_lora_settings_are_persisted_for_recovery(tmp_path):
+    class _Worker:
+        _load_persisted_launch_args = WorkerActor._load_persisted_launch_args
+        _persist_launch_args = WorkerActor._persist_launch_args
+
+        def __init__(self, launch_args):
+            self.address = "worker-1"
+            self._model_uid_to_launch_args = launch_args
+            self._pending_recovery_launch_args = {}
+            self._supervisor_ref = AsyncMock()
+            self.get_supervisor_ref = AsyncMock()
+            self.launch_builtin_model = AsyncMock()
+            self.wait_for_load = AsyncMock()
+
+        def _get_recovery_file_path(self):
+            return str(tmp_path / "models.json")
+
+    config = PeftModelConfig(
+        [LoRA("style", "/loras/style", lora_scale=0.5)],
+        image_lora_fuse_kwargs={"lora_scale": 0.8},
+    )
+    uid = "model-a-rep0"
+    launch_args = {"model_uid": uid, "model_name": "demo", "peft_model_config": config}
+    _Worker({uid: launch_args})._persist_launch_args()
+
+    restarted = _Worker({})
+    await WorkerActor._try_recover_models(restarted)
+
+    restarted.launch_builtin_model.assert_awaited_once()
+    recovered = restarted.launch_builtin_model.await_args.kwargs["peft_model_config"]
+    assert isinstance(recovered, PeftModelConfig)
+    assert recovered.to_dict() == config.to_dict()
 
 
 @pytest.mark.asyncio
@@ -3214,7 +3234,57 @@ def test_prepare_virtual_env_jina_flash_attn_uses_dedicated_hook_and_fingerprint
     assert os.path.exists(os.path.join(manager.env_path, ".xinference_setup_done"))
 
 
-def test_prepare_virtual_env_non_jina_keeps_flash_attn_in_regular_install(
+@pytest.mark.parametrize("engine", ["PyTorch", "SGLang"])
+def test_prepare_virtual_env_groovamusic_routes_only_sglang_flash_attn_to_hook(
+    tmp_path, monkeypatch, engine
+):
+    from xinference.core import virtual_env_manager
+
+    manager = DummyVirtualEnvManager()
+    manager.env_path = str(tmp_path / "groovamusic-venv")
+    os.makedirs(manager.env_path)
+    install_order = []
+    install = manager.install_packages
+
+    def install_packages(packages, **kwargs):
+        install_order.append("regular")
+        install(packages, **kwargs)
+
+    def install_wheel(model_name, packages, venv_manager, conf, cuda, **kwargs):
+        install_order.append("wheel")
+        assert model_name == "GroovaMusic"
+        assert venv_manager is manager
+        assert conf["find_links"] == ["/wheels/groovamusic"]
+        assert packages == (["flash-attn==2.8.3.post1"] if engine == "SGLang" else [])
+        assert cuda == (engine == "SGLang")
+
+    monkeypatch.setattr(manager, "install_packages", install_packages)
+    monkeypatch.setattr(
+        virtual_env_manager, "apply_flash_attn_wheel_post_install", install_wheel
+    )
+    monkeypatch.setattr(
+        WorkerActor, "_is_cuda_device_available", staticmethod(lambda: True)
+    )
+
+    WorkerActor._prepare_virtual_env(
+        manager,
+        VirtualEnvSettings(
+            packages=["pkgA==1.0.0", 'flash-attn==2.8.3.post1 ; #engine# == "SGLang"'],
+            inherit_pip_config=False,
+            find_links=["/wheels/groovamusic"],
+        ),
+        None,
+        model_engine=engine,
+        model_name="GroovaMusic",
+        model_format="pytorch",
+    )
+
+    assert "pkgA==1.0.0" in manager.calls[0][0]
+    assert not any(package.startswith("flash-attn") for package in manager.calls[0][0])
+    assert install_order == ["regular", "wheel"]
+
+
+def test_prepare_virtual_env_other_model_keeps_flash_attn_in_regular_install(
     tmp_path, monkeypatch
 ):
     import xinference.core.virtual_env_manager as virtual_env_manager_module

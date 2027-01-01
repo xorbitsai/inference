@@ -5,8 +5,9 @@ import asyncio
 import copy
 import json
 import sys
+from functools import partial
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -63,13 +64,16 @@ class Engine:
         self.requests = []
         self.tokenizer = SimpleNamespace(
             encode=lambda prompt, **kwargs: list(range(len(prompt))),
+            all_special_tokens=["DEFAULT"],
             chat_template="template",
             apply_chat_template=lambda messages, **kwargs: "hi",
         )
 
     def generate_async(self, tokens, params, streaming):
         self.tokens, self.params = tokens, params
-        request = Request(getattr(self, "fragments", ("ab", "c")))
+        self.streaming = streaming
+        fragments = getattr(self, "fragments", ("ab", "c"))
+        request = Request(fragments if streaming else ("".join(fragments),))
         self.requests.append(request)
         return request
 
@@ -97,7 +101,12 @@ def model(monkeypatch):
     monkeypatch.setitem(
         sys.modules,
         "tensorrt_llm",
-        SimpleNamespace(LLM=Engine, SamplingParams=SimpleNamespace),
+        SimpleNamespace(
+            LLM=Engine,
+            SamplingParams=partial(
+                SimpleNamespace, ignore_eos=False, skip_special_tokens=True
+            ),
+        ),
     )
     monkeypatch.setattr("importlib.metadata.version", lambda name: "1.2.1")
     family = SimpleNamespace(
@@ -118,6 +127,72 @@ def model(monkeypatch):
     result.load()
     yield result
     result.stop()
+
+
+@pytest.mark.parametrize(
+    "options,limit",
+    [
+        ({}, 128),
+        ({"max_batch_size": 33}, 33),
+        ({"max_batch_size": 40}, 40),
+        ({"max_batch_size": 63}, 63),
+        ({"max_num_tokens": 73}, 73),
+        ({"max_batch_size": 256, "max_num_tokens": 512}, 128),
+    ],
+)
+def test_ordinary_decode_graph_coverage(model, options, limit):
+    model.stop()
+    model._model_config.update(options)
+    model.load()
+    graphs = model._engine.kwargs["cuda_graph_config"]
+    sizes = graphs["batch_sizes"]
+    assert graphs["enable_padding"] is True
+    assert sizes == sorted(set(sizes))
+    assert sizes[:32] == list(range(1, 33))
+    assert sizes[-1] == limit
+    for batch in range(33, limit + 1):
+        padded = next(size for size in sizes if size >= batch)
+        assert padded == min((batch + 7) // 8 * 8, limit)
+    assert "cuda_graph_config" not in model._model_config
+
+
+@pytest.mark.parametrize("graphs", [None, {}, {"batch_sizes": [1, 4, 16]}])
+def test_explicit_decode_graph_config_wins(model, graphs):
+    model.stop()
+    model._model_config["cuda_graph_config"] = graphs
+    model.load()
+    assert model._engine.kwargs["cuda_graph_config"] == graphs
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"max_batch_size": 32},
+        {"max_num_tokens": 16},
+        {"max_batch_size": "invalid"},
+        {"max_beam_width": 2},
+        {"torch_compile_config": {}},
+        {"sparse_attention_config": {}},
+        {"cache_transceiver_config": {}},
+        {"attn_backend": "FLASHINFER"},
+        {"sampler_type": "TRTLLMSampler"},
+        {"kv_connector_config": {"connector": "lmcache-mp"}},
+    ],
+)
+def test_decode_graph_defaults_leave_other_execution_modes_alone(model, options):
+    model.stop()
+    model._model_config.update(options)
+    model.load()
+    assert "cuda_graph_config" not in model._engine.kwargs
+
+
+@pytest.mark.parametrize("version", ["1.3.0rc24", "1.4.0rc3"])
+def test_newer_runtimes_keep_native_graph_defaults(model, monkeypatch, version):
+    model.stop()
+    monkeypatch.setattr("importlib.metadata.version", lambda name: version)
+    model._model_config["tensor_parallel_size"] = 1
+    model.load()
+    assert "cuda_graph_config" not in model._engine.kwargs
 
 
 @pytest.mark.parametrize("as_json", [False, True])
@@ -158,6 +233,61 @@ def test_explicit_connector_cannot_replace_managed_transport(model, managed_conf
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("flag", ["native_scale_in", "autoscaling_lmcache"])
+async def test_replica_handoff_config_and_idle_guard(model, monkeypatch, flag):
+    from .....core.model import ModelActor
+    from .. import scale_in, xavier
+
+    model.stop()
+    model.model_family.to_description = dict
+    cache = {"address": "worker:123", "uid": b"cache"}
+    if flag == "autoscaling_lmcache":
+        cache["read_timeout"] = 12.0
+    original = dict(cache)
+    ModelActor(
+        "supervisor",
+        "worker",
+        model,
+        "tiny-rep0",
+        xavier_config=dict(
+            cpu_prefix_cache=cache, scale_in_path="/tmp/launch", **{flag: True}
+        ),
+        replica_admission=dict(
+            concurrency_per_replica=2, queue_capacity=4, queue_timeout_ms=1000
+        ),
+    )
+    expected = dict(cache, uid="cache", scale_in_path="/tmp/launch")
+    assert model._model_config["_xavier_cache_config"] == expected
+    assert cache == original
+    preserve = AsyncMock()
+    monkeypatch.setattr(scale_in, "preserve", preserve)
+    with pytest.raises(RuntimeError, match="not idle"):
+        await model.preserve_replica_prefix_cache("lease")
+
+    monkeypatch.setattr(xavier, "configure_xavier", Mock())
+    model.load()
+    model._retiring_requests["cancelled"] = Request()
+    with pytest.raises(RuntimeError, match="not idle"):
+        await model.preserve_replica_prefix_cache("lease")
+    preserve.assert_not_awaited()
+    model._retiring_requests["cancelled"].finished = True
+    await model.preserve_replica_prefix_cache("lease")
+    preserve.assert_awaited_once_with(expected, "lease")
+
+
+@pytest.mark.parametrize("transport", ["_xavier_cache_config", "_nixl_config"])
+def test_replica_handoff_rejects_other_transports(model, transport):
+    with pytest.raises(ValueError, match="shared Xavier"):
+        model.set_xavier_config({})
+    model._model_config[transport] = {"uid": "existing"}
+    if transport == "_xavier_cache_config":
+        with pytest.raises(ValueError, match="shared Xavier"):
+            model.set_xavier_config({"native_scale_in": True})
+    with pytest.raises(ValueError, match="ordinary replicas"):
+        model.enable_engine_load_reporting()
+
+
+@pytest.mark.asyncio
 async def test_stream_is_incremental_and_usage_keeps_last_token(model):
     stream = await model.async_generate(
         "hi",
@@ -172,6 +302,7 @@ async def test_stream_is_incremental_and_usage_keeps_last_token(model):
     assert not model._engine.requests  # An unstarted/closed stream allocates nothing.
     first = await anext(stream)
     request = model._engine.requests[0]
+    assert model._engine.streaming is True
     assert not request.finished
     assert first["choices"][0]["text"] == "ab"
     rest = [chunk async for chunk in stream]
@@ -301,10 +432,54 @@ async def test_late_stream_close_does_not_abort_a_shutdown_executor(model, monke
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "stop,expected_streaming",
+    [
+        (None, False),
+        ([], False),
+        ("DEFAULT", False),
+        ("ari", True),
+        (["DEFAULT", " Paris."], True),
+    ],
+)
+async def test_nonstream_preserves_text_stop_matching(model, stop, expected_streaming):
+    result = await model.async_generate("hi", {"stream": False, "stop": stop})
+    assert model._engine.streaming is expected_streaming
+    assert model._engine.params.stop == stop
+    assert result["choices"][0]["text"] == "abc"
+    assert result["usage"]["completion_tokens"] == 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("skip_special_tokens", [False, True])
+async def test_ignore_eos_keeps_visible_special_stops(model, skip_special_tokens):
+    await model.async_generate(
+        "hi", {"ignore_eos": True, "skip_special_tokens": skip_special_tokens}
+    )
+    assert model._engine.streaming is (not skip_special_tokens)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("decoded", ["ab", "ab\ufffd"])
+async def test_nonstream_length_limit_preserves_incremental_utf8(model, decoded):
+    model._engine.fragments = ("ab", "\ufffd")
+    decode = model._tokenizer.decode_incrementally = Mock(return_value=(decoded, {}))
+    result = await model.async_generate("hi", {"skip_special_tokens": False})
+    assert model._engine.streaming is False
+    assert result["choices"][0]["text"] == decoded
+    assert result["usage"]["completion_tokens"] == 3
+    decode.assert_called_once_with(
+        [0, 1, 2], flush=True, skip_special_tokens=False, stream_interval=1
+    )
+
+
+@pytest.mark.asyncio
 async def test_nonstream_clamps_to_context_without_mutating_input(model):
     config = {"max_tokens": 100, "temperature": 0.5}
     result = await model.async_generate("hi", config)
+    assert model._engine.streaming is False
     assert result["choices"][0]["text"] == "abc"
+    assert result["choices"][0]["finish_reason"] == "length"
     assert result["usage"]["completion_tokens"] == 3
     assert model._engine.params.max_tokens == 30
     assert config["max_tokens"] == 100
@@ -332,10 +507,12 @@ async def test_unsupported_request_fails_before_submission(model, config):
 @pytest.mark.asyncio
 async def test_chat_and_chat_stream_use_shared_conversion(model):
     messages = [{"role": "user", "content": "hello"}]
-    result = await model.async_chat(messages)
+    result = await model.async_chat(messages, {"stream": False})
+    assert model._engine.streaming is False
     assert result["choices"][0]["message"]["content"] == "abc"
     stream = await model.async_chat(messages, {"stream": True})
     chunks = [chunk async for chunk in stream]
+    assert model._engine.streaming is True
     assert "".join(c["choices"][0]["delta"].get("content", "") for c in chunks) == "abc"
     with pytest.raises(ValueError, match="plain text"):
         await model.async_chat([{"role": "user", "content": [{"type": "image_url"}]}])
@@ -374,6 +551,7 @@ def test_draft_target_launch_options(model, depth, expected):
     model.stop()
     model.load()
     options = model._engine.kwargs
+    assert "cuda_graph_config" not in options
     assert vars(options["speculative_config"]) == {
         "decoding_type": "DraftTarget",
         "speculative_model": "/draft",
@@ -414,6 +592,7 @@ def test_explicit_speculation_wins_and_engine_cannot_mutate_launch_config(
 
     def create(**kwargs):
         assert vars(kwargs["speculative_config"]) == native
+        assert "cuda_graph_config" not in kwargs
         assert kwargs["disable_overlap_scheduler"] is False
         assert "draft_model_path" not in kwargs
         assert "num_speculative_tokens" not in kwargs
@@ -946,7 +1125,10 @@ async def test_prefill_before_native_submission_and_cache_isolation(model, monke
         with pytest.raises(asyncio.CancelledError):
             await task
         assert not model._engine.requests
-        await model.async_generate("ok")
+        result = await model.async_generate("ok", {"cache_salt": "short"})
+        assert model._engine.streaming is False
+        assert model._engine.salt == "short"
+        assert result["usage"]["prompt_tokens_details"] == {"cached_tokens": 1}
     stream = await model.async_generate(
         "abcdefgh", {"stream": True, "cache_salt": "private"}, "long"
     )

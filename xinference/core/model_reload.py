@@ -76,8 +76,9 @@ async def _reload_gpu_indices(worker: Any, replica_uid: str) -> Optional[Set[int
         return None
 
 
-async def _preflight_replica_environments(
+async def _preflight_replica_replacements(
     targets: List[Tuple[str, Any]],
+    capacity_patches: List[Optional[Dict[str, Any]]],
     replacing: List[bool],
     replicas: List[Dict[str, Any]],
     python_executable: Optional[str],
@@ -86,24 +87,32 @@ async def _preflight_replica_environments(
     # without starting a process per colocated replica at the same time.
     locks: Dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
 
-    async def probe(uid: str, worker: Any) -> Optional[str]:
+    async def probe(index: int) -> Optional[str]:
+        uid, worker = targets[index]
         async with locks[worker.address]:
             try:
-                await worker.preflight_model_reload(uid, python_executable)
+                # None requests only the environment probe. An empty patch still
+                # checks memory for an interpreter-only replacement.
+                await worker.preflight_model_reload(
+                    uid, python_executable, patch=capacity_patches[index]
+                )
             except asyncio.TimeoutError:
-                return "Replacement environment check timed out"
+                return "Replica reload preflight timed out"
             except Exception as exc:
                 reason = str(exc) or type(exc).__name__
-                if (
+                if "preflight_model_reload" in reason and (
                     isinstance(exc, AttributeError)
-                    and "preflight_model_reload" in reason
+                    or (
+                        isinstance(exc, TypeError)
+                        and "unexpected keyword argument 'patch'" in reason
+                    )
                 ):
-                    return "Upgrade the Worker to support replica environment checks"
+                    return "Upgrade the Worker to support replica environment and GPU memory checks"
                 return reason
         return None
 
     indices = [i for i, replace in enumerate(replacing) if replace]
-    errors = await asyncio.gather(*(probe(*targets[i]) for i in indices))
+    errors = await asyncio.gather(*(probe(i) for i in indices))
     for i, error in zip(indices, errors):
         if error:
             replicas[i].update(status="error", stage="error", error=error)
@@ -538,9 +547,18 @@ class ModelReloadMixin:
                     if len(targets) > 1 and any(replacing):
                         if self._get_reload_targets(model_uid) != targets:
                             raise ValueError("Model placement changed during reload")
-                        # Capacity still depends on retirement and is checked at launch.
-                        await _preflight_replica_environments(
-                            targets, replacing, status["replicas"], python_executable
+                        # Dependent replicas get their capacity check at launch,
+                        # after their predecessors release the shared resources.
+                        capacity_patches = [
+                            None if waits else patch
+                            for patch, waits in zip(patches, retirement_waits)
+                        ]
+                        await _preflight_replica_replacements(
+                            targets,
+                            capacity_patches,
+                            replacing,
+                            status["replicas"],
+                            python_executable,
                         )
                         if has_failed_replica():
                             return

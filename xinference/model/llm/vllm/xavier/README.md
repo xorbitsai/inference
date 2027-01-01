@@ -91,7 +91,9 @@ The TP host snapshot path stages rows on each worker so its actor does not wait 
 
 A worker releases only its shard of a read lease; the lease is released once every shard has, and the scheduler still releases it when the request finishes. Each rank has its own same-host receive buffer. A peer on the same host writes the requested rows into that buffer itself, on a thread, so the ranks of a replica read in parallel. Peers that cannot attach the buffer, for example on another host, send over Gloo; Gloo pairs sends and receives between two ranks in order, so those reads are serialized per peer.
 
-Only cache groups that vLLM marks prefix-cacheable are stored and loaded. Per-request state, such as DeepSeek-V4.1 compressor ring buffers and replayed sliding windows, is neither content-addressed nor block-aligned; vLLM rebuilds it by replaying the tail of the hit. The scheduler may accept fewer tokens than offered when it aligns a hit; only blocks inside the accepted range are loaded. With TP>1 or multimodal models all shared groups must use one block size, and models that mix block sizes are rejected. Layers that alias another layer's cache tensor are transferred once.
+Only cache groups that vLLM marks prefix-cacheable are stored and loaded. Per-request state, such as DeepSeek-V4.1 compressor ring buffers and replayed sliding windows, is neither content-addressed nor block-aligned; vLLM rebuilds it by replaying the tail of the hit. The scheduler may accept fewer tokens than offered when it aligns a hit; only blocks inside the accepted range are loaded. Shared groups must use the same block size when TP or PP exceeds one or inputs are multimodal. On vLLM 0.35 and 0.36, this rule also applies to single-GPU text models with prefix-cacheable sliding windows. Layers that alias another layer's cache tensor are transferred once.
+
+On vLLM 0.35 and 0.36, prefix-cacheable sliding windows require Xavier CPU snapshots on ordinary replicas (`hybrid` role). Omit `xavier_gpu_cache_bytes`. You can also set it to `0` for a single replica or when TP or PP exceeds 1. Xavier rejects P/D roles, positive GPU budgets and `0` on multiple unsharded replicas at launch. In this CPU snapshot mode, Xavier skips a sliding-window snapshot position if any shared group has already evicted its block.
 
 Blocks covering multimodal placeholders add each overlapping item's identifier and block-relative offset to the content key, as vLLM's own block hashes do. Placeholder tokens alone would make different images share a key.
 
@@ -243,3 +245,42 @@ Native NIXL's GDN support landed in vLLM PR #41869 and is included in
 vLLM 0.22.0. Stock vLLM 0.21.0 rejects GDN in its convolution-state transfer
 setup. The native leg of the regression requires 0.22.0 or newer; Xavier's
 custom handoff continues to support 0.21.0.
+
+### Hybrid CPU prefix sharing
+
+For ordinary hybrid replicas using a native CPU budget, vLLM owns the
+attention chunks and the corresponding recurrent checkpoints. On Linux the
+cache actor maps an anonymous file in `/dev/shm` sized for the budget.
+It backs the header and one page at startup. New writes reserve additional
+pages before assigning slots. A failed allocation leaves existing mappings
+intact and limits writes to the slots already backed. The high-water mark
+persists until teardown. `reserved_bytes` excludes the header.
+Replicas that can map it copy directly between shared slots and vLLM's
+private CPU staging rows. Remote replicas still use byte RPCs against the
+same store. If initial allocation or attachment fails, the replica uses
+the RPC path. There is no second resident copy of the shared cache.
+
+A transfer pins its read slots or reserves unpublished write slots. The
+copy thread keeps a private pipe open until all CPU copies finish. Lost
+reservations are reclaimed on subsequent transfers once that marker is
+gone. A timeout alone never permits reuse. Only complete promotions are
+reported to vLLM, which owns the subsequent GPU transfer and CUDA fences.
+
+Ordinary offload lookups run through vLLM's synchronous batch callback.
+Xavier drains the lookup loop before each callback returns, so it does
+not depend on how vLLM starts or stops its threads. Queries can bypass
+queued copies and may miss unpublished pages. Replica scale-in keeps
+lookups on the serial transfer queue.
+
+For tiered hybrid prefixes, Xavier polls the GPU directory before admitting
+a CPU promotion. It remembers a GPU miss while vLLM retries the same local
+prefix, then clears it at allocation or request completion. A different
+local match probes again. A recurrent checkpoint can only be restored at
+the exact published token boundary, including partial checkpoints.
+
+With vLLM's per-layer KV API (0.35), leave `prefix_match_unit` unset for
+hybrid GPU sharing. Xavier uses vLLM's native scheduler and whole recurrent
+checkpoints for both GPU lookup and CPU fallback. A request sharing 1,792
+tokens on a model with 576-token blocks can reuse 1,728 tokens and recompute
+the suffix. A branch at 1,728 can reuse that same checkpoint. The legacy
+group API retains its existing alignment policy.

@@ -34,6 +34,7 @@ from .audio8_tts_sglang import SGLangOmniAudio8TTSModel
 from .breeze_tts import BreezeTTS2Model
 from .cohere_transcribe import FAMILY as COHERE_TRANSCRIBE_FAMILY
 from .cohere_transcribe import TransformersCohereTranscribeModel
+from .cohere_transcribe_vllm import VLLMCohereTranscribeModel
 from .confucius4_r2t2 import LlamaR2T2AudioModel, VLLMR2T2AudioModel
 from .dots_tts import DotsTTSEditModel, is_dots_tts_python_supported
 from .engine_family import SUPPORTED_ENGINES, AudioEngineModel
@@ -42,6 +43,7 @@ from .f5tts_mlx import F5TTSMLXModel
 from .fireredasr2 import FireRedASR2Model
 from .fish_speech import FishSpeechModel
 from .funasr import FunASRModel
+from .groovamusic import GroovaMusicModel
 from .irodori_tts import IrodoriTTSModel
 from .kokoro import KokoroModel
 from .kokoro_mlx import KokoroMLXModel
@@ -314,6 +316,32 @@ print(json.dumps([missing, installed, cuda_version, origin]))
                 if isinstance(runtime, tuple)
                 else f"Engine {cls.engine_name} library could not be loaded."
             )
+
+
+class VLLMCohereTranscribeAudioModel(VLLMCohereTranscribeModel, _VersionedAudioEngine):
+    runtime_name = "Cohere Transcribe 2"
+    engine_name = "vLLM"
+    versioned_distribution = "vllm"
+    required_libs = ("vllm", "transformers")
+    requires_ffmpeg = True
+    _missing_ffmpeg = "Cohere Transcribe 2 requires the ffmpeg executable."
+    _check_runtime_version = staticmethod(VLLMCohereTranscribeModel.check_vllm_version)
+
+    @classmethod
+    def check_host(cls) -> Union[bool, Tuple[bool, str]]:
+        if platform.system() != "Linux" or not has_cuda_device():
+            return False, "Cohere Transcribe 2 vLLM requires Linux with NVIDIA CUDA."
+        return True
+
+    @classmethod
+    def match(cls, model_family: "AudioModelFamilyV2") -> bool:
+        return cls.is_model_family_supported(model_family) and cls.check_host() is True
+
+    @classmethod
+    def is_model_family_supported(cls, model_family: "AudioModelFamilyV2") -> bool:
+        return model_family.model_family == COHERE_TRANSCRIBE_FAMILY and _is_engine(
+            model_family, "vLLM"
+        )
 
 
 class MossTranscribeDiarizeAudioEngine(_VersionedAudioEngine):
@@ -751,6 +779,41 @@ class PyTorchAceStepAudioModel(AceStepModel, AudioEngineModel):
         return model_family.model_family == "ace_step_1_5"
 
 
+class _GroovaMusicAudioEngine(GroovaMusicModel, AudioEngineModel):
+    engine_name: str
+    required_libs: Tuple[str, ...] = (
+        "torch",
+        "transformers",
+        "tokenizers",
+        "safetensors",
+        "einops",
+        "av",
+    )
+
+    @classmethod
+    def check_host(cls) -> Union[bool, Tuple[bool, str]]:
+        if platform.system() != "Linux" or not has_cuda_device():
+            return False, "GroovaMusic requires Linux with NVIDIA CUDA."
+        return True
+
+    @classmethod
+    def match(cls, model_family: "AudioModelFamilyV2") -> bool:
+        return model_family.model_family == "groovamusic" and _is_engine(
+            model_family, cls.engine_name
+        )
+
+
+class PyTorchGroovaMusicAudioModel(_GroovaMusicAudioEngine):
+    engine_name = "PyTorch"
+    backend = "native"
+
+
+class SGLangGroovaMusicAudioModel(_GroovaMusicAudioEngine):
+    engine_name = "SGLang"
+    backend = "sglang"
+    required_libs = _GroovaMusicAudioEngine.required_libs + ("sglang", "flash_attn")
+
+
 class PyTorchYuE2AudioModel(YuE2Model, AudioEngineModel):
     required_libs = ("yue2",)
 
@@ -968,6 +1031,7 @@ def register_builtin_audio_engines() -> None:
     SUPPORTED_ENGINES["PyTorch"] = [
         PyTorchAceMusicAudioModel,
         PyTorchAceStepAudioModel,
+        PyTorchGroovaMusicAudioModel,
         PyTorchYuE2AudioModel,
         PyTorchF5TTSAudioModel,
         PyTorchKokoroAudioModel,
@@ -983,11 +1047,13 @@ def register_builtin_audio_engines() -> None:
         PyTorchMeloTTSAudioModel,
         PyTorchVoxCPMAudioModel,
     ]
+    SUPPORTED_ENGINES["SGLang"] = [SGLangGroovaMusicAudioModel]
     SUPPORTED_ENGINES["llama.cpp"] = [LlamaR2T2AudioModel]
     SUPPORTED_ENGINES["vLLM"] = [
         VLLMAceMusicAudioModel,
         VLLMR2T2AudioModel,
         VLLMQwen3ASRAudioModel,
+        VLLMCohereTranscribeAudioModel,
         VLLMQwen3TTSAudioModel,
         VLLMMossTranscribeDiarizeAudioModel,
     ]

@@ -93,7 +93,13 @@ async def _async_http_error(
     headers = dict(response.headers)
     try:
         payload = await response.json(content_type=None)
-    except (ValueError, TypeError, RecursionError, aiohttp.ClientError):
+    except (
+        ValueError,
+        TypeError,
+        RecursionError,
+        aiohttp.ClientError,
+        asyncio.TimeoutError,
+    ):
         payload = None
     finally:
         await _release_response(response)
@@ -2587,7 +2593,6 @@ class AsyncClient:
         self, component: str, worker_address: Optional[str] = None
     ) -> Dict[str, Any]:
         """Check the package source on the selected component's machine."""
-        await self._ensure_initialized()
         if component not in {"api", "supervisor", "worker"}:
             raise ValueError("Unknown component")
         if component == "worker":
@@ -2596,6 +2601,7 @@ class AsyncClient:
             path = f"workers/{quote(worker_address, safe='')}"
         else:
             path = component
+        await self._ensure_initialized()
         response = await self.session.get(
             f"{self.base_url}/v1/{path}/updates", headers=self._headers
         )

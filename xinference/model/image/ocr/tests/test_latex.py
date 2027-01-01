@@ -165,3 +165,69 @@ def test_unclosed_display_math_with_many_row_separators_is_linear():
     out = process_ocr_result_with_latex(text)
 
     assert out == f"$$\n\n$$\n\\begin{{aligned}}\n{body}\n\\end{{aligned}}\n$$\n"
+
+
+@pytest.mark.parametrize("symbol", ["infty", "alpha", "pi"])
+def test_symbol_at_the_end_of_a_line_keeps_the_newline(symbol):
+    text = f"$$\nx = \\{symbol}\n$$\n\nNext paragraph."
+
+    assert process_ocr_result_with_latex(text) == text
+
+
+@pytest.mark.parametrize("output_format", ["markdown", "html", "latex"])
+@pytest.mark.parametrize("bracket, formula", [("[4pt]", r"\[c\]"), ("(b)", r"\(c\)")])
+def test_bracket_after_a_row_break_is_not_a_delimiter(output_format, bracket, formula):
+    rows = f"$$\n\\begin{{array}}{{l}}\na \\\\{bracket} d\n\\end{{array}}\n$$\n"
+
+    out = process_ocr_result_with_latex(rows + formula, output_format)
+
+    assert out == rows + process_ocr_result_with_latex(formula, output_format)
+
+
+def test_formula_after_a_line_break_is_converted():
+    assert process_ocr_result_with_latex(r"a \\\(x\)") == r"a \\$x$"
+
+
+@pytest.mark.parametrize("output_format", ["markdown", "html", "latex"])
+@pytest.mark.parametrize("opening, closing", [("\\[", "\\]"), ("\\(", "\\)")])
+@pytest.mark.parametrize(
+    "body",
+    [
+        "\\begin{array}{l}a\\\\BRACKETb\\end{array}",
+        "a\\\\",
+        "a\\\\BRACKETb\\\\",
+    ],
+    ids=["bracket-after-row-break", "ends-with-row-break", "both"],
+)
+def test_only_an_odd_run_of_backslashes_ends_a_formula(
+    output_format, opening, closing, body
+):
+    body = body.replace("BRACKET", closing[-1])
+
+    def process(formula):
+        text = f"{opening}{formula}{closing} text"
+        return process_ocr_result_with_latex(text, output_format)
+
+    assert process(body) == process("BODY").replace("BODY", body)
+
+
+@pytest.mark.parametrize("output_format", ["markdown", "html", "latex"])
+@pytest.mark.parametrize("opening, closing", [("\\[", "\\]"), ("\\(", "\\)")])
+def test_two_row_breaks_before_a_delimiter_are_kept(output_format, opening, closing):
+    def process(first, before=""):
+        text = f"{before}{opening}{first}{closing} text {opening}b{closing}"
+        return process_ocr_result_with_latex(text, output_format)
+
+    expected = process("FIRST")
+    assert " text " in expected
+    assert process("a\\\\\\\\") == expected.replace("FIRST", "a\\\\\\\\")
+    # The same goes for an opening delimiter.
+    assert process("a", before="\\\\\\\\") == "\\\\\\\\" + expected.replace(
+        "FIRST", "a"
+    )
+
+
+def test_excessive_backslashes_are_reduced_to_a_row_break():
+    text = "$$\na \\\\\\\\ b \\\\\\\\[4pt] c\n$$"
+
+    assert process_ocr_result_with_latex(text) == "$$\na \\\\ b \\\\[4pt] c\n$$"

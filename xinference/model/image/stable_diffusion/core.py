@@ -486,6 +486,15 @@ class DiffusionModel(SDAPIDiffusionModelMixin):
                 self._model.load_lora_weights(
                     lora_model.local_path, **self._lora_load_kwargs
                 )
+            if len(self._lora_model) > 1:
+                # Each load deactivates the adapters loaded before it, and
+                # fuse_lora() skips inactive adapters.
+                loaded = self._model.get_list_adapters().values()
+                names = self._lora_fuse_kwargs.get("adapter_names") or sorted(
+                    {name for adapters in loaded for name in adapters}
+                )
+                if names:
+                    self._model.set_adapters(names)
             self._model.fuse_lora(**self._lora_fuse_kwargs)
             logger.info(f"Successfully loaded the LoRA for model {self._model_uid}.")
 
@@ -1621,6 +1630,13 @@ class DiffusionModel(SDAPIDiffusionModelMixin):
             else:
                 # /v1/images/edits sends an empty size to keep the input's size.
                 kwargs["width"], kwargs["height"] = image.size
+
+        # Match the VAE's input channels, e.g. an RGBA or grayscale PNG
+        # upload must become RGB for a 3-channel VAE.
+        if self._model_expects_four_channel_input(model):
+            image = self._ensure_four_channel_image(image, model)
+        else:
+            image = self._ensure_three_channel_image(image)
 
         if padding_image_to_multiple := kwargs.pop("padding_image_to_multiple", None):
             # Model like SD3 inpainting requires image's height and width is times of 16

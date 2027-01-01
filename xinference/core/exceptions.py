@@ -17,6 +17,18 @@ class RequestQueueFullError(RuntimeError):
     """The request could not obtain a serving slot before its deadline."""
 
 
+class PrefillRedirect(Exception):
+    """Internal handoff of unsubmitted work to an already reserved replica."""
+
+    def __init__(self, model, reservation_id: str):
+        super().__init__(model, reservation_id)
+        self.model = model
+        self.reservation_id = reservation_id
+
+    def __str__(self) -> str:
+        return "Prefill redirected before submission"
+
+
 class BatchRequestRedirect(Exception):
     """A queued request was claimed for another replica before inference."""
 

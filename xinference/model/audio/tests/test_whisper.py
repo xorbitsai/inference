@@ -26,6 +26,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+import numpy as np
 import pytest
 
 
@@ -70,6 +71,14 @@ def mlx_whisper_decoder(monkeypatch, request):
             sys.modules, "mlx_whisper", SimpleNamespace(transcribe=decoder)
         )
 
+    def decode_audio(audio, sample_rate):
+        # The real one needs FFmpeg.
+        with wave.open(io.BytesIO(audio), "rb") as wav:
+            assert wav.getframerate() == sample_rate
+            return np.zeros(wav.getnframes(), dtype=np.float32)
+
+    monkeypatch.setattr("xinference.model.audio.whisper_mlx.decode_audio", decode_audio)
+
     model = WhisperMLXModel(
         "test", "/unused", SimpleNamespace(multilingual=True), batch_size=3
     )
@@ -112,6 +121,7 @@ def test_mlx_whisper_decodes_complete_upload(
         assert result["task"] == task
         assert result["language"] == "en"
         assert result["segments"][0]["end"] == 0.1
+        assert result["duration"] == frame_count / 16000
     else:
         assert result == {"text": "hello"}
     expected = {
@@ -125,6 +135,33 @@ def test_mlx_whisper_decodes_complete_upload(
         expected["batch_size"] = 3
     state.decoder.assert_called_once_with(str(state.paths[0]), **expected)
     assert not state.paths[0].exists()
+
+
+def test_mlx_whisper_word_timestamps(mlx_whisper_decoder):
+    state = mlx_whisper_decoder
+    # Word times are NumPy floats, except where the decoder cuts a word that
+    # runs into a pause back to its segment boundary, which is a plain float.
+    words = [
+        {"word": " hello", "start": np.float64(0.0), "end": np.float64(0.4)},
+        {"word": " world", "start": np.float64(0.4), "end": 1.2},
+        {"word": " again", "start": 2.0, "end": np.float64(2.5)},
+    ]
+    state.decoder.side_effect = None
+    state.decoder.return_value = {
+        "text": " hello world again",
+        "language": "en",
+        "segments": [{"words": words[:2]}, {"words": words[2:]}],
+    }
+    result = state.model.transcriptions(
+        _wav_upload(48000),
+        response_format="verbose_json",
+        timestamp_granularities=["word"],
+    )
+    assert result["words"] == words
+    # The audio goes on after the last word.
+    assert result["duration"] == 3
+    for word in result["words"]:
+        assert type(word["start"]) is type(word["end"]) is float
 
 
 def test_mlx_whisper_cleans_upload_on_decoder_failure(mlx_whisper_decoder):
@@ -207,7 +244,13 @@ def test_whisper_generation_kwargs(
         "test", "/unused", SimpleNamespace(multilingual=True), **launch_kwargs
     )
     chunk = {"text": "hello", "timestamp": (0, 1)}
-    model._model = Mock(return_value={"text": "hello", "chunks": [chunk]})
+    model._model = Mock(
+        return_value={"text": "hello", "chunks": [chunk]},
+        feature_extractor=SimpleNamespace(sampling_rate=16000),
+    )
+    # The upload is decoded to report its duration.
+    samples = [0.0] * 16000
+    model._decode_audio = Mock(return_value=samples)
     for method, task in [
         (model.transcriptions, "transcribe"),
         (model.translations, "translate"),
@@ -224,7 +267,8 @@ def test_whisper_generation_kwargs(
         pipeline_kwargs = {"generate_kwargs": expected}
         if timestamps is not None:
             pipeline_kwargs["return_timestamps"] = timestamps
-        model._model.assert_called_with(b"audio", **pipeline_kwargs)
+        audio = b"audio" if timestamps is None else samples
+        model._model.assert_called_with(audio, **pipeline_kwargs)
         assert result["text"] == "hello"
         if timestamps is not None:
             assert result["words" if timestamps == "word" else "segments"]
@@ -447,11 +491,47 @@ def test_whisper_verbose_json_reports_detected_language(
     else:
         result = getattr(model, method)(b"audio", **kwargs)
     assert result["language"] == expected
-    # The upload is decoded once, and only when the language must be detected.
-    detects = expected == "chinese"
-    assert model._decode_audio.call_count == detects
-    assert model._model.model.detect_language.call_count == detects
-    assert isinstance(model._model.call_args.args[0], bytes) != detects
+    # The upload is decoded once, and the language only detected when needed.
+    assert model._decode_audio.call_count == 1
+    assert model._model.model.detect_language.call_count == (expected == "chinese")
+    assert not isinstance(model._model.call_args.args[0], bytes)
+
+
+@pytest.mark.parametrize("batched", [False, True], ids=["sync", "batched"])
+@pytest.mark.parametrize("granularity", ["segment", "word"])
+@pytest.mark.parametrize(
+    "timestamps, ends",
+    [
+        ([(0, 1), (1, 2)], [1, 2]),
+        # The audio stops in mid-speech.
+        ([(0, 1), (1, None)], [1, 2.5]),
+        # There is no speech.
+        ([], []),
+    ],
+    ids=["trailing-silence", "cut-off", "silence"],
+)
+def test_whisper_verbose_json_reports_audio_duration(
+    monkeypatch, batched, granularity, timestamps, ends
+):
+    import numpy as np
+
+    model = _language_model(monkeypatch, [])
+    model._decode_audio.return_value = np.zeros(40000, dtype="float32")
+    model._model.side_effect = lambda audio, **kwargs: {
+        "text": "x" * len(timestamps),
+        "chunks": [{"text": "x", "timestamp": t} for t in timestamps],
+    }
+    transcribe = model.async_transcriptions if batched else model.transcriptions
+    result = transcribe(
+        b"audio",
+        language="en",
+        response_format="verbose_json",
+        timestamp_granularities=[granularity],
+    )
+    if batched:
+        result = asyncio.run(result)
+    assert result["duration"] == 2.5
+    assert [item["end"] for item in result[granularity + "s"]] == ends
 
 
 def test_whisper_verbose_json_reports_preset_language(monkeypatch):

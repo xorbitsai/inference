@@ -14,6 +14,7 @@
 
 """Custom models must not reuse the cache directory of another model."""
 
+import json
 import os
 import subprocess
 import sys
@@ -206,6 +207,32 @@ def test_custom_model_with_its_own_cache_directory_is_accepted(
     _, twin = make("MY-CUSTOM-MODEL", isolated_cache_home)
     with pytest.raises(ValueError, match="my-custom-model.*same cache directory"):
         registry.check_cache_identity(twin)
+
+
+def test_custom_llm_cannot_take_a_builtin_name_added_by_a_catalog_update(
+    isolated_cache_home, monkeypatch
+):
+    from ..llm import BUILTIN_LLM_FAMILIES
+
+    _volume_ignores_case(monkeypatch, False)
+    registry, family = _llm("catalog-added-model", isolated_cache_home)
+    # A catalog update publishes a new built-in after the registry was created.
+    template = next(
+        f for f in BUILTIN_LLM_FAMILIES if f.model_name == "qwen2.5-instruct"
+    )
+    builtin = template.copy(deep=True)
+    builtin.model_name = "catalog-added-model"
+    BUILTIN_LLM_FAMILIES.append(builtin)
+    try:
+        with pytest.raises(
+            ValueError, match="conflicts with existing model catalog-added-model"
+        ):
+            registry.register(family, persist=False)
+        assert family not in registry.get_custom_models()
+    finally:
+        BUILTIN_LLM_FAMILIES.remove(builtin)
+        if family in registry.get_custom_models():
+            registry.unregister("catalog-added-model", remove_file=False)
 
 
 def test_custom_model_cannot_share_a_cache_directory_with_another_model_type(
@@ -565,3 +592,46 @@ def test_custom_image_rejects_invalid_controlnet_uri(
     with pytest.raises(ValueError, match="(?i)model URI"):
         registry.register(family, persist=False)
     assert registry.get_custom_models() == []
+
+
+def test_migrate_v1_llm_keeps_every_quantization(isolated_cache_home, tmp_path):
+    from ..custom import migrate_from_v1_to_v2
+    from ..llm.llm_family import CustomLLMFamilyV2
+
+    v1 = {
+        "version": 1,
+        "context_length": 2048,
+        "model_name": "registry-v1-llm",
+        "model_family": "my-family",
+        "model_lang": ["en"],
+        "model_ability": ["generate"],
+        "model_specs": [
+            {
+                "model_format": "ggufv2",
+                "model_size_in_billions": 1,
+                "quantizations": ["q4_0", "q8_0"],
+                "model_id": "test/registry-v1-llm",
+                "model_file_name_template": "model-{quantization}.gguf",
+            },
+            {
+                "model_format": "pytorch",
+                "model_size_in_billions": 1,
+                "quantizations": ["none"],
+                "model_id": "test/registry-v1-llm",
+            },
+        ],
+    }
+    directory = tmp_path / "model" / "llm"
+    directory.mkdir(parents=True)
+    (directory / "registry-v1-llm.json").write_text(json.dumps(v1))
+
+    migrate_from_v1_to_v2("llm", CustomLLMFamilyV2)
+
+    migrated = CustomLLMFamilyV2.parse_file(
+        tmp_path / "model" / "v2" / "llm" / "registry-v1-llm.json"
+    )
+    assert [(s.model_format, s.quantization) for s in migrated.model_specs] == [
+        ("ggufv2", "q4_0"),
+        ("ggufv2", "q8_0"),
+        ("pytorch", "none"),
+    ]

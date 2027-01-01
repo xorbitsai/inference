@@ -309,3 +309,77 @@ async def test_no_prefill_cleanup_for_non_xavier_or_sticky_sessions(xavier, key)
         assert reserved and not owner
     finally:
         model.release_chat_reservation("id")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancel", [False, True])
+async def test_prefill_handoff_ends_when_reservation_is_consumed(monkeypatch, cancel):
+    from ... import inference_diagnostics
+    from ...model.llm.prefill import PrefillAdmission, PrefillPolicy
+    from .. import model
+    from ..exceptions import RequestQueueFullError
+    from .test_request_priority import _actor
+
+    actor, backend = _actor()
+    backend.chat = AsyncMock(return_value={})
+    gate = backend._prefill = PrefillAdmission(PrefillPolicy())
+    gate._large_prefill = SimpleNamespace(reselect=True)
+    actor.get_large_prefill_capacity = lambda: 1
+    now = 1.0
+    clock = SimpleNamespace(monotonic=lambda: now, time=lambda: now)
+    monkeypatch.setattr(model, "time", clock)
+    sample = inference_diagnostics.ChatDiagnostics("id", {}, {})
+    monkeypatch.setattr(inference_diagnostics, "start_chat", lambda *_: sample)
+    assert await actor.reserve_prefill_transfer("pr-a", now + 10)
+    now += 0.125
+
+    async def slow_metrics(*args):
+        nonlocal now
+        now += 1
+        if cancel:
+            raise asyncio.CancelledError
+
+    actor.record_metrics = slow_metrics
+    kwargs = dict(request_id="id", _chat_reservation_id="pr-a")
+    if cancel:
+        with pytest.raises(asyncio.CancelledError):
+            await actor.chat([], {}, **kwargs)
+    else:
+        await actor.chat([], {}, **kwargs)
+        assert sample.fields["xl_handoff_ms"] == 125
+    with pytest.raises(RequestQueueFullError):
+        await actor.chat([], {}, **kwargs)
+    assert gate.xl_stats["target_arrivals"] == 1
+    assert gate.xl_stats["handoff_seconds"] == 0.125
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", [None, asyncio.TimeoutError, RuntimeError])
+async def test_prefill_rpc_count_and_time_share_a_snapshot(monkeypatch, error):
+    from ...model.llm import large_prefill
+    from ...model.llm.prefill import PrefillAdmission, PrefillPolicy
+
+    now = 1.0
+    clock = SimpleNamespace(monotonic=lambda: now, time=lambda: now)
+    monkeypatch.setattr(large_prefill, "time", clock)
+    gate = PrefillAdmission(PrefillPolicy())
+    snapshots = []
+
+    async def reselect(*args):
+        nonlocal now
+        snapshots.append(gate.xl_metrics())
+        now += 0.125
+        if error:
+            raise error
+
+    client = gate._large_prefill = large_prefill.LargePrefillClient(
+        AsyncMock(), reselect
+    )
+    await client._offer("ticket", None, None, now + 1, None)
+    assert snapshots[0]["xl_prefill_reselect_attempts"] == 0
+    assert snapshots[0]["xl_prefill_reselect_rpc_seconds"] == 0
+    stats = gate.xl_metrics()
+    assert stats["xl_prefill_reselect_attempts"] == 1
+    assert stats["xl_prefill_reselect_rpc_seconds"] == 0.125
+    assert stats["xl_prefill_reselect_timeouts"] == int(error is asyncio.TimeoutError)
+    assert stats["xl_prefill_reselect_errors"] == int(error is RuntimeError)

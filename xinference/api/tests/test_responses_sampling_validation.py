@@ -32,14 +32,15 @@ def test_invalid_sampling_params_are_rejected(fields, param):
     assert exc.value.param == param
 
 
-def test_valid_sampling_params_are_kept():
+@pytest.mark.parametrize("encode", [str, lambda value: value])
+def test_valid_sampling_params_are_kept(encode):
     req = parse_responses_request(
         {
             "model": "m",
             "input": "hi",
-            "max_output_tokens": 5,
-            "temperature": 0.5,
-            "top_p": 0.9,
+            "max_output_tokens": encode(5),
+            "temperature": encode(0.5),
+            "top_p": encode(0.9),
         }
     )
 

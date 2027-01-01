@@ -59,6 +59,41 @@ def validate_runtime_version(config: dict, installed_version: str) -> None:
         )
 
 
+def configure_decode_graphs(config: dict, engine_version: str) -> None:
+    """Fill gaps in the 1.2.1 PyTorch backend's default decode graphs."""
+    if (
+        Version(engine_version).base_version != TRT_PRIVATE_VERSION
+        or "cuda_graph_config" in config
+        or config.get("speculative_config") is not None
+        or config.get("torch_compile_config") is not None
+        or config.get("sparse_attention_config") is not None
+        or config.get("cache_transceiver_config") is not None
+        or config.get("max_beam_width") not in (None, 1)
+        or config.get("attn_backend", "TRTLLM") != "TRTLLM"
+        or config.get("sampler_type", "auto") != "auto"
+    ):
+        return
+
+    # TRT captures 1..32, 64 and 128 without padding. A single arrival or
+    # departure can therefore switch the whole batch back to eager execution.
+    # Keep exact graphs for small batches and TRT's original upper bound.
+    limit = 128
+    for key in ("max_batch_size", "max_num_tokens"):
+        value = config.get(key)
+        if value is not None:
+            if type(value) is not int:  # Leave coercion and validation to TRT.
+                return
+            limit = min(limit, value)
+    if limit <= 32:
+        return
+    # Use TRT's native padding stride above 32. Include a non-aligned limit
+    # so the last batch never needs to pad beyond the executor's capacity.
+    config["cuda_graph_config"] = {
+        "batch_sizes": [*range(1, 33), *range(40, limit, 8), limit],
+        "enable_padding": True,
+    }
+
+
 def initialize_pd_connector() -> None:
     """Adapt the Xavier connector lifecycle across supported TRT-LLM versions."""
     from tensorrt_llm._torch.pyexecutor.py_executor import PyExecutor

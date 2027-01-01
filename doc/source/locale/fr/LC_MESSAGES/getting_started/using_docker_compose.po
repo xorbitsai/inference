@@ -503,13 +503,29 @@ msgstr ""
 "connexion générés pour Xinference::"
 
 #: ../../source/getting_started/using_docker_compose.rst:46
-msgid "Start Xinference Only (GPU)"
-msgstr "Démarrer uniquement Xinference (GPU)"
+msgid "Start Xinference with monitoring (GPU)"
+msgstr "Démarrer Xinference avec la supervision (GPU)"
 
 #: ../../source/getting_started/using_docker_compose.rst:48
-msgid ""
-"Use the base Compose file to start just Xinference with all GPUs of the "
-"host."
-msgstr ""
-"Le fichier Compose de base démarre uniquement Xinference et lui donne accès "
-"à tous les GPU de l’hôte."
+msgid "The base Compose file starts Xinference with all host GPUs, Prometheus and Grafana. Use the Xinference image that matches this Compose release."
+msgstr "Le fichier Compose de base démarre Xinference avec tous les GPU de l’hôte, ainsi que Prometheus et Grafana. Utilisez l’image Xinference correspondant à cette version du fichier Compose."
+
+#: ../../source/getting_started/using_docker_compose.rst:63
+msgid "After signing in, open **Monitoring Center**. Allow up to a minute for the first samples. Users with ``monitor:view`` can view the dashboards through Xinference. Only the Xinference port is published. Model and router charts need corresponding traffic."
+msgstr "Après la connexion, ouvrez **Monitoring Center**. Les premières mesures peuvent prendre jusqu’à une minute. Les utilisateurs disposant de ``monitor:view`` peuvent consulter les tableaux de bord via Xinference. Seul le port de Xinference est publié. Les graphiques des modèles et des routeurs nécessitent des requêtes correspondantes."
+
+#: ../../source/getting_started/using_docker_compose.rst:65
+msgid "Built-in dashboards follow the Web UI language and support English, Simplified Chinese, Japanese and Korean. They fall back to English for other languages. To choose the Prometheus alert language for all users, set ``XINFERENCE_ALERT_LANGUAGE`` in ``.env`` to ``en`` (default), ``zh-CN``, ``ja`` or ``ko``. For offline deployments, also transfer the images listed by ``docker compose config --images``. Use ``XINFERENCE_PROMETHEUS_IMAGE`` and ``XINFERENCE_GRAFANA_IMAGE`` to select local mirrors."
+msgstr "Les tableaux de bord intégrés suivent la langue de l’interface web pour l’anglais, le chinois simplifié, le japonais et le coréen. Pour les autres langues, les tableaux de bord s’affichent en anglais. Pour choisir la langue des alertes Prometheus pour tous les utilisateurs, réglez ``XINFERENCE_ALERT_LANGUAGE`` dans ``.env`` sur ``en`` (par défaut), ``zh-CN``, ``ja`` ou ``ko``. Pour un déploiement hors ligne, transférez aussi les images indiquées par ``docker compose config --images``. Utilisez ``XINFERENCE_PROMETHEUS_IMAGE`` et ``XINFERENCE_GRAFANA_IMAGE`` pour sélectionner des miroirs locaux."
+
+#: ../../source/getting_started/using_docker_compose.rst:67
+msgid "After changing the alert language or rules, run ``docker compose up -d --force-recreate prometheus`` to load the updated rules."
+msgstr "Après avoir modifié la langue ou les règles des alertes, exécutez ``docker compose up -d --force-recreate prometheus`` pour charger les règles à jour."
+
+#: ../../source/getting_started/using_docker_compose.rst:143
+msgid "Pin Xinference and the PyPI mirror to the **same release tag** in ``.env`` so the wheels match the model and engine dependencies. Use the Prometheus and Grafana image tags from the Compose file or their local equivalents."
+msgstr "Dans ``.env``, utilisez **la même étiquette de version** pour Xinference et le miroir PyPI afin que les paquets wheel correspondent aux dépendances des modèles et des moteurs. Pour Prometheus et Grafana, utilisez les étiquettes des images du fichier Compose ou leurs équivalents locaux."
+
+#: ../../source/getting_started/using_docker_compose.rst:152
+msgid "Run ``docker compose --profile offline config --images`` with the same Compose overrides you plan to deploy. Transfer every listed image, including Prometheus and Grafana, to the offline host using ``docker save`` and ``docker load``."
+msgstr "Exécutez ``docker compose --profile offline config --images`` avec les mêmes fichiers de surcharge Compose que pour le déploiement. Transférez toutes les images répertoriées, y compris Prometheus et Grafana, vers l’hôte hors ligne avec ``docker save`` et ``docker load``."

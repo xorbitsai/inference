@@ -304,6 +304,18 @@ XINFERENCE_SYSTEM_SETTINGS_PATH = os.environ.get(
 
 XINFERENCE_PD_LOAD_ROUTING = parse_env_bool("XINFERENCE_PD_LOAD_ROUTING", True)
 XINFERENCE_PREFILL_ROUTING = parse_env_bool("XINFERENCE_PREFILL_ROUTING", True)
+
+
+def xl_prefill_routing_enabled() -> bool:
+    return parse_env_bool("XINFERENCE_XL_PREFILL_ROUTING", default=True)
+
+
+def xl_prefill_reselect_enabled() -> bool:
+    return xl_prefill_routing_enabled() and parse_env_bool(
+        "XINFERENCE_XL_PREFILL_RESELECT", default=True
+    )
+
+
 XINFERENCE_TOKEN_ROUTER_ENABLED = parse_env_bool(
     "XINFERENCE_TOKEN_ROUTER_ENABLED", True
 )
@@ -369,6 +381,11 @@ XINFERENCE_AUDIT_ES_INDEX = os.environ.get(
 # through app.state.generation_task_retention_seconds.
 XINFERENCE_GENERATION_TASK_RETENTION_SECONDS = int(
     os.environ.get("XINFERENCE_GENERATION_TASK_RETENTION_SECONDS", "86400")
+)
+# A Stop can arrive before the worker registers the request. Keep the abort
+# tombstone longer than the default 30 s so a late dispatch is still rejected.
+XINFERENCE_GENERATION_ABORT_BLOCK_DURATION = int(
+    os.environ.get("XINFERENCE_GENERATION_ABORT_BLOCK_DURATION", "300")
 )
 
 XINFERENCE_VIRTUAL_ENV_DIR = os.path.join(XINFERENCE_HOME, "virtualenv")

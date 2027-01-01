@@ -1,0 +1,62 @@
+#
+msgid ""
+msgstr ""
+"Project-Id-Version: Xinference\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-12-29 23:52+0800\n"
+"PO-Revision-Date: 2026-12-29 23:52+0800\n"
+"Last-Translator: Xinference contributors\n"
+"Language: zh_TW\n"
+"Language-Team: zh_TW <LL@li.org>\n"
+"Plural-Forms: nplurals=1; plural=0;\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=utf-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+#: ../../source/models/builtin/image/dt-ocr-1.0.rst:5
+msgid "DT-OCR-1.0"
+msgstr "DT-OCR-1.0"
+
+#: ../../source/models/builtin/image/dt-ocr-1.0.rst:7
+msgid "**Model Name:** DT-OCR-1.0"
+msgstr "**模型名稱：** DT-OCR-1.0"
+
+#: ../../source/models/builtin/image/dt-ocr-1.0.rst:8
+msgid "**Model Family:** ocr"
+msgstr "**模型家族：** ocr"
+
+#: ../../source/models/builtin/image/dt-ocr-1.0.rst:9
+msgid "**Abilities:** ocr"
+msgstr "**功能：** ocr"
+
+#: ../../source/models/builtin/image/dt-ocr-1.0.rst:10
+msgid "**Available ControlNet:** None"
+msgstr "**可用的 ControlNet：** 無"
+
+#: ../../source/models/builtin/image/dt-ocr-1.0.rst:13
+msgid "Specifications"
+msgstr "規格"
+
+#: ../../source/models/builtin/image/dt-ocr-1.0.rst:15
+msgid "**Model ID:** inclusionAI/DT-OCR-1.0"
+msgstr "**模型 ID：** inclusionAI/DT-OCR-1.0"
+
+#: ../../source/models/builtin/image/dt-ocr-1.0.rst:17
+msgid "Choose one engine. Each uses a separate model environment. For FP32 inference on CPU, add ``--n-gpu none --device cpu`` to the Transformers command."
+msgstr "選擇一個推論引擎。兩個引擎各自使用獨立的模型環境。若要在 CPU 上以 FP32 推論，請在 Transformers 啟動指令中加入 ``--n-gpu none --device cpu``。"
+
+#: ../../source/models/builtin/image/dt-ocr-1.0.rst:28
+msgid "Xinference downloads DT-OCR from Hugging Face (``main``). The default ``task=\"document\"`` loads PP-DocLayoutV4 on first use and returns Markdown in reading order. Layout weights come from ModelScope (``master``) with Hugging Face (``main``) as a fallback. To reuse a local copy, launch with ``--layout_model_path /path/to/PP-DocLayoutV4``."
+msgstr "Xinference 從 Hugging Face（``main``）下載 DT-OCR。預設工作 ``task=\"document\"`` 會在首次使用時載入 PP-DocLayoutV4，並依閱讀順序傳回 Markdown。版面分析權重優先從 ModelScope（``master``）下載，若無法取得則改用 Hugging Face（``main``）。若要沿用本機權重，請在啟動時指定 ``--layout_model_path /path/to/PP-DocLayoutV4``。"
+
+#: ../../source/models/builtin/image/dt-ocr-1.0.rst:34
+msgid "The model environment installs CPU PaddlePaddle. On Linux ARM64, install ``libopenblas0-pthread``. For GPU layout detection, use a separate environment with ``paddlepaddle-gpu==3.3.0`` in place of the CPU package. ``layout_device=\"auto\"`` selects a GPU when available and falls back to CPU."
+msgstr "模型環境會安裝 CPU 版 PaddlePaddle。在 Linux ARM64 上請安裝 ``libopenblas0-pthread``。若要使用 GPU 偵測版面，請在獨立環境中以 ``paddlepaddle-gpu==3.3.0`` 取代 CPU 版。``layout_device=\"auto\"`` 會優先選擇可用的 GPU，必要時改用 CPU。"
+
+#: ../../source/models/builtin/image/dt-ocr-1.0.rst:39
+msgid "For cropped images, ``text``, ``table`` and ``formula`` skip layout detection and return text, HTML and LaTeX respectively. Set ``table_format=\"otsl\"`` for raw table output. ``max_new_tokens`` defaults to 16384 per region."
+msgstr "對於裁剪好的區域影像，``text``、``table`` 和 ``formula`` 會略過版面偵測，分別傳回文字、HTML 和 LaTeX。設定 ``table_format=\"otsl\"`` 可取得原始表格輸出。每個區域的 ``max_new_tokens`` 預設為 16384。"
+
+#: ../../source/models/builtin/image/dt-ocr-1.0.rst:52
+msgid "Install ``pypdfium2`` on the API server for PDF uploads. Page numbers start at 1. With ``return_dict=true``, each entry in ``pages`` contains ``page`` and ``result``. Each block in ``result.blocks`` includes its label, pixel coordinates, reading order and recognized content."
+msgstr "上傳 PDF 前，請在 API 伺服器上安裝 ``pypdfium2``。頁碼從 1 開始。設定 ``return_dict=true`` 時，``pages`` 的每個項目都包含 ``page`` 和 ``result``。``result.blocks`` 的每個區域均包含類別標籤、像素座標、閱讀順序和辨識內容。"

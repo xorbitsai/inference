@@ -898,6 +898,9 @@ class ModelRequestLoggingRoute(APIRoute):
 
             _reset_current_model_request_id(context_token)
             response.headers.setdefault("X-Request-ID", request_id)
+            route_trace = getattr(request.state, "chat_route_trace", None)
+            if route_trace is not None and response.status_code < 400:
+                response.headers.update(route_trace.headers())
             if _is_logged_rejection(response.status_code):
                 _log_inference_rejection(
                     request, request_id, endpoint, response.status_code
@@ -915,7 +918,7 @@ class ModelRequestLoggingRoute(APIRoute):
                 getattr(request.state, "_audit_model_type", "") or model_type
             ).lower()
             if isinstance(response, (StreamingResponse, EventSourceResponse)):
-                if XINFERENCE_MODEL_REQUEST_LOG_ENABLED:
+                if XINFERENCE_MODEL_REQUEST_LOG_ENABLED or route_trace is not None:
                     reporter = get_stream_outcome_reporter(request)
                     if isinstance(response, EventSourceResponse):
                         _observe_event_source_disconnect(response, reporter)
@@ -995,6 +998,18 @@ class ModelRequestLoggingRoute(APIRoute):
         error: Optional[Dict[str, str]] = None,
         stream_outcome: Optional[StreamOutcome] = None,
     ) -> None:
+        # Routed telemetry uses the same final outcome even with body logging off.
+        route_trace = getattr(request.state, "chat_route_trace", None)
+        if route_trace is not None:
+            try:
+                route_trace.finish(
+                    request_id,
+                    status_code,
+                    time.perf_counter() - started_at,
+                    stream_outcome,
+                )
+            except Exception:
+                logger.debug("Could not record routed chat telemetry")
         if not XINFERENCE_MODEL_REQUEST_LOG_ENABLED:
             return
         model_uid = getattr(request.state, "_audit_model_uid", "") or model_uid

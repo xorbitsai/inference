@@ -11,7 +11,7 @@ import sys
 import time
 import uuid
 from copy import deepcopy
-from typing import Any, AsyncGenerator, Dict, Optional, Union, cast
+from typing import Any, AsyncGenerator, Callable, Dict, Optional, Union, cast
 
 from .... import inference_diagnostics
 from ....cache_isolation import validate_cache_salt
@@ -29,6 +29,8 @@ from ..context_length import ContextLengthExceeded, validate_context_length
 from ..core import LLM, chat_context_var, parse_num_speculative_tokens
 from ..prefill import EnginePressure, PrefillMixin
 from ..utils import ChatModelMixin
+from .preparation import OFFLOAD_CHARS, OFFLOAD_MESSAGES, PromptExecutor
+from .streaming import coalesce_text
 from .support import match_model
 
 logger = logging.getLogger(__name__)
@@ -39,9 +41,33 @@ class TRTLLMModel(PrefillMixin, LLM, ChatModelMixin):
     allow_batch = True
     support_draft_model = True
     supports_request_priority_fallback = False
+    _prompts: Optional[PromptExecutor] = None
+
+    def set_xavier_config(self, config: dict) -> None:
+        from ..xavier.backends.config import uses_replica_handoff
+
+        if not uses_replica_handoff(config) or self._model_config.get(
+            "_xavier_cache_config"
+        ):
+            raise ValueError("TRT-LLM replica handoff requires a shared Xavier cache")
+        cache = dict(config["cpu_prefix_cache"])
+        if isinstance(cache["uid"], bytes):
+            cache["uid"] = cache["uid"].decode()
+        cache["scale_in_path"] = config["scale_in_path"]
+        self._model_config["_xavier_cache_config"] = cache
+
+    async def preserve_replica_prefix_cache(self, lease: str) -> None:
+        from ....core.lifecycle import finish_before_cancelling
+        from .scale_in import preserve
+
+        load = self.get_engine_load()
+        if load is None or load.running:
+            raise RuntimeError("TRT-LLM replica is not idle")
+        await finish_before_cancelling(preserve(self._xavier_cache_config, lease))
 
     def enable_engine_load_reporting(self) -> None:
-        if self._model_config.get("_xavier_cache_config") or self._model_config.get(
+        cache = self._model_config.get("_xavier_cache_config")
+        if (cache and not cache.get("scale_in_path")) or self._model_config.get(
             "_nixl_config"
         ):
             raise ValueError("TRT-LLM replica autoscaling requires ordinary replicas")
@@ -57,7 +83,8 @@ class TRTLLMModel(PrefillMixin, LLM, ChatModelMixin):
                 retiring.pop(request_id, None)
         # Request handles own both queued and executing work. The handle API
         # does not expose a stable scheduler waiting/running split.
-        return EngineLoad(running=len(self._requests) + len(retiring))
+        preparing = len(self._prompts.pending) if self._prompts is not None else 0
+        return EngineLoad(running=len(self._requests) + len(retiring) + preparing)
 
     def _prefill_pressure(self) -> EnginePressure:
         limit = self._model_config.get("max_batch_size")
@@ -66,7 +93,9 @@ class TRTLLMModel(PrefillMixin, LLM, ChatModelMixin):
         )
 
     def _has_native_request(self, request_id: str) -> bool:
-        if request_id in self._requests:
+        if request_id in self._requests or (
+            self._prompts is not None and request_id in self._prompts.pending
+        ):
             return True
         retiring = self.__dict__.get("_retiring_requests", {})
         request = retiring.get(request_id)
@@ -135,7 +164,11 @@ class TRTLLMModel(PrefillMixin, LLM, ChatModelMixin):
         return match_model(llm_family, llm_spec, quantization)
 
     def load(self):
-        from .compat import prepare_runtime, validate_runtime_version
+        from .compat import (
+            configure_decode_graphs,
+            prepare_runtime,
+            validate_runtime_version,
+        )
 
         config = dict(self._model_config)
         connector = config.get("kv_connector_config")
@@ -236,6 +269,8 @@ class TRTLLMModel(PrefillMixin, LLM, ChatModelMixin):
             )
             self._cache_enabled = True
             self._xavier_cache_config = cache_config
+        elif native_pd is None and connector is None:
+            configure_decode_graphs(config, runtime_version)
         try:
             prepare_runtime(config, engine_version=runtime_version)
             if isinstance(config.get("speculative_config"), dict):
@@ -267,6 +302,11 @@ class TRTLLMModel(PrefillMixin, LLM, ChatModelMixin):
                 config.get("scheduler_config") or {}
             ).get("waiting_queue_policy", "fcfs")
             self._tokenizer = self._engine.tokenizer
+            self._prompts = PromptExecutor()
+            tokenizer = getattr(self._tokenizer, "tokenizer", self._tokenizer)
+            self._special_tokens = frozenset(
+                getattr(tokenizer, "all_special_tokens", ()) or ()
+            )
             role = (native_pd or cache_config or {}).get("role")
             if role is not None:
                 from .pd import TRTLLMPD
@@ -328,6 +368,8 @@ class TRTLLMModel(PrefillMixin, LLM, ChatModelMixin):
 
     def stop(self):
         self._cancel_retirement_tasks()
+        if self._prompts is not None:
+            self._prompts.close()
         if self._pd is not None:
             try:
                 self._pd.close()
@@ -382,6 +424,8 @@ class TRTLLMModel(PrefillMixin, LLM, ChatModelMixin):
             await self._pd.release(request_id)
 
     async def abort_request(self, request_id: str) -> str:
+        if self._prompts is not None and self._prompts.abort(request_id):
+            return "DONE"
         if self._prefill is not None and self._prefill.abort(request_id):
             return "DONE"
         request = self._requests.get(request_id)
@@ -394,9 +438,8 @@ class TRTLLMModel(PrefillMixin, LLM, ChatModelMixin):
         config = getattr(self, "_xavier_cache_config", None)
         return bool(self._engine is not None and config and not config.get("role"))
 
-    def _sampling_params(self, prompt: str, config: dict):
-        from tensorrt_llm import SamplingParams
-
+    @staticmethod
+    def _validate_sampling(config: dict) -> None:
         for name in ("tools", "response_format", "prompt_logprobs", "echo"):
             if config.get(name):
                 raise ValueError(
@@ -406,13 +449,18 @@ class TRTLLMModel(PrefillMixin, LLM, ChatModelMixin):
             raise ValueError("TRT-LLM does not support logprobs through this adapter")
         if config.get("n", 1) != 1:
             raise ValueError("TRT-LLM currently requires n=1")
+        maximum = config.get("max_tokens")
+        if maximum is not None and (type(maximum) is not int or maximum <= 0):
+            raise ValueError("max_tokens must be a positive integer")
+
+    def _sampling_params(self, prompt: str, config: dict):
+        from tensorrt_llm import SamplingParams
+
         tokens = self._tokenizer.encode(prompt, add_special_tokens=False)
         remaining = self._context_length - len(tokens)
         if remaining <= 0:
             raise ContextLengthExceeded("The prompt leaves no room for output tokens")
         maximum = config.get("max_tokens", XINFERENCE_MAX_TOKENS)
-        if maximum is not None and (type(maximum) is not int or maximum <= 0):
-            raise ValueError("max_tokens must be a positive integer")
         options = {
             name: config[name]
             for name in (
@@ -438,9 +486,39 @@ class TRTLLMModel(PrefillMixin, LLM, ChatModelMixin):
         )
         if type(options["stop_token_ids"]) is int:
             options["stop_token_ids"] = [options["stop_token_ids"]]
+        elif isinstance(options["stop_token_ids"], list):
+            # TRT's SamplingParams._setup can append generation-config EOS IDs.
+            options["stop_token_ids"] = options["stop_token_ids"].copy()
         if self.reasoning_parser is not None:
             options.setdefault("skip_special_tokens", False)
         return tokens, SamplingParams(**options)
+
+    def _needs_streaming_stop(self, params) -> bool:
+        # TRT also matches stop strings in decoded text. A match inside a token
+        # can end a streaming request before the engine reaches max_tokens.
+        stop = params.stop
+        if not stop:
+            return False
+        # ignore_eos disables native stop words, even for special tokens.
+        if params.ignore_eos and not params.skip_special_tokens:
+            return True
+        stops = [stop] if isinstance(stop, str) else stop
+        return any(value not in self._special_tokens for value in stops)
+
+    def _nonstream_text(self, choice, params) -> str:
+        # A length limit can split a UTF-8 character. Full decode appends a
+        # replacement character where TRT's incremental decoder holds the bytes.
+        if choice.text.endswith("\ufffd") and choice.finish_reason == "length":
+            decode = getattr(self._tokenizer, "decode_incrementally", None)
+            if decode is not None:
+                text, _ = decode(
+                    choice.token_ids,
+                    flush=True,
+                    skip_special_tokens=params.skip_special_tokens,
+                    stream_interval=self._model_config.get("stream_interval", 1),
+                )
+                return text
+        return choice.text
 
     @staticmethod
     def _usage(output) -> CompletionUsage:
@@ -463,7 +541,39 @@ class TRTLLMModel(PrefillMixin, LLM, ChatModelMixin):
         generate_config: Optional[dict] = None,
         request_id: Optional[str] = None,
     ) -> Union[Completion, AsyncGenerator[CompletionChunk, None]]:
-        config = dict(generate_config or {})
+        return await self._generate(prompt, dict(generate_config or {}), request_id)
+
+    def _prepare_input(self, prompt: Union[str, Callable[[], str]], config: dict):
+        from ..xavier.cache_lifecycle import CACHE_SESSION_ARG, CacheSessionTag
+
+        tokens, params = self._sampling_params(
+            prompt() if callable(prompt) else prompt, config
+        )
+        session = config.get(CACHE_SESSION_ARG)
+        if (
+            not isinstance(session, CacheSessionTag)
+            or not self.supports_agent_cache_lifecycle()
+        ):
+            return tokens, params, None
+
+        from ..xavier.contract import KVCacheContract, build_prefix_keys
+        from ..xavier.prefix import prefix_keys
+
+        cache = self._xavier_cache_config
+        contract = KVCacheContract.from_dict(cache["contract"])
+        keys = (
+            prefix_keys(tokens, contract.block_size)
+            if cache.get("shared_prefix")
+            else [key.digest for key in build_prefix_keys(contract, tokens)]
+        )
+        return tokens, params, (cache, session, keys)
+
+    async def _generate(
+        self,
+        prompt: Union[str, Callable[[], str]],
+        config: dict,
+        request_id: Optional[str],
+    ) -> Union[Completion, AsyncGenerator[CompletionChunk, None]]:
         if "priority" in config and not self.supports_native_request_priority:
             raise ValueError(TRT_PRIORITY_VERSION)
         priority = validate_request_priority(config.pop("priority", 0))
@@ -479,29 +589,41 @@ class TRTLLMModel(PrefillMixin, LLM, ChatModelMixin):
                     "TRT-LLM cache_salt is not supported by this configuration"
                 )
             request_options["cache_salt"] = salt
-        tokens, params = self._sampling_params(prompt, config)
-        from ..xavier.cache_lifecycle import CACHE_SESSION_ARG, bind_cache_session
-
-        if self.supports_agent_cache_lifecycle():
-            from ..xavier.contract import KVCacheContract, build_prefix_keys
-            from ..xavier.prefix import prefix_keys
-
-            cache = self._xavier_cache_config
-            contract = KVCacheContract.from_dict(cache["contract"])
-            keys = (
-                prefix_keys(tokens, contract.block_size)
-                if cache.get("shared_prefix")
-                else [key.digest for key in build_prefix_keys(contract, tokens)]
-            )
-            await bind_cache_session(cache, config.get(CACHE_SESSION_ARG), keys)
+        self._validate_sampling(config)
         request_id = request_id or str(uuid.uuid4())
+        # A lazy or suspended stream can outlive the engine that prepared it.
+        engine, pd = self._engine, self._pd
+
+        def check_engine():
+            if self._engine is not engine or engine is None:
+                raise RuntimeError("TRT-LLM engine changed before request submission")
+
+        if callable(prompt) or len(prompt) >= OFFLOAD_CHARS:
+            if self._prompts is None:
+                raise RuntimeError("TRT-LLM model is not loaded")
+            if self._has_native_request(request_id):
+                raise ValueError("A TRT-LLM request with this ID is already active")
+            tokens, params, binding = await self._prompts.run(
+                request_id, self._prepare_input, prompt, config
+            )
+        else:
+            tokens, params, binding = self._prepare_input(prompt, config)
+        if binding is not None:
+            from ..xavier.cache_lifecycle import bind_cache_session
+
+            await bind_cache_session(*binding)
         created = int(time.time())
         pd_state = None
-        prefill = self._pd is not None and self._pd.role == "prefill"
-        if prefill and config.get("stream"):
+        streaming = bool(config.get("stream"))
+        native_streaming = (
+            streaming or pd is not None or self._needs_streaming_stop(params)
+        )
+        prefill = pd is not None and pd.role == "prefill"
+        if prefill and streaming:
             raise ValueError("TRT-LLM prefill requires a non-streaming P/D request")
-        if self._pd is not None:
-            pd_state = await self._pd.prepare(
+        if pd is not None:
+            check_engine()
+            pd_state = await pd.prepare(
                 request_id, tokens, config.get("_pd_kv_transfer_params")
             )
             if prefill:
@@ -510,15 +632,14 @@ class TRTLLMModel(PrefillMixin, LLM, ChatModelMixin):
             raise ValueError("TRT-LLM remote prefill requires explicit P/D roles")
 
         def start():
+            check_engine()
             if self._has_native_request(request_id):
                 raise ValueError("A TRT-LLM request with this ID is already active")
             request = (
-                self._pd.submit(
-                    self._engine, tokens, params, pd_state, **request_options
-                )
-                if self._pd is not None
-                else self._engine.generate_async(
-                    tokens, params, streaming=True, **request_options
+                pd.submit(engine, tokens, params, pd_state, **request_options)
+                if pd is not None
+                else engine.generate_async(
+                    tokens, params, streaming=native_streaming, **request_options
                 )
             )
             self._requests[request_id] = request
@@ -526,7 +647,7 @@ class TRTLLMModel(PrefillMixin, LLM, ChatModelMixin):
 
         def finish(request):
             try:
-                if self._engine is not None and not request.finished:
+                if self._engine is engine and not request.finished:
                     request.abort()
             except Exception:
                 logger.warning(
@@ -535,7 +656,7 @@ class TRTLLMModel(PrefillMixin, LLM, ChatModelMixin):
             finally:
                 retiring = self.__dict__.get("_retiring_requests")
                 if (
-                    self._engine is not None
+                    self._engine is engine
                     and retiring is not None
                     and not request.finished
                 ):
@@ -545,21 +666,64 @@ class TRTLLMModel(PrefillMixin, LLM, ChatModelMixin):
                     )
                     self._retirement_tasks.add(task)
                     task.add_done_callback(self._retirement_tasks.discard)
-                self._requests.pop(request_id, None)
-                if self._pd is not None and self._pd.backend == "xavier":
+                if self._requests.get(request_id) is request:
+                    self._requests.pop(request_id, None)
+                if pd is not None and pd.backend == "xavier":
                     from .pd import forget_request
 
                     forget_request(request)
 
         owns_prepared_state = (
-            pd_state is not None
-            and self._pd is not None
-            and self._pd.backend == "xavier"
+            pd_state is not None and pd is not None and pd.backend == "xavier"
         )
 
         diagnostics = inference_diagnostics.current_chat.get()
 
         admission = self._admit_prefill(request_id, len(tokens), salt)
+
+        async def native_chunks(request, observe):
+            first = True
+            async for output in request:
+                if first and (
+                    getattr(output, "finished", False)
+                    or any(
+                        c.text_diff or len(getattr(c, "token_ids", ()))
+                        for c in output.outputs
+                    )
+                ):
+                    observe(len(tokens), getattr(output, "cached_tokens", None))
+                    first = False
+                if pd is not None:
+                    pd.check_import(pd_state)
+                chunk = CompletionChunk(
+                    id=request_id,
+                    object="text_completion",
+                    created=created,
+                    model=self.model_uid,
+                    choices=[
+                        dict(
+                            text=choice.text_diff,
+                            index=choice.index,
+                            logprobs=None,
+                            finish_reason=choice.finish_reason,
+                        )
+                        for choice in output.outputs
+                    ],
+                )
+                # The shared chat parser consumes text only before finish.
+                # A native terminal result may still contain generated text.
+                if any(
+                    c["text"] and c["finish_reason"] is not None
+                    for c in chunk["choices"]
+                ):
+                    yield {
+                        **chunk,
+                        "choices": [
+                            {**c, "finish_reason": None} for c in chunk["choices"]
+                        ],
+                    }
+                    chunk["choices"] = [{**c, "text": ""} for c in chunk["choices"]]
+                yield chunk
 
         async def stream():
             async with admission as observe:
@@ -568,50 +732,18 @@ class TRTLLMModel(PrefillMixin, LLM, ChatModelMixin):
                     if owns_prepared_state:
                         yield None  # Enter cleanup before transferring this stream.
                     request = start()
-                    first = True
-                    async for output in request:
-                        if first and (
-                            getattr(output, "finished", False)
-                            or any(
-                                c.text_diff or len(getattr(c, "token_ids", ()))
-                                for c in output.outputs
-                            )
-                        ):
-                            observe(len(tokens), getattr(output, "cached_tokens", None))
-                            first = False
-                        if self._pd is not None:
-                            self._pd.check_import(pd_state)
-                        chunk = CompletionChunk(
-                            id=request_id,
-                            object="text_completion",
-                            created=created,
-                            model=self.model_uid,
-                            choices=[
-                                dict(
-                                    text=choice.text_diff,
-                                    index=choice.index,
-                                    logprobs=None,
-                                    finish_reason=choice.finish_reason,
-                                )
-                                for choice in output.outputs
-                            ],
+                    chunks = native_chunks(request, observe)
+                    empty = getattr(getattr(request, "aqueue", None), "empty", None)
+                    if (
+                        pd is None
+                        and callable(empty)
+                        and not (
+                            self.reasoning_parser
+                            and self.reasoning_parser.check_content_parser()
                         )
-                        # The shared chat parser consumes text only before finish.
-                        # A native terminal result may still contain generated text.
-                        if any(
-                            c["text"] and c["finish_reason"] is not None
-                            for c in chunk["choices"]
-                        ):
-                            yield {
-                                **chunk,
-                                "choices": [
-                                    {**c, "finish_reason": None}
-                                    for c in chunk["choices"]
-                                ],
-                            }
-                            chunk["choices"] = [
-                                {**c, "text": ""} for c in chunk["choices"]
-                            ]
+                    ):
+                        chunks = coalesce_text(chunks, empty)
+                    async for chunk in chunks:
                         yield chunk
                     if (config.get("stream_options") or {}).get("include_usage"):
                         yield CompletionChunk(
@@ -630,10 +762,10 @@ class TRTLLMModel(PrefillMixin, LLM, ChatModelMixin):
                 finally:
                     if request is not None:
                         finish(request)
-                    if self._pd is not None:
-                        await self._pd.release(request_id)
+                    if pd is not None:
+                        await pd.release(request_id)
 
-        if config.get("stream", False):
+        if streaming:
             result_stream = stream()
             if owns_prepared_state:
                 await anext(result_stream)
@@ -647,8 +779,8 @@ class TRTLLMModel(PrefillMixin, LLM, ChatModelMixin):
                 observe(
                     len(tokens), getattr(output, "cached_tokens", None), timed=False
                 )
-                if self._pd is not None:
-                    self._pd.check_import(pd_state)
+                if pd is not None:
+                    pd.check_import(pd_state)
                 result = Completion(
                     id=request_id,
                     object="text_completion",
@@ -657,7 +789,11 @@ class TRTLLMModel(PrefillMixin, LLM, ChatModelMixin):
                     usage=self._usage(output),
                     choices=[
                         dict(
-                            text=choice.text,
+                            text=(
+                                choice.text
+                                if native_streaming
+                                else self._nonstream_text(choice, params)
+                            ),
                             index=choice.index,
                             logprobs=None,
                             finish_reason=choice.finish_reason,
@@ -667,15 +803,15 @@ class TRTLLMModel(PrefillMixin, LLM, ChatModelMixin):
                 )
                 if prefill:
                     cast(Dict[str, Any], result)["_pd_kv_transfer_params"] = (
-                        await self._pd.publish(request_id, tokens, output)
+                        await pd.publish(request_id, tokens, output)
                     )
                     published = True
                 return result
             finally:
                 if request is not None:
                     finish(request)
-                if self._pd is not None and (not prefill or not published):
-                    await self._pd.release(request_id)
+                if pd is not None and (not prefill or not published):
+                    await pd.release(request_id)
 
     async def async_chat(self, messages, generate_config=None, request_id=None):
         config = dict(generate_config or {})
@@ -683,17 +819,23 @@ class TRTLLMModel(PrefillMixin, LLM, ChatModelMixin):
             raise ValueError(
                 "TRT-LLM tool calling is not supported by this adapter yet"
             )
+        size = 0
         for message in messages:
             content = message.get("content")
             if isinstance(content, list):
-                if any(
-                    not isinstance(part, dict)
-                    or part.get("type") != "text"
-                    or not isinstance(part.get("text"), str)
-                    for part in content
-                ):
-                    raise ValueError("TRT-LLM currently requires plain text messages")
-            elif not isinstance(content, (str, type(None))):
+                for part in content:
+                    if (
+                        not isinstance(part, dict)
+                        or part.get("type") != "text"
+                        or not isinstance(part.get("text"), str)
+                    ):
+                        raise ValueError(
+                            "TRT-LLM currently requires plain text messages"
+                        )
+                    size += len(part["text"]) + 1
+            elif isinstance(content, str):
+                size += len(content)
+            elif content is not None:
                 raise ValueError("TRT-LLM currently requires plain text messages")
         if config.get("chat_template_kwargs") is None:
             config.pop("chat_template_kwargs", None)
@@ -704,13 +846,19 @@ class TRTLLMModel(PrefillMixin, LLM, ChatModelMixin):
             or {}
         )
         context.setdefault("enable_thinking", self._enable_thinking)
-        prompt = self.get_full_context(
-            [dict(message) for message in messages],
-            self.model_family.chat_template,
-            tokenizer=self._tokenizer,
-            **context,
-        )
-        result = await self.async_generate(prompt, config, request_id)
+
+        def render() -> str:
+            return self.get_full_context(
+                [dict(message) for message in messages],
+                self.model_family.chat_template,
+                tokenizer=self._tokenizer,
+                **context,
+            )
+
+        # Render and encode a long conversation in one worker dispatch. Even a
+        # short conversation can expand into a long prompt after rendering.
+        large = size >= OFFLOAD_CHARS or len(messages) >= OFFLOAD_MESSAGES
+        result = await self._generate(render if large else render(), config, request_id)
         if config.get("stream"):
             chunks = self._async_to_chat_completion_chunks(
                 result, self.reasoning_parser, context

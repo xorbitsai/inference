@@ -12,13 +12,19 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import asyncio
 import multiprocessing
 from concurrent.futures import ProcessPoolExecutor
 from typing import Any
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from ..restful.async_restful_client import AsyncClient, AsyncRESTfulChatModelHandle
+from ..restful.async_restful_client import (
+    AsyncClient,
+    AsyncRESTfulChatModelHandle,
+    _async_http_error,
+)
 from ..restful.restful_client import Client, RESTfulChatModelHandle
 
 
@@ -236,3 +242,32 @@ def test_http_error_process_pool(endpoint):
         assert error.headers["Retry-After"] == "7"
         assert error.response.headers["Retry-After"] == "7"
         assert pool.submit(abs, -1).result(timeout=30) == 1
+
+
+@pytest.mark.asyncio
+async def test_async_http_error_body_timeout_preserves_status_and_headers():
+    from ..restful import XinferenceAPIError
+
+    response = Mock()
+    response.status = 429
+    response.reason = "Too Many Requests"
+    response.headers = {"Retry-After": "7"}
+    response.json = AsyncMock(side_effect=asyncio.TimeoutError())
+    response.release = Mock()
+    response.wait_for_close = AsyncMock()
+
+    error = await _async_http_error("Failed to list model", response)
+
+    assert isinstance(error, XinferenceAPIError)
+    assert error.status_code == 429
+    assert error.code is None
+    assert error.type is None
+    assert error.message == "HTTP 429 Too Many Requests"
+    assert str(error) == "Failed to list model, detail: HTTP 429 Too Many Requests"
+    assert error.headers["Retry-After"] == "7"
+    assert error.headers["retry-after"] == "7"
+    assert error.response.status_code == 429
+    assert error.response.headers["Retry-After"] == "7"
+    response.json.assert_awaited_once_with(content_type=None)
+    response.release.assert_called_once_with()
+    response.wait_for_close.assert_awaited_once_with()

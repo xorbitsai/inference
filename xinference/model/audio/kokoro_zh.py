@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Optional
 
 import numpy as np
 
+from ...core.exceptions import InvalidModelRequestError
 from ...device_utils import get_available_device, is_device_available
 from .kokoro import check_kokoro_speed, encode_kokoro_audio
 
@@ -113,7 +114,7 @@ class KokoroZHModel:
         from .utils import apply_audio_seed
 
         if stream:
-            raise Exception("Kokoro does not support stream mode.")
+            raise InvalidModelRequestError("Kokoro does not support stream mode.")
         apply_audio_seed(kwargs)
         assert self._model is not None
         if not voice:

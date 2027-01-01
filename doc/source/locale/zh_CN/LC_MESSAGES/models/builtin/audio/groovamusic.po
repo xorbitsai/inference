@@ -1,0 +1,70 @@
+# GroovaMusic translations for Xinference.
+# This file is distributed under the same license as the Xinference package.
+msgid ""
+msgstr ""
+"Project-Id-Version: Xinference\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2027-01-01 07:44+0800\n"
+"PO-Revision-Date: 2027-01-01 07:44+0800\n"
+"Last-Translator: Xinference contributors\n"
+"Language: zh_CN\n"
+"Language-Team: zh_CN\n"
+"Plural-Forms: nplurals=1; plural=0;\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=utf-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Generated-By: Babel 2.19.0\n"
+
+#: ../../source/models/builtin/audio/groovamusic.rst:5
+msgid "GroovaMusic"
+msgstr "GroovaMusic"
+
+#: ../../source/models/builtin/audio/groovamusic.rst:7
+msgid "**Model Name:** GroovaMusic"
+msgstr "**模型名称:** GroovaMusic"
+
+#: ../../source/models/builtin/audio/groovamusic.rst:8
+msgid "**Model Family:** groovamusic"
+msgstr "**模型系列:** groovamusic"
+
+#: ../../source/models/builtin/audio/groovamusic.rst:9
+msgid "**Abilities:** ['text2music']"
+msgstr "**能力:** ['text2music']"
+
+#: ../../source/models/builtin/audio/groovamusic.rst:10
+msgid "**Multilingual:** True"
+msgstr "**多语言:** 是"
+
+#: ../../source/models/builtin/audio/groovamusic.rst:13
+msgid "Specifications"
+msgstr "规格"
+
+#: ../../source/models/builtin/audio/groovamusic.rst:15
+msgid "**PyTorch model ID:** inclusionAI/GroovaMusic"
+msgstr "**PyTorch 模型 ID:** inclusionAI/GroovaMusic"
+
+#: ../../source/models/builtin/audio/groovamusic.rst:16
+msgid "**SGLang model ID:** inclusionAI/GroovaMusic"
+msgstr "**SGLang 模型 ID:** inclusionAI/GroovaMusic"
+
+#: ../../source/models/builtin/audio/groovamusic.rst:20
+msgid ""
+"For non-commercial academic research only. See :ref:`GroovaMusic license and"
+" usage <groovamusic_speech>`."
+msgstr "仅限非商业学术研究。详见 :ref:`GroovaMusic 许可证和使用说明 <groovamusic_speech>`。"
+
+#: ../../source/models/builtin/audio/groovamusic.rst:22
+msgid "Execute the following command to launch the model::"
+msgstr "运行以下命令启动模型::"
+
+#: ../../source/models/builtin/audio/groovamusic.rst:27
+msgid "Available engines"
+msgstr "可用引擎"
+
+#: ../../source/models/builtin/audio/groovamusic.rst:29
+msgid "``PyTorch``"
+msgstr "``PyTorch``"
+
+#: ../../source/models/builtin/audio/groovamusic.rst:30
+msgid "``SGLang``"
+msgstr "``SGLang``"

@@ -132,6 +132,9 @@ async def test_async_generate_records_final_engine_metrics(monkeypatch, stream):
     model.model_uid = "demo"
     model.reasoning_parser = None
     model._nixl_config = model._xavier_config = None
+    from ...prefill import PrefillAdmission, PrefillPolicy
+
+    model._prefill = PrefillAdmission(PrefillPolicy())
     model._engine = SimpleNamespace(generate=generate)
     model._track_engine_request = lambda _, outputs: outputs
     config = {"stream": stream, "max_tokens": 8, "n": 1}
@@ -145,3 +148,10 @@ async def test_async_generate_records_final_engine_metrics(monkeypatch, stream):
         assert [chunk async for chunk in result]
     assert sample.fields["cached_tokens"] == 1
     assert sample.fields["engine_ttft_ms"] == 12
+    assert sample.fields["prefill_class"] == "short"
+    assert not sample.fields["xl_active_at_entry"]
+    assert (
+        sample.fields["local_first_output_ms"]
+        >= sample.fields["local_admission_ms"]
+        >= 0
+    )

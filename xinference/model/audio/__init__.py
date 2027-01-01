@@ -193,6 +193,11 @@ def load_downloaded_models():
 def iter_audio_engine_specs(records: Iterable[dict]) -> Iterator[dict]:
     """Resolve shared audio records for both registration and documentation."""
     for spec in records:
+        if "model_specs" in spec:
+            shared = {k: v for k, v in spec.items() if k != "model_specs"}
+            for variant in spec["model_specs"]:
+                yield {**shared, **variant}
+            continue
         packages = (spec.get("virtualenv") or {}).get("packages", [])
         if (
             spec.get("model_family") != ACE_MUSIC_FAMILY

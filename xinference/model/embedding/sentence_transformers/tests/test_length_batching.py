@@ -234,6 +234,17 @@ async def test_non_integer_batch_size_returns_400(monkeypatch, batch_size):
     assert "batch_size" in invalid.json()["detail"]
 
 
+async def test_stop_cancels_waiting_embedding_batch_from_worker_thread(monkeypatch):
+    model = _make_model(monkeypatch)
+    await model.create_embedding(["hello"])
+    task = model._process_batch_task
+    assert task is not None and not task.done()
+    await asyncio.to_thread(model.stop)
+    done, _ = await asyncio.wait([task], timeout=5)
+    assert task in done and task.cancelled()
+    await asyncio.to_thread(model.stop)
+
+
 async def test_concurrent_requests_are_split_back_after_length_batching(monkeypatch):
     model = _make_model(monkeypatch)
     requests = [["x" * 512, f"short {i}"] for i in range(16)]

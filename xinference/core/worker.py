@@ -3811,6 +3811,12 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
 
     async def _launch_recovered_model(self, launch_args: Dict):
         """Previously placed replicas can recover without a live topology probe."""
+        peft_model_config = launch_args.get("peft_model_config")
+        if isinstance(peft_model_config, dict):
+            # The recovery file stores the LoRA settings as plain JSON.
+            launch_args["peft_model_config"] = PeftModelConfig.from_dict(
+                peft_model_config
+            )
         devices = launch_args.pop("_scheduler_last_gpus", None)
         launch_args.pop("_scheduler_reserved_gpus", None)
         if launch_args.get("gpu_idx") is not None or not valid_devices(devices):
@@ -3841,6 +3847,8 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 args = WorkerActor._recovery_args(self, uid, args)
                 serializable_args = {}
                 for k, v in args.items():
+                    if isinstance(v, PeftModelConfig):
+                        v = v.to_dict()
                     try:
                         json.dumps(v)
                         serializable_args[k] = v
@@ -10133,13 +10141,19 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
 
     @management_operation
     async def preflight_model_reload(
-        self, model_uid: str, python_executable: Optional[str]
+        self,
+        model_uid: str,
+        python_executable: Optional[str],
+        *,
+        patch: Optional[Dict[str, Any]] = None,
     ) -> None:
         from .model_generation import preflight_model_generation
 
         if model_uid in self.__dict__.get("_model_reload_active", set()):
             raise ModelReloadInProgress("This model already has a reload in progress")
-        await preflight_model_generation(self, model_uid, python_executable)
+        await preflight_model_generation(
+            self, model_uid, python_executable, patch=patch
+        )
 
     async def _replace_model_generation(
         self,
