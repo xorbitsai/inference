@@ -22,7 +22,7 @@ import xoscar as xo
 from fastapi import HTTPException
 
 from ...core.exceptions import PrefillRedirect
-from .. import restful_api
+from .. import restful_api, streaming
 from .test_llm_request_abort import _new_api, _Request
 
 
@@ -298,13 +298,13 @@ async def test_abort_during_source_cleanup_prevents_handoff(chat, monkeypatch):
     source.chat.return_value = chunks()
     source.decrease_serve_count.side_effect = release
     controllers = []
-    controller = restful_api._SSERequestAbortController
+    controller = streaming._SSERequestAbortController
 
     def capture(*args, **kwargs):
         controllers.append(controller(*args, **kwargs))
         return controllers[-1]
 
-    monkeypatch.setattr(restful_api, "_SSERequestAbortController", capture)
+    monkeypatch.setattr(streaming, "_SSERequestAbortController", capture)
     response = await api.create_chat_completion(_request(stream=True))
     read = asyncio.create_task(anext(response.body_iterator))
     try:

@@ -24,6 +24,8 @@ from xinference.model.llm.context_length import (
     ContextLengthExceeded,
 )
 
+from .. import streaming
+
 CODEX_TOOLS = [
     {
         "type": "function",
@@ -1391,7 +1393,7 @@ async def test_responses_stream_lifecycle(monkeypatch, phase, stall_abort):
     abort_rpc = None
 
     if stall_abort:
-        controller_type = restful_api_module._SSERequestAbortController
+        controller_type = streaming._SSERequestAbortController
 
         def short_abort_timeout(*args, **kwargs):
             # Shorten an existing bound without adding one on unfixed code.
@@ -1401,7 +1403,7 @@ async def test_responses_stream_lifecycle(monkeypatch, phase, stall_abort):
             return controller_type(*args, **kwargs)
 
         monkeypatch.setattr(
-            restful_api_module, "_SSERequestAbortController", short_abort_timeout
+            streaming, "_SSERequestAbortController", short_abort_timeout
         )
 
         async def stalled_abort(_request_id):

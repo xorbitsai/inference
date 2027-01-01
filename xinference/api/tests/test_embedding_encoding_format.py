@@ -24,6 +24,7 @@ import pytest
 from fastapi import HTTPException
 
 from xinference.api import restful_api
+from xinference.api.handlers import embeddings
 from xinference.model.llm.context_length import ContextLengthExceeded
 
 
@@ -186,7 +187,7 @@ def test_base64_preserves_float32_bytes_and_metadata():
     item = {"embedding": vector, "weights": [0.25, 0.75]}
     payload = json_dumps({"data": [item], "model": "向量", "usage": usage})
 
-    encoded = restful_api._encode_embeddings_base64(payload)
+    encoded = embeddings._encode_embeddings_base64(payload)
     result = json.loads(encoded)
     assert base64.b64decode(result["data"][0]["embedding"]) == struct.pack(
         f"<{len(vector)}f", *vector
@@ -196,8 +197,8 @@ def test_base64_preserves_float32_bytes_and_metadata():
     assert result["usage"] == usage
 
     for parser in (None, MagicMock(side_effect=ValueError)):
-        with patch.object(restful_api, "_embedding_from_json", parser):
-            assert restful_api._encode_embeddings_base64(payload) == encoded
+        with patch.object(embeddings, "_embedding_from_json", parser):
+            assert embeddings._encode_embeddings_base64(payload) == encoded
 
 
 @pytest.mark.asyncio

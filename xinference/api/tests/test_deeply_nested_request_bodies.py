@@ -26,7 +26,8 @@ from fastapi import HTTPException
 from starlette.requests import Request
 
 from ..._compat import BaseModel
-from ..restful_api import RESTfulAPI, _parse_kwargs
+from ..handlers.common import _parse_kwargs
+from ..restful_api import RESTfulAPI
 from ..routers import admin
 from ..routers.admin import cache_model
 from ..routers.token_routers import _parse_payload

@@ -30,7 +30,9 @@ from ...core.exceptions import InvalidAudioInputError
 from ...core.model import ModelActor
 from ...model.audio.native_async import NativeAsyncAudioModel
 from .. import restful_api as restful_api_module
+from ..handlers import audio
 from ..restful_api import RESTfulAPI
+from ..streaming_outcome import FailureOrigin, report_stream_failure
 
 
 class _NativeSpeechModel(NativeAsyncAudioModel):
@@ -241,7 +243,7 @@ async def test_speech_cleanup_releases_admission_when_remote_close_fails():
         aclose=AsyncMock(side_effect=RuntimeError("abort failed"))
     )
     with pytest.raises(RuntimeError, match="abort failed"):
-        await restful_api_module._close_speech_stream(model, iterator)
+        await audio._close_speech_stream(model, iterator)
     model.decrease_serve_count.assert_awaited_once()
 
 
@@ -267,7 +269,7 @@ async def test_speech_http_pcm_remains_binary_across_heartbeat_interval(monkeypa
         restful_api_module, "require_model", AsyncMock(return_value=model)
     )
     monkeypatch.setattr(
-        restful_api_module, "XINFERENCE_SSE_PING_ATTEMPTS_SECONDS", ping_interval
+        "xinference.constants.XINFERENCE_SSE_PING_ATTEMPTS_SECONDS", ping_interval
     )
     app = FastAPI()
 
@@ -316,9 +318,7 @@ async def test_pcm_failure_cannot_be_finalized_by_http_middleware(fails):
             yield b"first audio"
             if fails:
                 error = RuntimeError("incomplete audio")
-                restful_api_module.report_stream_failure(
-                    request, error, restful_api_module.FailureOrigin.MODEL_GENERATOR
-                )
+                report_stream_failure(request, error, FailureOrigin.MODEL_GENERATOR)
                 raise error
 
         return EventSourceResponse(audio(), media_type="application/octet-stream")

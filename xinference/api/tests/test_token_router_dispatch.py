@@ -10,6 +10,8 @@ import pytest
 from fastapi import FastAPI, Request
 
 from xinference.api import restful_api as restful_api_module
+from xinference.api import streaming
+from xinference.api.handlers import anthropic
 from xinference.api.restful_api import RESTfulAPI
 from xinference.core.router_config_store import RouterConfigStore
 from xinference.core.router_orchestration import RouterOrchestrationController
@@ -1712,16 +1714,14 @@ async def test_anthropic_virtual_stream_reports_precise_failure_origin(
                 raise ValueError("invalid upstream protocol")
                 yield  # pragma: no cover
 
-        monkeypatch.setattr(
-            RESTfulAPI, "_iter_openai_sse_bytes", staticmethod(broken_parser)
-        )
+        monkeypatch.setattr(streaming, "_iter_openai_sse_bytes", broken_parser)
 
     upstream_client = real_async_client(transport=httpx.MockTransport(upstream_handler))
     monkeypatch.setattr(
         restful_api_module.httpx, "AsyncClient", lambda **_: upstream_client
     )
     monkeypatch.setattr(
-        restful_api_module, "get_stream_outcome_reporter", lambda request: reporter
+        anthropic, "get_stream_outcome_reporter", lambda request: reporter
     )
     transport = httpx.ASGITransport(app=app)
     async with real_async_client(transport=transport, base_url="http://test") as client:

@@ -14,6 +14,7 @@ import pytest
 from fastapi import APIRouter, FastAPI, Request
 from fastapi.responses import JSONResponse
 
+from xinference.api.handlers import models as model_handler
 from xinference.api.routers import generation_tasks as routes
 
 BASE = "/v1/generation-tasks"
@@ -431,7 +432,7 @@ async def test_noop_abort_keeps_slot_until_engine_finishes(tmp_path, monkeypatch
         from xinference.api import restful_api
 
         monkeypatch.setattr(
-            restful_api, "actor_call", AsyncMock(return_value={"msg": "NO_OP"})
+            model_handler, "actor_call", AsyncMock(return_value={"msg": "NO_OP"})
         )
         api._cancel_running_task = Mock()
         api.abort_request = restful_api.RESTfulAPI.abort_request.__get__(api)
@@ -879,7 +880,7 @@ async def test_public_abort_of_task_owned_request_is_rejected(tmp_path, monkeypa
         # forwarded for a request id that a generation task owns: text-to-image
         # keeps the id in its kwargs and would lose its detached await.
         abort = AsyncMock(return_value={"msg": "DONE"})
-        monkeypatch.setattr(restful_api, "actor_call", abort)
+        monkeypatch.setattr(model_handler, "actor_call", abort)
         api._cancel_running_task = Mock()
         api.abort_request = restful_api.RESTfulAPI.abort_request.__get__(api)
         task = (await client.post(BASE, json=_payload("text_to_image"))).json()
@@ -920,7 +921,7 @@ async def test_public_abort_of_other_models_never_reads_the_generation_store(
         await client.get(BASE)  # start the store
         jobs = api._app.state.generation_tasks
         abort = AsyncMock(return_value={"msg": "DONE"})
-        monkeypatch.setattr(restful_api, "actor_call", abort)
+        monkeypatch.setattr(model_handler, "actor_call", abort)
         api._cancel_running_task = Mock()
         api.abort_request = restful_api.RESTfulAPI.abort_request.__get__(api)
 
@@ -959,7 +960,7 @@ async def test_stop_before_dispatch_is_not_reported_as_unsupported(
         # The worker has not registered the request yet, so the engine abort is a
         # NO_OP even though it installed the cancel tombstone.
         monkeypatch.setattr(
-            restful_api, "actor_call", AsyncMock(return_value={"msg": "NO_OP"})
+            model_handler, "actor_call", AsyncMock(return_value={"msg": "NO_OP"})
         )
         api._cancel_running_task = Mock()
         api.abort_request = restful_api.RESTfulAPI.abort_request.__get__(api)
@@ -1000,7 +1001,7 @@ async def test_public_abort_is_scoped_by_model_uid(tmp_path, monkeypatch):
         from xinference.api import restful_api
 
         abort = AsyncMock(return_value={"msg": "DONE"})
-        monkeypatch.setattr(restful_api, "actor_call", abort)
+        monkeypatch.setattr(model_handler, "actor_call", abort)
         api._cancel_running_task = Mock()
         api.abort_request = restful_api.RESTfulAPI.abort_request.__get__(api)
         task = (await client.post(BASE, json=_payload("text_to_image"))).json()

@@ -39,7 +39,7 @@ def register_routes(api: "RESTfulAPI") -> None:
         return JSONResponse(content=service(api).list())
 
     async def create_benchmark(body: BenchmarkConfig, request: Request) -> JSONResponse:
-        from ..restful_api import _request_credential
+        from ..dependencies import _request_credential
 
         api._check_model_access(request, body.model_uid, "LLM")
         token = _request_credential(request)

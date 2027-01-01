@@ -22,7 +22,10 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi import HTTPException
 
-from .. import restful_api
+from .. import restful_api, streaming
+from ..handlers import anthropic as messages_handler
+from ..handlers import chat as chat_handler
+from ..handlers import responses as responses_handler
 
 
 class _Request:
@@ -241,7 +244,8 @@ async def test_protocol_request_id_admission_conflict(
     fixed_uuid = SimpleNamespace(
         uuid4=lambda: SimpleNamespace(hex=c.request_id), uuid1=lambda: c.request_id
     )
-    monkeypatch.setattr(restful_api, "uuid", fixed_uuid)
+    monkeypatch.setattr(responses_handler, "uuid", fixed_uuid)
+    monkeypatch.setattr(messages_handler, "uuid", fixed_uuid)
     monkeypatch.setattr(model_module, "uuid", fixed_uuid)
     await c.reject("aborted")
     body = {"model": "test-model", "stream": stream}
@@ -398,8 +402,8 @@ async def test_chat_routing_key_is_scoped_to_the_credential(monkeypatch):
         await api.create_chat_completion(
             _Request(dict(long_request, routing_key="new"))
         )
-    if restful_api._PREFILL_CLEANUPS:
-        await asyncio.gather(*restful_api._PREFILL_CLEANUPS)
+    if chat_handler._PREFILL_CLEANUPS:
+        await asyncio.gather(*chat_handler._PREFILL_CLEANUPS)
     release.assert_not_awaited()
 
     supervisor.get_chat_model.reset_mock()
@@ -612,7 +616,7 @@ async def _create_streaming_response(
 
     monkeypatch.setattr(restful_api, "require_model", AsyncMock(return_value=model))
     monkeypatch.setattr(
-        restful_api,
+        chat_handler,
         "require_chat_model",
         AsyncMock(return_value=(model, True, finish_prefill is not None)),
     )
@@ -647,7 +651,7 @@ async def _create_streaming_response(
     if kind == "responses":
         request_id = body.pop("request_id", "responses-request")
         monkeypatch.setattr(
-            restful_api,
+            responses_handler,
             "uuid",
             SimpleNamespace(uuid4=lambda: SimpleNamespace(hex=request_id)),
         )
@@ -672,7 +676,7 @@ async def test_chat_releases_reservation_if_stream_never_starts(monkeypatch, opt
     response, model, _ = await _create_streaming_response(
         monkeypatch, "chat", None, extra_body=options
     )
-    reservation_id = restful_api.require_chat_model.await_args.kwargs["reservation_id"]
+    reservation_id = chat_handler.require_chat_model.await_args.kwargs["reservation_id"]
     await response.background()
     model.chat.assert_not_awaited()
     model.release_chat_reservation.assert_awaited_once_with(reservation_id)
@@ -701,7 +705,7 @@ async def test_prefill_finishes_once_on_first_output_or_abandoned_stream(
         extra_body={"messages": [{"role": "user", "content": "a" * 10000}]},
         finish_prefill=release,
     )
-    call = restful_api.require_chat_model.await_args.kwargs
+    call = chat_handler.require_chat_model.await_args.kwargs
     release.assert_not_awaited()
     if read_first:
         assert await anext(response.body_iterator) == b'{"choices": []}'
@@ -1034,7 +1038,7 @@ async def test_sse_disconnect_after_kv_switch_reaches_original_stream(
     anchor._serving_generation = current
     try:
         await anext(stream)
-        controller = restful_api._SSERequestAbortController(
+        controller = streaming._SSERequestAbortController(
             anchor, "r", _Request({}), kind
         )
         controller.bind_model_iterator(stream)
@@ -1062,7 +1066,7 @@ async def test_kv_transport_failure_without_matching_abort_is_not_eof():
     anchor = SimpleNamespace(kv_stream_aborted=AsyncMock(return_value=False))
     stream._xinference_kv_anchor = anchor
     with pytest.raises(ConnectionRefusedError):
-        await anext(restful_api._model_stream_source(stream))
+        await anext(streaming._model_stream_source(stream))
     anchor.kv_stream_aborted.assert_awaited_once_with("live")
 
 
@@ -1150,7 +1154,7 @@ async def test_paused_sse_after_aborted_kv_generation_retires(monkeypatch):
             assert [chunk async for chunk in response.body_iterator] == ["[DONE]"]
             assert not await anchor.kv_stream_aborted(stream._uid)
             assert [chunk async for chunk in replacement] == ["new:1", "new:2"]
-            await restful_api._close_async_iterator(replacement)
+            await streaming._close_async_iterator(replacement)
 
 
 @pytest.mark.asyncio
@@ -1227,7 +1231,7 @@ async def test_pending_sse_disconnect_supports_older_actors():
     async def abort_request(request_id):
         aborted.append(request_id)
 
-    controller = restful_api._SSERequestAbortController(
+    controller = streaming._SSERequestAbortController(
         SimpleNamespace(abort_request=abort_request), "r", _Request({}), "chat"
     )
     controller.bind_pending_stream({})
@@ -1252,7 +1256,7 @@ async def test_sse_disconnect_precedes_deferred_close_handler():
         _run_close_handler=AsyncMock(),
         client_close_handler_callable=existing,
     )
-    restful_api._observe_sse_disconnect(response, abort)
+    streaming._observe_sse_disconnect(response, abort)
     await response._listen_for_disconnect(
         AsyncMock(side_effect=[{"type": "http.request"}, disconnect])
     )
@@ -1282,7 +1286,7 @@ async def test_real_sse_disconnect_aborts_and_cleans_stream(monkeypatch, kind, p
     if kind == "chat":
         assert (
             model.chat.await_args.kwargs["_chat_reservation_id"]
-            == restful_api.require_chat_model.await_args.kwargs["reservation_id"]
+            == chat_handler.require_chat_model.await_args.kwargs["reservation_id"]
         )
         model.release_chat_reservation.assert_not_awaited()
 
@@ -1410,7 +1414,7 @@ async def test_responses_disconnect_releases_decode_while_prefill_abort_is_block
 
     monkeypatch.setattr(FakeStage, "abort_request", abort_stage)
     controllers = []
-    controller_type = restful_api._SSERequestAbortController
+    controller_type = streaming._SSERequestAbortController
 
     def short_abort_timeout(*args, **kwargs):
         assert kwargs["abort_timeout"] == 5
@@ -1419,7 +1423,7 @@ async def test_responses_disconnect_releases_decode_while_prefill_abort_is_block
         controllers.append(controller)
         return controller
 
-    monkeypatch.setattr(restful_api, "_SSERequestAbortController", short_abort_timeout)
+    monkeypatch.setattr(streaming, "_SSERequestAbortController", short_abort_timeout)
     pool = await xo.create_actor_pool("127.0.0.1", n_process=0)
     async with pool:
         prefill = await xo.create_actor(
@@ -1503,7 +1507,7 @@ async def test_sse_abort_observes_late_exception(caplog, abort_timeout):
         raise RuntimeError("late abort failure")
 
     model = SimpleNamespace(abort_request=AsyncMock(side_effect=abort_model))
-    controller = restful_api._SSERequestAbortController(
+    controller = streaming._SSERequestAbortController(
         model, "late-abort", _Request({}), "responses", abort_timeout=abort_timeout
     )
     loop = asyncio.get_running_loop()
@@ -1783,7 +1787,7 @@ async def test_disconnect_during_completed_stream_cleanup_keeps_release(
 async def test_disconnect_allows_pending_stream_release_to_finish_in_background(
     monkeypatch, kind, disconnect_during_send
 ):
-    monkeypatch.setattr(restful_api, "_STREAM_CLEANUP_WAIT_TIMEOUT", 0.05)
+    monkeypatch.setattr(streaming, "_STREAM_CLEANUP_WAIT_TIMEOUT", 0.05)
     source, closed, _ = _tracked_stream(wait_after_first=False)
     response, model, _ = await _create_streaming_response(monkeypatch, kind, source)
     sending_done = asyncio.Event()
@@ -1821,7 +1825,7 @@ async def test_disconnect_allows_pending_stream_release_to_finish_in_background(
         assert response_task in done, "Disconnected response still waits for release"
         response_task.result()
         assert release_task is not None and not release_task.done()
-        assert release_task in restful_api._pending_stream_cleanups
+        assert release_task in streaming._pending_stream_cleanups
         assert closed.is_set()
         assert not released.is_set()
         model.abort_request.assert_not_awaited()
@@ -1833,7 +1837,7 @@ async def test_disconnect_allows_pending_stream_release_to_finish_in_background(
             await release_task
 
     assert released.is_set()
-    assert release_task not in restful_api._pending_stream_cleanups
+    assert release_task not in streaming._pending_stream_cleanups
     model.decrease_serve_count.assert_awaited_once()
 
 
@@ -2101,7 +2105,7 @@ async def test_rejected_stream_setup_does_not_abort_request_owner(
 
     monkeypatch.setattr(restful_api.RESTfulAPI, "_get_model_last_error", last_error)
     monkeypatch.setattr(
-        restful_api,
+        streaming,
         "_observe_sse_disconnect",
         lambda response, handler: disconnect_handlers.append(handler),
     )
@@ -2428,10 +2432,10 @@ def test_short_chat_skips_credential_lookup_for_prefix_hint():
     from fastapi import Request
 
     request = Request({"type": "http", "headers": []})
-    with patch.object(restful_api, "_request_credential") as credential:
+    with patch.object(chat_handler, "_request_credential") as credential:
         for config in ({}, {"tools": [{"description": "small"}]}):
             assert (
-                restful_api._chat_prefix_hint(
+                chat_handler._chat_prefix_hint(
                     request, [{"role": "user", "content": "hi"}], config
                 )
                 is None
@@ -2442,7 +2446,7 @@ def test_short_chat_skips_credential_lookup_for_prefix_hint():
 def test_prefix_hint_is_scoped_and_only_uses_leading_context():
     from fastapi import Request
 
-    hint = restful_api._chat_prefix_hint
+    hint = chat_handler._chat_prefix_hint
     alice = Request({"type": "http", "headers": [(b"authorization", b"Bearer alice")]})
     bob = Request({"type": "http", "headers": [(b"authorization", b"Bearer bob")]})
     prefix = "long instructions " * 512
@@ -2473,7 +2477,7 @@ def test_chat_prefix_levels_preserve_shorter_shared_tools_and_credential_scope()
 
     def hint(doc, size, salt="one", credential=b"Bearer alice"):
         request = Request({"type": "http", "headers": [(b"authorization", credential)]})
-        return restful_api._chat_prefix_hint(
+        return chat_handler._chat_prefix_hint(
             request,
             [{"role": "user", "content": doc * size}],
             {"tools": [{"description": "t" * 9000}], "cache_salt": salt},
