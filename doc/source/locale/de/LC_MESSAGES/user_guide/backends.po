@@ -208,6 +208,10 @@ msgstr ""
 "veröffentlichten Modelle. Es ist die Standard-Engine für Modelle im "
 "PyTorch-Format."
 
+#: ../../source/user_guide/backends.rst:113
+msgid "The Transformers engine does not support the ``seed``, ``presence_penalty``, ``frequency_penalty``, ``logprobs``, ``response_format`` and ``guided_*`` request parameters. It ignores them and logs a warning the first time each one is used."
+msgstr "Die Transformers-Engine unterstützt die Anfrageparameter ``seed``, ``presence_penalty``, ``frequency_penalty``, ``logprobs``, ``response_format`` und ``guided_*`` nicht. Sie ignoriert diese Parameter und protokolliert bei der ersten Verwendung jedes Parameters eine Warnung."
+
 #: ../../source/user_guide/backends.rst:120
 msgid "vLLM"
 msgstr "vLLM"

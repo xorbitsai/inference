@@ -156,10 +156,19 @@ class BatchScheduler:
         if not req_list:
             return
         self._in_flight = len(req_list)
+        # Requests with different LoRAs cannot share a forward or a KV cache.
+        groups: Dict[Optional[str], List[InferenceRequest]] = {}
+        for req in req_list:
+            groups.setdefault(self._get_lora_name(req), []).append(req)
         try:
-            await self._step_requests(req_list)
+            for group in groups.values():
+                await self._step_requests(group)
         finally:
             self._in_flight = 0
+
+    def _get_lora_name(self, req: InferenceRequest) -> Optional[str]:
+        get_lora_name = getattr(self._model, "get_lora_name", None)
+        return get_lora_name(req) if get_lora_name else None
 
     def _update_backlog(self) -> None:
         self._backlog.update(len(self._waiting_queue), time.monotonic())
@@ -250,9 +259,9 @@ class BatchScheduler:
                             )
 
         # Some requests have been completed. Batch size needs to be reduced for kv cache.
-        if stopped_batch_indexes and len(self._running_queue) > 0:
-            kv_cache = self._running_queue[0].kv_cache
-            active_requests = [r for r in req_list if not r.stopped]
+        active_requests = [r for r in req_list if not r.stopped]
+        if stopped_batch_indexes and active_requests:
+            kv_cache = active_requests[0].kv_cache
             try:
                 reduced_kv_cache = self._model.build_reduced_kv_cache(
                     kv_cache, stopped_batch_indexes
@@ -262,7 +271,7 @@ class BatchScheduler:
                 await self._fail_batch_requests(active_requests, e)
                 self._empty_cache()
                 return
-            for r in self._running_queue:
+            for r in active_requests:
                 r.kv_cache = reduced_kv_cache
 
         self._empty_cache()

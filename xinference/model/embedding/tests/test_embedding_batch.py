@@ -287,7 +287,8 @@ def test_validate_input_accepts_decodable_input(value):
     "value,truncate,ok",
     [
         ([[9468, 19044]], None, True),
-        ([[9468, 19044]], 1, False),  # prefix cuts the emoji mid-character
+        ([[9468, 19044]], 1, True),  # the cut emoji is dropped
+        ([[9906, 9468, 1917]], None, False),  # broken character inside the text
         ([[9906, 151000]], 1, True),  # bad id is truncated away
         ([[9906, 151000]], 2, False),
         ([[9468, 19044]], 0, True),
@@ -823,6 +824,22 @@ def test_fix_langchain_openai_inputs_decodes_per_element():
     assert fix(None, "foo") == "foo"
     assert fix(None, ["a", "b"]) == ["a", "b"]
     assert fix(None, [{"text": "b"}]) == [{"text": "b"}]
+
+
+def test_token_arrays_split_inside_a_character_drop_only_that_character():
+    # LangChain splits long texts at token boundaries. cl100k_base spreads
+    # rarer characters over several tokens, so a split can cut one in half.
+    tiktoken = pytest.importorskip("tiktoken")
+    text = "向量检索🙂檢索擴充 임베딩을 テスト"
+    ids = tiktoken.get_encoding("cl100k_base").encode(text)
+    dropped = set()
+    for cut in range(1, len(ids)):
+        head, tail = EmbeddingModel._fix_langchain_openai_inputs(
+            None, [ids[:cut], ids[cut:]]
+        )
+        assert text.startswith(head) and text.endswith(tail)
+        dropped.add(len(text) - len(head) - len(tail))
+    assert dropped == {0, 1}
 
 
 class _VocabTokenizer:

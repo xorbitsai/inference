@@ -36,19 +36,27 @@ msgstr ""
 "<API_KEY>``; si applicano i permessi del modello e lo scope ``models:read``."
 " È un protocollo Xinference, non l’API OpenAI Realtime."
 
-#: user_guide/realtime.rst:8
+#: user_guide/realtime.rst:10
 msgid ""
-"The initial adapter is opt-in segmental transcription for PyTorch ``Fun-ASR-"
-"Nano-2512``. Launch with ``realtime=True`` and a FunASR version providing "
-"``DynamicStreamingVAD``. It reuses loaded ASR and FSMN VAD weights; it does "
-"not load vLLM or promise incremental acoustic encoding. Other instances "
-"remain unchanged."
+"For segmental transcription on PyTorch, launch ``Fun-ASR-Nano-2512`` or "
+"``Fun-ASR-MLT-Nano-2512`` with ``realtime=True``. Both reuse the loaded "
+"ASR and FSMN VAD weights without vLLM. The model environment needs FunASR "
+"with ``DynamicStreamingVAD``."
 msgstr ""
-"Il primo adattatore offre trascrizione segmentata opzionale per PyTorch "
-"``Fun-ASR-Nano-2512``. Avviare con ``realtime=True`` e una versione FunASR "
-"con ``DynamicStreamingVAD``. Riutilizza i pesi ASR e FSMN VAD caricati; non "
-"carica vLLM e non garantisce codifica acustica incrementale. Le altre "
-"istanze restano invariate."
+"Per la trascrizione a segmenti con PyTorch, avviare ``Fun-ASR-Nano-2512`` "
+"o ``Fun-ASR-MLT-Nano-2512`` con ``realtime=True``. Entrambi riutilizzano i"
+" pesi di ASR e FSMN VAD già caricati senza ricorrere a vLLM. L’ambiente "
+"del modello richiede FunASR con ``DynamicStreamingVAD``."
+
+#: user_guide/realtime.rst:24
+msgid ""
+"For MLT-Nano, omit ``--model-engine``. This command uses the worker's "
+"FunASR installation. Set ``language`` to ``auto`` in the session to "
+"transcribe without a language hint."
+msgstr ""
+"Per MLT-Nano, omettere ``--model-engine``. Questo comando usa la versione "
+"di FunASR installata sul nodo di lavoro. Nella sessione, impostare "
+"``language`` su ``auto`` per trascrivere senza specificare la lingua."
 
 #: user_guide/realtime.rst:22
 msgid ""

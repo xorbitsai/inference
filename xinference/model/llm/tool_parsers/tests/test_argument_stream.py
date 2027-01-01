@@ -65,6 +65,11 @@ CALLS = {
         ',"line":7}}</tool_call>',
         ENCODED,
     ),
+    "hy4": (
+        "<tool_calls:opensource><tool_call:opensource>write<arg_key:opensource>code</arg_key:opensource><arg_value:opensource>",
+        "</arg_value:opensource><arg_key:opensource>line</arg_key:opensource><arg_value:opensource>7</arg_value:opensource></tool_call:opensource></tool_calls:opensource>",
+        CODE,
+    ),
     "glm5": (
         "<tool_call>write<arg_key>code</arg_key><arg_value>",
         "</arg_value><arg_key>line</arg_key><arg_value>7</arg_value></tool_call>",
@@ -155,7 +160,7 @@ def test_streams_tool_calls(parser_name, size):
 
     step(opening + value)
     before_close = "".join(call["function"]["arguments"] for call in calls)
-    if parser_name in ("llama3", "minimax_m3", "muse"):
+    if parser_name in ("hy4", "llama3", "minimax_m3", "muse"):
         assert not before_close
     else:
         assert "404" in before_close
@@ -185,7 +190,7 @@ def test_truncation_does_not_close_arguments(parser_name, finish_reason):
     model.tool_parser = TOOL_PARSERS[parser_name]()
     history, state = [""], {}
     partial = deltas(feed(model, opening + value, history, state))
-    assert bool(partial) == (parser_name not in ("llama3", "minimax_m3", "muse"))
+    assert bool(partial) == (parser_name not in ("hy4", "llama3", "minimax_m3", "muse"))
     chunk = feed(model, "", history, state, finish_reason)
     assert not deltas(chunk)
     assert chunk["choices"][0]["finish_reason"] == (

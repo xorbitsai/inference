@@ -13,15 +13,31 @@
 # limitations under the License.
 # CI: linux
 
+from types import SimpleNamespace
 from typing import List, Optional, Tuple
 
 import pytest
 
 from ....types import Completion, CompletionChunk
-from ..core import chat_context_var
+from ..core import LLM, chat_context_var
 from ..llm_family import BUILTIN_LLM_FAMILIES, match_llm
 from ..transformers.core import PytorchChatModel
 from ..utils import ChatModelMixin
+
+
+def test_hybrid_reasoning_without_tool_parser():
+    family = SimpleNamespace(
+        model_name="qwen3",
+        model_ability=["chat", "hybrid"],
+        reasoning_start_tag="<think>",
+        reasoning_end_tag="</think>",
+    )
+    model = SimpleNamespace(model_family=family)
+    LLM.prepare_parse_reasoning_content(
+        model, reasoning_content=True, enable_thinking=False
+    )
+    assert model.reasoning_parser.enable_thinking is False
+    assert model.reasoning_parser.auto_insert_start_tag is False
 
 
 def _parse_builtin_output(

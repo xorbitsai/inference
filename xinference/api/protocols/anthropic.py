@@ -808,6 +808,14 @@ def _anthropic_usage(usage: Dict[str, Any]) -> Dict[str, Any]:
     return result
 
 
+def _reasoning_content(payload: Dict[str, Any]) -> Optional[str]:
+    for key in ("reasoning_content", "reasoning"):
+        value = payload.get(key)
+        if isinstance(value, str) and value:
+            return value
+    return None
+
+
 def openai_to_anthropic(
     openai_response: Dict[str, Any],
     model: str,
@@ -823,8 +831,8 @@ def openai_to_anthropic(
         finish_reason = choice.get("finish_reason") or "stop"
         stop_sequence = choice.get("stop_sequence", stop_sequence)
         message = choice.get("message") or {}
-        reasoning = message.get("reasoning_content")
-        if include_thinking and isinstance(reasoning, str) and reasoning:
+        reasoning = _reasoning_content(message)
+        if include_thinking and reasoning:
             content_blocks.append(
                 {
                     "type": "thinking",
@@ -981,22 +989,31 @@ async def anthropic_stream_events(
                 yield item
 
         async for chunk in remaining_chunks():
-            if "error" in chunk:
-                error = chunk.get("error") or {}
+            error = chunk.get("error")
+            if error is not None:
+                error_type = (
+                    error.get("type") if isinstance(error, dict) else None
+                ) or "api_error"
+                error_message = (
+                    error.get("message") if isinstance(error, dict) else str(error)
+                ) or "Upstream stream failed"
                 yield {
                     "event": "error",
                     "data": json.dumps(
                         anthropic_error_response(
-                            error.get("type", "api_error"),
-                            error.get("message", "Upstream stream failed"),
+                            error_type,
+                            error_message,
                             request_id,
                         )
                     ),
                 }
                 return
 
-            usage = chunk.get("usage") or {}
-            total_usage.update(usage)
+            raw_usage = chunk.get("usage")
+            usage = raw_usage if isinstance(raw_usage, dict) else {}
+            for key, val in usage.items():
+                if val is not None:
+                    total_usage[key] = val
             output_tokens = int(usage.get("completion_tokens") or output_tokens)
             choices = chunk.get("choices") or []
             if not choices:
@@ -1004,8 +1021,8 @@ async def anthropic_stream_events(
 
             choice = choices[0]
             delta = choice.get("delta") or {}
-            reasoning = delta.get("reasoning_content")
-            if include_thinking and isinstance(reasoning, str) and reasoning:
+            reasoning = _reasoning_content(delta)
+            if include_thinking and reasoning:
                 if active_kind != "thinking":
                     if active_index is not None:
                         for event in finish_block(active_index):
@@ -1096,6 +1113,8 @@ async def anthropic_stream_events(
                 if function.get("name") and not state["name"]:
                     state["name"] = function["name"]
                 arguments = function.get("arguments")
+                if isinstance(arguments, dict) and arguments:
+                    arguments = json.dumps(arguments, ensure_ascii=False)
                 if isinstance(arguments, str) and arguments:
                     state["argument_fragments"].append(arguments)
 

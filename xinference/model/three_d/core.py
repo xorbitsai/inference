@@ -164,7 +164,7 @@ def create_three_d_model_instance(
     family = match_three_d_model(model_name, download_hub).copy(
         update={"model_engine": engine}
     )
-    if model_format is not None and model_format != family.model_format:
+    if model_format is not None and model_format.lower() != family.model_format.lower():
         raise ValueError(
             f"3D model {model_name} uses format {family.model_format}; "
             f"requested format {model_format} is unsupported"
