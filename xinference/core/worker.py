@@ -3509,10 +3509,11 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 # lock. If the replica set changes while an RPC is in flight,
                 # replay serially until the supervisor has the latest snapshot.
                 while True:
-                    replica_states = self._get_running_replica_states()
+                    snapshot = WorkerActor._get_registration_snapshot(self)
+                    replica_states = snapshot["replica_states"]
                     rejected = await supervisor_ref.add_worker(
                         self.address,
-                        replica_states=replica_states,
+                        **snapshot,
                         **self._ownership_metadata("add_worker"),
                     )
                     status_guard_ref = await xo.actor_ref(
@@ -3527,7 +3528,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                         address=supervisor_address,
                         uid=CacheTrackerActor.default_uid(),
                     )
-                    if self._get_running_replica_states() == replica_states:
+                    if WorkerActor._get_registration_snapshot(self) == snapshot:
                         break
 
                 # No await occurs between the final snapshot check and this
@@ -3731,6 +3732,19 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 refreshed_address,
             )
         self._supervisor_address = refreshed_address
+
+    def _get_registration_snapshot(self) -> Dict[str, Any]:
+        """Tell the Supervisor what runs here, and what is still being recovered."""
+        replica_states = self._get_running_replica_states()
+        snapshot: Dict[str, Any] = {"replica_states": replica_states}
+        running = {state["replica_model_uid"] for state in replica_states}
+        recovering = [
+            uid for uid in getattr(self, "_claimed_replicas", ()) if uid not in running
+        ]
+        if recovering:
+            # Only Supervisors that grant claims know this argument.
+            snapshot["recovering_replica_uids"] = recovering
+        return snapshot
 
     def _get_running_replica_states(
         self, *, include_services=False
@@ -3979,12 +3993,19 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             ):
                 # One shard or cache-sharing replica cannot restore a model alone.
                 return None
-            try:
-                return await supervisor_ref.claim_lost_replica(
-                    self.address, replica_uid
-                )
-            except AttributeError:
-                return None  # Older supervisors forget lost models.
+            # A registration that is under way would not report this claim, and
+            # the Supervisor would release it again.
+            async with getattr(self, "_supervisor_init_lock", None) or asyncio.Lock():
+                try:
+                    claimed = await xo.wait_for(
+                        supervisor_ref.claim_lost_replica(self.address, replica_uid),
+                        _SUPERVISOR_INIT_TIMEOUT,
+                    )
+                except AttributeError:
+                    return None  # Older supervisors forget lost models.
+                if claimed:
+                    self._claimed_replicas[replica_uid] = False
+                return claimed
 
         async def register() -> None:
             # Re-register with supervisor so recovered replicas are added
@@ -4139,8 +4160,6 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                     continue
 
                 logger.info("Recovering model %s ...", model_uid)
-                if claimed:
-                    self._claimed_replicas[model_uid] = False
                 # Remove non-callable keys that may have been serialized
                 launch_args.pop("launch_ts", None)
                 # Strip test-injected envs from persisted launch_args
@@ -8562,6 +8581,9 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             except Exception as e:
                 logger.warning(f"Failed to handle virtual environment info: {e}")
 
+        if model_uid in getattr(self, "_claimed_replicas", ()):
+            # The next registration reports it. The Supervisor may be away now.
+            return subpool_address
         try:
             # update status to READY
             abilities = await self._get_model_ability(model, model_type)
@@ -8671,7 +8693,9 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                     dict.fromkeys([*description["model_ability"], "decision"])
                 )
                 description["model_ability"] = abilities
-                if self._status_guard_ref is not None:
+                if self._status_guard_ref is not None and model_uid not in getattr(
+                    self, "_claimed_replicas", ()
+                ):
                     await self._status_guard_ref.update_instance_info(
                         parse_replica_model_uid(model_uid)[0],
                         {"model_ability": abilities},
@@ -9629,8 +9653,8 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         keep_recovery: bool = False,
     ) -> None:
         """Forget a stopped registration without issuing controller callbacks."""
-        self._model_uid_to_model.pop(model_uid, None)
-        getattr(self, "_claimed_replicas", {}).pop(model_uid, None)
+        if self._model_uid_to_model.pop(model_uid, None) is not None:
+            getattr(self, "_claimed_replicas", {}).pop(model_uid, None)
         if getattr(self, "_control_fence", None) is not None:
             self._model_uid_to_status_token.pop(model_uid, None)
         self._forget_scale_in_drain(model_uid)
@@ -10173,7 +10197,10 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             "stopping": LaunchStatus.TERMINATING.name,
             "stopped": LaunchStatus.TERMINATED.name,
         }
-        if self._status_guard_ref is not None:
+        # The next registration reports what became of a claimed replica.
+        if self._status_guard_ref is not None and model_uid not in getattr(
+            self, "_claimed_replicas", ()
+        ):
             try:
                 origin_uid, rank_suffix = parse_replica_model_uid(model_uid)
                 replica_id = rank_suffix if rank_suffix >= 0 else 0
