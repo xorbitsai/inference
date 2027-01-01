@@ -5,8 +5,11 @@
 import json
 import os
 import sys
+import threading
 import time
 from collections import OrderedDict, namedtuple
+from concurrent.futures import Future
+from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
@@ -180,6 +183,10 @@ def storage_runtime(monkeypatch):
             self.closed = False
             self.attached = True
             self.listener = None
+            self._lock = threading.Lock()
+            self._key_sizes = {}
+            self._client = self._pool = self
+            self.offline = False
             self.deleted = []
             self.finished_owners = []
             managers.append(self)
@@ -198,6 +205,7 @@ def storage_runtime(monkeypatch):
             self.finished_owners.append(l1_owners)
             for key in keys:
                 pool[key] = self.pending.pop(key).tensor.clone()
+                self._key_sizes[key] = pool[key].numel()
 
         def report_status(self):
             return {
@@ -225,8 +233,39 @@ def storage_runtime(monkeypatch):
         def delete(self, keys):
             self.deleted.extend(keys)
             removed = [key for key in keys if pool.pop(key, None) is not None]
-            if removed and self.listener is not None:
-                self.listener.on_l2_keys_deleted(removed)
+            if removed:
+                self._notify_keys_deleted(
+                    removed, [self._key_sizes.pop(k) for k in removed]
+                )
+
+        def _notify_keys_deleted(self, keys, sizes):
+            self.listener.on_l2_keys_deleted(keys)
+
+        def _wire_key(self, key):
+            return key
+
+        def submit_exists(self, key):
+            future = Future()
+            if self.offline:
+                future.set_exception(ConnectionError())
+            else:
+                future.set_result(key in pool)
+            return future
+
+        def submit_batch_exists(self, keys):
+            self.results = [
+                (
+                    7,
+                    not self.offline,
+                    "offline" if self.offline else "",
+                    [not self.offline and k in pool for k in keys],
+                )
+            ]
+            threading.Thread(target=self._client.drain_completions).start()
+            return 7
+
+        def drain_completions(self):
+            return self.results
 
         def close(self):
             self.closed = True
@@ -245,6 +284,9 @@ def storage_runtime(monkeypatch):
             StorageManagerConfig=config,
         ),
         "lmcache.v1.distributed.l2_adapters.config": dict(L2AdaptersConfig=config),
+        "lmcache.v1.distributed.l2_adapters.native_connector_l2_adapter": dict(
+            _object_key_to_string=lambda key: key
+        ),
         "lmcache.v1.distributed.l2_adapters.fs_native_l2_adapter": dict(
             FSNativeL2AdapterConfig=config
         ),
@@ -580,6 +622,9 @@ def test_real_remote_roundtrip_and_cleanup(backend):
             pages, absent, l1, l2 = storage.load([key, 3], page_bytes=expected.numel())
             assert (l1, l2) == (0, 1) and absent == {3}
             assert torch.equal(pages[key], expected)
+        # Simulate service-side eviction before Xavier starts cleanup. The
+        # second object must still be deleted normally in the same batch.
+        adapter.delete(keys[:1])
     finally:
         storage.close()
     assert not storage._remote_keys
@@ -641,6 +686,145 @@ def test_remote_unconfirmed_deletion_keeps_capacity_until_retry(storage_runtime)
     assert attempts[0] == [storage._key(1)]
     assert storage._key(1) in attempts[-1]
     assert not storage._remote_keys and not pool
+
+
+def test_remote_probe_does_not_retire_unsubmitted_writes(storage_runtime):
+    pool, _ = storage_runtime
+    _, config = normalize_cache_backend("lmcache", remote_options("redis"))
+    storage = lmcache._LMCacheStorage(config, "pending", 16)
+    page = torch.zeros(16, dtype=torch.uint8)
+    try:
+        assert storage.store_pages([(k, [page]) for k in (1, 2, 3)]) == [1, 2]
+        assert storage._delete_future is None
+        assert not storage._remote_pins
+        assert set(storage._remote_keys) == {1, 2}
+    finally:
+        storage.close()
+    assert not pool
+
+
+def test_remote_probe_timeout_preserves_other_native_completions(storage_runtime):
+    other = (44, True, "", [True])
+    client = SimpleNamespace(
+        submit_batch_exists=lambda keys: 7,
+        drain_completions=lambda: [other, (7, True, "", [False])],
+    )
+    probe = lmcache._NativePresenceProbe(SimpleNamespace(_client=client))
+    with pytest.raises(TimeoutError):
+        probe.missing([1], 0)
+    assert not probe.missing([2], 0)
+    assert probe.drain_completions() == [other]
+    with pytest.raises(TimeoutError):
+        probe.missing([2], 0)
+
+
+@pytest.mark.parametrize("backend", ["redis", "valkey", "aerospike"])
+def test_remote_expired_objects_release_capacity(storage_runtime, backend):
+    pool, _ = storage_runtime
+    _, config = normalize_cache_backend("lmcache", remote_options(backend))
+    storage = lmcache._LMCacheStorage(config, "expired", 16)
+    page = torch.zeros(16, dtype=torch.uint8)
+    try:
+        assert storage.store(1, page) and storage.store(2, page)
+        pool.clear()  # TTL or server-side eviction of every tracked object.
+        assert not storage.store(3, page)
+        storage._delete_future.result(timeout=2)
+        assert storage.store(3, page)
+        assert set(storage._remote_keys) == {2, 3}
+    finally:
+        storage.close()
+    assert not pool and not storage._remote_keys
+    assert not storage.manager._key_sizes
+
+
+@pytest.mark.parametrize("backend", ["redis", "valkey", "aerospike"])
+def test_remote_failed_probe_does_not_release_ownership(
+    storage_runtime, backend, caplog
+):
+    pool, _ = storage_runtime
+    _, config = normalize_cache_backend("lmcache", remote_options(backend))
+    storage = lmcache._LMCacheStorage(config, "offline", 16)
+    page = torch.zeros(16, dtype=torch.uint8)
+    try:
+        assert storage.store(1, page) and storage.store(2, page)
+        storage.manager.delete = lambda keys: None
+        storage.manager.offline = True
+        assert not storage.store(3, page)
+        storage._delete_future.result(timeout=2)
+        assert set(storage._remote_keys) == {1, 2}
+        storage.manager.offline = False  # The next probe sees both live objects.
+    finally:
+        storage.close()
+    assert len(pool) == len(storage._remote_keys) == 2
+    assert "could not confirm deletion of 2 remote objects" in caplog.text
+
+
+def test_remote_lock_skips_only_that_object_at_close(
+    storage_runtime, monkeypatch, caplog
+):
+    pool, _ = storage_runtime
+    monkeypatch.setattr(lmcache, "_REMOTE_DELETE_BATCH", 2)
+    storage = make_storage(storage_bytes=16384)
+    locked = storage._key(1)
+    storage.manager.delete_l1_keys = lambda keys: (0, int(locked in keys))
+    try:
+        for key in range(5):
+            assert storage.store(key, torch.zeros(16, dtype=torch.uint8))
+    finally:
+        storage.close()
+    assert list(pool) == [locked]
+    assert list(storage._remote_keys) == [1]
+    assert "could not confirm deletion of 1 remote" in caplog.text
+
+
+def test_remote_abandon_prefetch_releases_returned_locks(storage_runtime):
+    storage = make_storage()
+    manager = storage.manager
+    owners = {storage._key(1): 42}
+    finished = []
+    manager.submit_prefetch_task = lambda spec: "task"
+    manager.abandon_prefetch_task = lambda handle: owners
+    manager.finish_read_prefetched = lambda keys, l1_owners: finished.append(
+        (keys, l1_owners)
+    )
+    try:
+        storage.stop()
+        assert storage.load([1]) == ({}, set(), 0, 0)
+        assert finished == [(list(owners), owners)]
+    finally:
+        storage.close()
+
+
+def test_remote_borrow_pins_until_release(storage_runtime):
+    pool, _ = storage_runtime
+    storage = make_storage()
+    page = torch.zeros(16, dtype=torch.uint8)
+    manager = storage.manager
+    hit = SimpleNamespace(get_indices_list=lambda: [0])
+    manager.submit_prefetch_task = lambda spec: 1
+    manager.wait_prefetch_status = lambda *args: True
+    manager.query_prefetch_status = lambda handle: SimpleNamespace(
+        hit_cells=[hit], found_cells=[hit], l1_hit_count=1, l2_hit_count=0
+    )
+    manager.read_prefetched_results = lambda keys: nullcontext(
+        [SimpleNamespace(data_ptr=page.data_ptr(), get_size=lambda: 16)]
+    )
+    manager.finish_read_prefetched = lambda keys: None
+    storage.borrow_bytes = 16
+    holds = []
+    try:
+        assert storage.store(1, page)
+        storage.load([1], holds=holds)
+        assert storage.store(2, page)
+        assert not storage.store(3, page)
+        storage._delete_future.result(timeout=2)
+        assert list(pool) == [storage._key(1)]
+        holds[0].release()
+        assert not storage._remote_pins
+    finally:
+        for hold in holds:
+            hold.release()
+        storage.close()
 
 
 def test_remote_partial_delete_retries_only_unconfirmed_keys(storage_runtime):

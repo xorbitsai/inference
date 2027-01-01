@@ -5,7 +5,7 @@
 import asyncio
 import threading
 import time
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from types import SimpleNamespace
@@ -374,6 +374,7 @@ def page_storage(page_bytes=8, remote_capacity=None):
     storage._key = lambda key, page_bytes=None: ("object", key)
     storage._l1_owners_of = lambda reserved: dict.fromkeys(reserved, 0)
     storage._remote_lock = threading.Lock()
+    storage._remote_pins = Counter()
     storage._evicting_remote = None
     storage._remote_keys = None if remote_capacity is None else OrderedDict()
     storage._remote_capacity = remote_capacity

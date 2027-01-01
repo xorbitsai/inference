@@ -321,12 +321,62 @@ def _check_auth_endpoint(prefix: str, setup: dict, fields: Tuple[str, ...]) -> N
             )
 
 
+class _NativePresenceProbe:
+    """Preserve the success flag that LMCache's lookup bitmap discards."""
+
+    def __init__(self, adapter: Any) -> None:
+        from lmcache.v1.distributed.l2_adapters.native_connector_l2_adapter import (
+            _object_key_to_string,
+        )
+
+        self._key_string = _object_key_to_string
+        self._lock = threading.Lock()
+        self._pending: Optional[Tuple[int, Future]] = None
+        self._client = adapter._client
+        adapter._client = self
+
+    def __getattr__(self, name):
+        return getattr(self._client, name)
+
+    def missing(self, objects: List[Any], timeout: float) -> Set[Any]:
+        keys = [self._key_string(obj) for obj in objects]
+        with self._lock:
+            # A timed-out probe still owns its completion. Never queue more.
+            if self._pending is not None:
+                return set()
+            result: Future = Future()
+            self._pending = int(self._client.submit_batch_exists(keys)), result
+        found = result.result(timeout=timeout)
+        if found is None or len(found) != len(objects):
+            return set()
+        return {obj for obj, exists in zip(objects, found) if exists is False}
+
+    def drain_completions(self):
+        # Only LMCache's demux thread drains the native client. Return every
+        # normal completion to it, consuming just our own EXISTS request.
+        completions = self._client.drain_completions()
+        with self._lock:
+            if self._pending is not None:
+                probe, result = self._pending
+                for index, (fid, ok, error, found) in enumerate(completions):
+                    if int(fid) == probe:
+                        completions.pop(index)
+                        self._pending = None
+                        result.set_result(found if ok and not error else None)
+                        break
+        return completions
+
+
 class _RemoteDeleteListener:
     """Track one batch at a time, on the eviction worker or after it drains."""
 
-    def __init__(self) -> None:
+    def __init__(self, backend: str, adapter: Any) -> None:
         self._lock = threading.Lock()
         self._pending: Set[Any] = set()
+        self._backend = backend
+        self._native = (
+            _NativePresenceProbe(adapter) if backend in ("redis", "aerospike") else None
+        )
 
     def on_l2_keys_stored(self, keys, sizes) -> None:
         pass
@@ -338,14 +388,48 @@ class _RemoteDeleteListener:
         with self._lock:
             self._pending.difference_update(keys)
 
-    def delete(self, adapter: Any, objects: List[Any]) -> Set[Any]:
+    def _missing(self, adapter: Any, keys: List[Any], timeout: float) -> Set[Any]:
+        # A failed lookup also looks like a miss in the public L2 bitmap.
+        # Check only connectors that distinguish absence from a failed RPC.
+        if self._native is not None:
+            return self._native.missing(keys, timeout)
+        if self._backend == "valkey":
+            probes = {
+                adapter._pool.submit_exists(adapter._wire_key(key)): key for key in keys
+            }
+            done, pending = wait(probes, timeout=timeout)
+            for future in pending:
+                future.cancel()
+            return {
+                probes[f]
+                for f in done
+                if not f.cancelled() and f.exception() is None and f.result() is False
+            }
+        return set()
+
+    def delete(self, adapter: Any, objects: List[Any], timeout: float) -> Set[Any]:
         # delete() returns None even on a partial failure. Native connectors
         # notify from their completion thread before unblocking the caller.
         with self._lock:
             self._pending = set(objects)
         adapter.delete(objects)
         with self._lock:
-            return set(objects) - self._pending
+            deleted = set(objects) - self._pending
+            pending = list(self._pending)
+        if pending:
+            try:
+                missing = self._missing(adapter, pending, timeout)
+            except Exception:
+                logger.warning("LMCache existence check failed", exc_info=True)
+                return deleted
+            if missing:
+                # Server-side expiry bypasses the adapter's size bookkeeping.
+                expired = list(missing)
+                with adapter._lock:
+                    sizes = [adapter._key_sizes.pop(obj, 0) for obj in expired]
+                adapter._notify_keys_deleted(expired, sizes)
+                deleted.update(missing)
+        return deleted
 
 
 class _LMCacheStorage:
@@ -480,7 +564,8 @@ class _LMCacheStorage:
                 (state,) = eviction._adapter_states
                 self._filesystem_guard.protect_eviction_selection(state.eviction_policy)
         if self._remote_keys is not None:
-            self._remote_deletes = _RemoteDeleteListener()
+            ((_, remote),) = self.manager.l2_adapters()
+            self._remote_deletes = _RemoteDeleteListener(config["l2_backend"], remote)
             self.manager.register_l2_listener(self._remote_deletes)
             self._delete_executor = ThreadPoolExecutor(
                 max_workers=1, thread_name_prefix="xavier-lmcache-evict"
@@ -530,11 +615,21 @@ class _LMCacheStorage:
                 # A store can be between the queue and the in-flight counter.
                 # Retire its L1 source without forcing a lock, so a late PUT
                 # cannot recreate the object after DELETE.
-                while self.manager.delete_l1_keys(objects)[1]:
-                    if time.monotonic() >= deadline:
-                        raise TimeoutError("LMCache pages still locked during cleanup")
-                    time.sleep(0.05)
-                deleted = self._remote_deletes.delete(adapter, objects)
+                if self.manager.delete_l1_keys(objects)[1]:
+                    # Give a finishing write one retry. A longer-lived lock
+                    # must not prevent cleanup of unrelated objects or batches.
+                    time.sleep(max(0.0, min(0.05, deadline - time.monotonic())))
+                    if self.manager.delete_l1_keys(objects)[1]:
+                        objects = [
+                            obj
+                            for obj in objects
+                            if not self.manager.delete_l1_keys([obj])[1]
+                        ]
+                if not objects:
+                    continue
+                deleted = self._remote_deletes.delete(
+                    adapter, objects, self._read_timeout
+                )
                 with self._remote_lock:
                     for obj in deleted:
                         self._remote_keys.pop(owners[obj], None)
@@ -562,10 +657,10 @@ class _LMCacheStorage:
         with self._remote_lock:
             if key == self._evicting_remote:
                 return False, False
-            if key in self._remote_keys:
+            new = key not in self._remote_keys
+            if not new:
                 self._remote_keys.move_to_end(key)
-                return True, False
-            if len(self._remote_keys) >= self._remote_capacity:
+            elif len(self._remote_keys) >= self._remote_capacity:
                 if self._delete_future is None or self._delete_future.done():
                     if self._delete_future is not None:
                         try:
@@ -591,8 +686,12 @@ class _LMCacheStorage:
                     )
                 # Keep both remote ownership tracking and pending deletions bounded.
                 return False, False
-            self._remote_keys[key] = size
-            return True, True
+            else:
+                self._remote_keys[key] = size
+            # Until reserve_write locks L1, an eviction later in this batch
+            # could mistake a not-yet-submitted write for an expired object.
+            self._remote_pins[key] += 1
+            return True, new
 
     def _evict_remote(self, key: int) -> None:
         try:
@@ -600,7 +699,7 @@ class _LMCacheStorage:
         finally:
             with self._remote_lock:
                 # A skipped delete still consumes capacity. Try other victims
-                # before retrying it, including when a service TTL expired.
+                # before retrying it.
                 if self._remote_keys is not None and key in self._remote_keys:
                     self._remote_keys.move_to_end(key)
                 self._evicting_remote = None
@@ -784,15 +883,20 @@ class _LMCacheStorage:
             if sum(host_bytes_address(part)[1] for part in parts) != size:
                 raise ValueError("Xavier LMCache page differs from its KV schema")
         admitted = []
-        for key, parts in pages:
-            ok, new_remote_key = self._admit_remote(key, size)
-            if ok:
-                admitted.append((key, self._key(key, size), parts, new_remote_key))
-        if not admitted:
-            return []
-        reserved = self.manager.reserve_write(
-            [object_key for _, object_key, _, _ in admitted], self._page_layout(size)
-        )
+        try:
+            for key, parts in pages:
+                ok, new_remote_key = self._admit_remote(key, size)
+                if ok:
+                    admitted.append((key, self._key(key, size), parts, new_remote_key))
+            if not admitted:
+                return []
+            reserved = self.manager.reserve_write(
+                [object_key for _, object_key, _, _ in admitted],
+                self._page_layout(size),
+            )
+        finally:
+            if self._remote_keys is not None:
+                self._unpin_remote([key for key, *_ in admitted])
         stored: List[int] = []
         written = {}
         try:
@@ -872,18 +976,29 @@ class _LMCacheStorage:
         ``holds`` releases them. The caller owns that hold from the moment it
         is appended, even if this call raises afterwards.
         """
+        # L2 can hold a lookup lock before the page even exists in L1.
+        if not self._pin_remote(keys):
+            return {}, set(), 0, 0
+        try:
+            return self._load_pages(keys, page_bytes, holds)
+        finally:
+            self._unpin_remote(keys)
+
+    def _load_pages(
+        self,
+        keys: List[int],
+        page_bytes: Optional[int],
+        holds: Optional[List[_ReadHold]],
+    ) -> Tuple[Dict[int, torch.Tensor], Set[int], int, int]:
         object_keys = [self._key(key, page_bytes) for key in keys]
         size = self._page_bytes if page_bytes is None else page_bytes
         spec = self._spec_type(
             [self._group_type(object_keys, 0, self._page_layout(size))],
             fetching_policy="full",
         )
-        # L2 can hold a lookup lock before the page even exists in L1.
-        if not self._pin_remote(keys):
-            return {}, set(), 0, 0
+        handle = self.manager.submit_prefetch_task(spec)
+        result = None
         try:
-            handle = self.manager.submit_prefetch_task(spec)
-            result = None
             with profile_stage("lmcache_prefetch", pages=len(keys)):
                 while not self._closed.is_set():
                     if self.manager.wait_prefetch_status(handle, 0.1):
@@ -891,7 +1006,14 @@ class _LMCacheStorage:
                         if result is not None:
                             break
         finally:
-            self._unpin_remote(keys)
+            if result is None:
+                abandon = getattr(self.manager, "abandon_prefetch_task", None)
+                if abandon is not None:  # LMCache 0.5.9+
+                    owners = abandon(handle)
+                    if owners:
+                        self.manager.finish_read_prefetched(
+                            list(owners), l1_owners=owners
+                        )
         if result is None:
             return {}, set(), 0, 0
         indices = result.hit_cells[0].get_indices_list()
@@ -914,11 +1036,22 @@ class _LMCacheStorage:
                         )
                         if views is not None and holds is not None:
                             pages = {keys[i]: page for i, page in zip(indices, views)}
+                            # The outer load pin expires on return, but these
+                            # views still hold their L1 read locks.
+                            borrowed_keys = list(pages)
+                            self._pin_remote(borrowed_keys)
+
+                            def release() -> None:
+                                try:
+                                    self._finish_read(
+                                        hits, disk_hits, len(views) * size
+                                    )
+                                finally:
+                                    self._unpin_remote(borrowed_keys)
+
                             holds.append(
                                 _ReadHold(
-                                    lambda: self._finish_read(
-                                        hits, disk_hits, len(views) * size
-                                    ),
+                                    release,
                                     set(pages),
                                     len(views) * size,
                                     time.monotonic() + self._read_timeout,
