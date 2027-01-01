@@ -146,10 +146,12 @@ class CacheManager:
         The remove_cache keyword is accepted for compatibility. Only the worker
         removes cache links after verifying ownership.
         """
-        persist_path = os.path.join(
-            self._v2_custom_dir_prefix,
-            model_type,
-            f"{self._model_family.model_name}.json",
-        )
-        if os.path.exists(persist_path):
-            os.remove(persist_path)
+        # A definition saved before v2 existed is kept when it is migrated. The
+        # next start would migrate it again.
+        v1_custom_dir_prefix = os.path.dirname(self._v2_custom_dir_prefix)
+        for prefix in (self._v2_custom_dir_prefix, v1_custom_dir_prefix):
+            persist_path = os.path.join(
+                prefix, model_type, f"{self._model_family.model_name}.json"
+            )
+            if os.path.exists(persist_path):
+                os.remove(persist_path)

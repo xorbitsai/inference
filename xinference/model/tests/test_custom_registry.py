@@ -594,6 +594,26 @@ def test_custom_image_rejects_invalid_controlnet_uri(
     assert registry.get_custom_models() == []
 
 
+@pytest.mark.parametrize("make", [_llm, _embedding, _rerank, _image, _audio])
+def test_unregistered_model_is_not_migrated_again(isolated_cache_home, tmp_path, make):
+    from ..custom import migrate_from_v1_to_v2
+
+    registry, family = make("registry-old-model", isolated_cache_home)
+    v1_file = tmp_path / "model" / registry.model_type / "registry-old-model.json"
+    v1_file.parent.mkdir(parents=True)
+    v1_file.write_text(family.json())
+    v2_file = tmp_path / "model" / "v2" / registry.model_type / v1_file.name
+    migrate_from_v1_to_v2(registry.model_type, type(family))
+    assert v2_file.is_file()
+
+    registry.register(family, persist=False)
+    registry.unregister("registry-old-model")
+    # The next start of Xinference.
+    migrate_from_v1_to_v2(registry.model_type, type(family))
+
+    assert not v2_file.exists()
+
+
 def test_migrate_v1_llm_keeps_every_quantization(isolated_cache_home, tmp_path):
     from ..custom import migrate_from_v1_to_v2
     from ..llm.llm_family import CustomLLMFamilyV2
