@@ -111,7 +111,11 @@ vLLM and SGLang inherit the model's thinking setting. With thinking enabled,
 the engine must support applying the JSON constraint after reasoning ends.
 If the runtime lacks this support, set
 ``chat_template_kwargs={"enable_thinking": False}`` to constrain the answer
-from the first token.
+from the first token. If a raw assistant prefill already opens a
+``<think:opensource>`` block, vLLM, SGLang and Transformers wait for its
+closing tag before applying JSON or forced tool constraints, even when
+thinking is disabled for new turns. Close the block in the prefill or
+remove it to start constrained decoding immediately.
 
 Request structured JSON separately. With automatic tool selection, the
 Hy4 vLLM, SGLang and Transformers adapters remove tool definitions before

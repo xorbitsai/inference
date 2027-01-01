@@ -274,6 +274,8 @@ class Hy4Model(PytorchMultiModalModel):
             )
             or {}
         )
+        # Only the response parser consumes this request-local option.
+        context.pop("reasoning_content", None)
         context["tools"] = (generate_config or {}).get("tools") or None
         context["chat_template"] = self.model_family.chat_template
         processed = self._transform_messages(messages)

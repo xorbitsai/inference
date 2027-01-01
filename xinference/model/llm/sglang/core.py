@@ -90,6 +90,7 @@ from ..utils import (
     continuous_usage_requested,
     generate_completion_chunk,
     hy4_prompt_is_closed,
+    prompt_opens_reasoning,
     with_continuous_usage,
     with_prompt_reasoning,
 )
@@ -1671,19 +1672,52 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
                 "it requires a reasoning parser and request-level reasoning constraints"
             )
 
-    def _defer_hy4_reasoning_check(self, messages: List[Dict], config: Dict) -> bool:
-        # A prefill may already be outside thinking. async_generate checks the
-        # actual rendered prompt before submitting the request to SGLang.
-        if getattr(getattr(self, "model_family", None), "tool_parser", None) != "hy4":
-            return False
-        context = self._get_chat_template_kwargs_from_generate_config(config) or {}
-        return bool(
-            messages and messages[-1].get("role") == "assistant"
-        ) or not context.get("add_generation_prompt", True)
+    def _validate_hy4_structured_reasoning(self, thinking: bool) -> None:
+        try:
+            self._validate_structured_reasoning(thinking)
+        except NotImplementedError as exc:
+            raise InvalidModelRequestError(
+                "Hy4 structured output requires SGLang request-level reasoning support. "
+                "Install a compatible reasoning plugin or set enable_thinking=false "
+                "and close any open assistant reasoning prefill."
+            ) from exc
 
-    def _validate_forced_tools(
-        self, config: Dict, *, defer_reasoning: bool = False
-    ) -> None:
+    def _preflight_hy4_reasoning(self, config: Dict, assistant: Optional[Dict]) -> None:
+        context = (
+            self._get_chat_template_kwargs_from_generate_config(
+                config, self.reasoning_parser
+            )
+            or {}
+        )
+        if assistant is not None:
+            # Render only the final turn. The Hy4 template never appends a
+            # generation prompt after an assistant message.
+            prompt = self.get_full_context(
+                self._transform_messages([assistant]),
+                self.model_family.chat_template,
+                **context,
+            )
+            thinking = prompt_opens_reasoning(prompt, self.reasoning_parser)
+        else:
+            thinking = bool(
+                context.get("add_generation_prompt", True)
+                and context.get("enable_thinking")
+            )
+        self._validate_hy4_structured_reasoning(thinking)
+
+    def prepare_reasoning_request(self, config: Dict) -> Dict:
+        config = dict(config)
+        assistant = config.pop("_hy4_preflight_assistant", None)
+        config = super().prepare_reasoning_request(config)
+        if getattr(getattr(self, "model_family", None), "tool_parser", None) == "hy4":
+            forced = is_forced_tool_choice(config)
+            if forced:
+                validate_hy4_forced_tools(config)
+            if forced or self._is_hy4_json(config):
+                self._preflight_hy4_reasoning(config, assistant)
+        return config
+
+    def _validate_forced_tools(self, config: Dict) -> None:
         if is_forced_tool_choice(config):
             context = (
                 self._get_chat_template_kwargs_from_generate_config(
@@ -1700,20 +1734,31 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
                     raise ValueError(
                         "Forced tool choice is incompatible with manual thinking"
                     )
-                if not defer_reasoning:
+                # Hy4 checks the final turn at preflight and the actual rendered
+                # prompt in async_generate, including calls made without REST.
+                family = getattr(self, "model_family", None)
+                if getattr(family, "tool_parser", None) != "hy4":
                     self._validate_structured_reasoning(True)
 
     async def async_prepare_anthropic_request(self, messages: List[Dict], config: Dict):
         if is_muse_family(getattr(self, "model_family", None)):
             config = muse_anthropic_config(config)
-        if getattr(
-            getattr(self, "model_family", None), "tool_parser", None
-        ) == "hy4" and is_forced_tool_choice(config):
+        hy4 = getattr(getattr(self, "model_family", None), "tool_parser", None) == "hy4"
+        if hy4 and is_forced_tool_choice(config):
             validate_hy4_forced_tools(config, anthropic=True)
-        defer = self._defer_hy4_reasoning_check(messages, config)
-        self._validate_forced_tools(config, defer_reasoning=defer)
+        hy4_structured = hy4 and (
+            is_forced_tool_choice(config) or self._is_hy4_json(config)
+        )
+        if hy4_structured:
+            assistant = (
+                messages[-1]
+                if messages and messages[-1].get("role") == "assistant"
+                else None
+            )
+            self._preflight_hy4_reasoning(config, assistant)
+        self._validate_forced_tools(config)
         self._apply_thinking_budget(dict(config))
-        if config.get("response_format") and not defer:
+        if config.get("response_format") and not hy4_structured:
             context = (
                 self._get_chat_template_kwargs_from_generate_config(
                     config, self.reasoning_parser
@@ -1815,9 +1860,7 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
         config["require_reasoning"] = True
 
     async def _forced_tool_chat(self, messages, config, request_id):
-        self._validate_forced_tools(
-            config, defer_reasoning=self._defer_hy4_reasoning_check(messages, config)
-        )
+        self._validate_forced_tools(config)
         stream = config.get("stream", False)
         include_usage = (config.get("stream_options") or {}).get("include_usage", False)
         context = (
@@ -1925,6 +1968,8 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
         if parser is not None:
             parser = parser.for_request(tools)
         context = {**context, "_anthropic_request": anthropic}
+        if hy4_json and parser and isinstance(prompt, str):
+            context["enable_thinking"] = prompt_opens_reasoning(prompt, parser)
         if hy4_prompt_is_closed(prompt, parser):
             context["enable_thinking"] = False
             parser = None
@@ -1973,14 +2018,15 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
                 )
             finally:
                 chat_context_var.reset(token)
-        elif hide_reasoning:
+        elif hy4_json:
             token = chat_context_var.set(context)
             try:
                 result = self._to_chat_completion(completion, parser)
             finally:
                 chat_context_var.reset(token)
-            for choice in result["choices"]:
-                choice["message"].pop("reasoning_content", None)
+            if hide_reasoning:
+                for choice in result["choices"]:
+                    choice["message"].pop("reasoning_content", None)
         else:
             result = self._to_chat_completion(completion, parser)
         transfer = cast(Dict[str, Any], completion).get("_pd_kv_transfer_params")
@@ -2144,14 +2190,18 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
         thinking = bool(
             parser and parser.reasoning_end_tag and parser.is_enable_thinking()
         )
+        if hy4_json and parser and isinstance(prompt, str):
+            thinking = prompt_opens_reasoning(prompt, parser)
         if thinking or tools or is_muse_family(getattr(self, "model_family", None)):
             sanitized_generate_config["skip_special_tokens"] = False
         if sanitized_generate_config.get("json_schema"):
             if anthropic or hy4_json:
-                # The rendered prefill can close reasoning even if enabled at launch.
-                if hy4_prompt_is_closed(prompt, parser):
+                if not hy4_json and hy4_prompt_is_closed(prompt, parser):
                     thinking = False
-                self._validate_structured_reasoning(thinking)
+                if hy4_json:
+                    self._validate_hy4_structured_reasoning(thinking)
+                else:
+                    self._validate_structured_reasoning(thinking)
                 if getattr(self, "_model_config", {}).get("reasoning_parser"):
                     sanitized_generate_config["require_reasoning"] = thinking
             else:

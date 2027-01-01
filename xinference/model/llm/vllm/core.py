@@ -132,6 +132,7 @@ from ..utils import (
     continuous_usage_requested,
     generate_completion_chunk,
     hy4_prompt_is_closed,
+    prompt_opens_reasoning,
     with_continuous_usage,
     with_prompt_reasoning,
 )
@@ -1873,7 +1874,7 @@ class VLLMModel(WeightCachedModel, LLM):
         # The rank probe remains authoritative. Skip shared storage when
         # checkpoint metadata already rules out the supported attention groups.
         config = self._model_config
-        path = config.get("hf_config_path") or self.model_path
+        path = cast(Optional[str], config.get("hf_config_path") or self.model_path)
         saved = _read_checkpoint_config(self.model_family, "vllm", path)
         # A Hub ID or a non-HF directory can be valid for vLLM but unreadable
         # here. Leave unknown layouts with the native allocator.
@@ -5968,6 +5969,18 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
             **(chat_template_kwargs or {}),
             "_anthropic_request": anthropic,
         }
+        # A raw assistant prefill can already be inside reasoning even when
+        # the template was told not to open a new reasoning block.
+        if (
+            hy4_json
+            and not chat_template_kwargs.get("enable_thinking")
+            and prompt_opens_reasoning(inputs, parser)
+        ):
+            chat_template_kwargs.update(enable_thinking=True, reasoning_effort="high")
+            generate_config["chat_template_kwargs"] = chat_template_kwargs
+            self._prepare_openai_json_thinking(generate_config, anthropic=False)
+            chat_context_var.set(chat_template_kwargs)
+            plain_json = False
         if plain_json:
             inputs = await self._close_reasoning_input(inputs)
             parser = None

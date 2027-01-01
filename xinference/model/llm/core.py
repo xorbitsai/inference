@@ -542,7 +542,8 @@ class LLM(abc.ABC):
         # in the prompt, so a missing tag means there is no reasoning.
         seed_oss = self.model_family.reasoning_start_tag == "<seed:think>"
         auto_insert_start_tag = (
-            "hybrid" not in abilities or self.model_family.tool_parser == "hy4"
+            "hybrid" not in abilities
+            or getattr(self.model_family, "tool_parser", None) == "hy4"
         ) and not seed_oss
         # Initialize reasoning parser if model has reasoning ability
         parser_class = SeedOssReasoningParser if seed_oss else ReasoningParser
