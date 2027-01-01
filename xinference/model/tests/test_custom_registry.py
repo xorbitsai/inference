@@ -16,10 +16,12 @@
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import unicodedata
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from threading import Barrier
 
 import pytest
@@ -207,6 +209,64 @@ def test_custom_model_with_its_own_cache_directory_is_accepted(
     _, twin = make("MY-CUSTOM-MODEL", isolated_cache_home)
     with pytest.raises(ValueError, match="my-custom-model.*same cache directory"):
         registry.check_cache_identity(twin)
+
+
+@pytest.mark.parametrize("make", [_embedding, _rerank])
+@pytest.mark.parametrize(
+    "new_source",
+    [{"model_id": "org/new"}, {"model_id": "org/old", "model_revision": "v2"}, {}],
+    ids=["other-repository", "other-revision", "local-files"],
+)
+def test_reregistered_custom_model_does_not_serve_the_files_of_its_old_source(
+    isolated_cache_home, tmp_path, monkeypatch, make, new_source
+):
+    import huggingface_hub
+
+    from ..embedding.cache_manager import EmbeddingCacheManager
+    from ..embedding.embed_family import match_embedding
+    from ..rerank.cache_manager import RerankCacheManager
+    from ..rerank.rerank_family import match_rerank
+
+    downloads = []
+
+    def snapshot_download(repo_id, revision=None, local_dir=None, **kwargs):
+        downloads.append(repo_id)
+        snapshot = Path(local_dir or tmp_path / "hub" / repo_id)
+        snapshot.mkdir(parents=True, exist_ok=True)
+        (snapshot / "README.md").write_text(repo_id)
+        return str(snapshot)
+
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", snapshot_download)
+    (isolated_cache_home / "README.md").write_text("local files")
+    match, cache_manager = {
+        _embedding: (match_embedding, EmbeddingCacheManager),
+        _rerank: (match_rerank, RerankCacheManager),
+    }[make]
+
+    def launch(source):
+        registry, family = make("registry-model", isolated_cache_home)
+        if source:
+            changes = {"model_uri": None, **source}
+            family.model_specs[0] = family.model_specs[0].copy(update=changes)
+        registry.register(family, persist=False)
+        try:
+            # what a launch asks the cache manager for
+            model_path = cache_manager(match("registry-model")).cache()
+            return Path(model_path, "README.md").read_text()
+        finally:
+            registry.unregister("registry-model")
+
+    old_source = {"model_id": "org/old"}
+    assert launch(old_source) == "org/old"
+    with pytest.raises(ValueError, match="registry-model.*org/old"):
+        launch(new_source)
+    # nothing was fetched into the old directory, and its own source still uses it,
+    # without the download locks that a read-only directory has no place for
+    locks = tmp_path / "cache" / "v2" / ".download-locks"
+    shutil.rmtree(locks)
+    assert launch(old_source) == "org/old"
+    assert downloads == ["org/old"]
+    assert not locks.exists()
 
 
 def test_custom_llm_cannot_take_a_builtin_name_added_by_a_catalog_update(

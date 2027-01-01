@@ -62,6 +62,10 @@ def _describe_source(source: Dict[str, Any]) -> str:
 
 
 class LLMCacheManager(CacheManager):
+    # Set by the embedding and rerank cache managers, which download through this
+    # class but have their own registrations and cache directory names.
+    _owner: Optional[Any] = None
+
     @staticmethod
     def get_cache_dir_for_spec(
         model_name: str,
@@ -258,6 +262,12 @@ class LLMCacheManager(CacheManager):
             os.path.exists(os.path.join(cache_dir, shard)) for shard in shards
         )
 
+    @staticmethod
+    def get_user_defined_families() -> List[Any]:
+        from .custom import get_user_defined_llm_families
+
+        return get_user_defined_llm_families()
+
     def _declared_sources(self) -> Optional[List[Dict[str, Any]]]:
         """The downloads a user registration declares for this cache directory.
 
@@ -265,15 +275,14 @@ class LLMCacheManager(CacheManager):
         different repository per hub for one directory, so only registrations
         are tied to the source they were downloaded from.
         """
-        from .custom import get_user_defined_llm_families
-
-        for family in get_user_defined_llm_families():
+        owner = self._owner or self
+        for family in owner.get_user_defined_families():
             if family.model_name == self._model_name:
                 return [
                     _source_of(spec, quantization)
                     for spec in family.model_specs
                     if spec.model_uri is None
-                    and self.get_cache_dir_for_spec(self._model_name, spec)
+                    and owner.get_cache_dir_for_spec(self._model_name, spec)
                     == self._cache_dir
                     # match_llm also uses "none" for an omitted PyTorch quantization.
                     for quantization in (
@@ -782,6 +791,10 @@ class LLMCacheManager(CacheManager):
         if self._model_uri is not None:
             self._check_source(may_record=False)
             return self.cache_uri()
+        if self._owner is not None and self.get_cache_status():
+            # Nothing is downloaded, so the cache directory can be read-only.
+            self._check_source(may_record=False)
+            return self.get_cache_dir()
         # SDK downloads share a repository-level temporary directory even
         # across quantizations/revisions. Serialize cache checks and downloads
         # for that repository across replica threads and worker processes.
