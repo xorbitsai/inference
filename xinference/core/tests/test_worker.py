@@ -34,6 +34,7 @@ import xoscar as xo
 from xoscar import MainActorPoolType, create_actor_pool, get_pool_config
 
 from ...model.core import OnlineVirtualEnvRecipe, VirtualEnvSettings
+from ...types import LoRA, PeftModelConfig
 from .. import supervisor as supervisor_module
 from .. import system_settings_store as system_settings_store_module
 from .. import worker as worker_module
@@ -1543,6 +1544,41 @@ def test_jina_v3_allocator_env_is_persisted_for_recovery(monkeypatch):
 
     assert envs == {"PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True"}
     assert launch_args["envs"] == envs
+
+
+@pytest.mark.asyncio
+async def test_lora_settings_are_persisted_for_recovery(tmp_path):
+    class _Worker:
+        _load_persisted_launch_args = WorkerActor._load_persisted_launch_args
+        _persist_launch_args = WorkerActor._persist_launch_args
+
+        def __init__(self, launch_args):
+            self.address = "worker-1"
+            self._model_uid_to_launch_args = launch_args
+            self._pending_recovery_launch_args = {}
+            self._supervisor_ref = AsyncMock()
+            self.get_supervisor_ref = AsyncMock()
+            self.launch_builtin_model = AsyncMock()
+            self.wait_for_load = AsyncMock()
+
+        def _get_recovery_file_path(self):
+            return str(tmp_path / "models.json")
+
+    config = PeftModelConfig(
+        [LoRA("style", "/loras/style", lora_scale=0.5)],
+        image_lora_fuse_kwargs={"lora_scale": 0.8},
+    )
+    uid = "model-a-rep0"
+    launch_args = {"model_uid": uid, "model_name": "demo", "peft_model_config": config}
+    _Worker({uid: launch_args})._persist_launch_args()
+
+    restarted = _Worker({})
+    await WorkerActor._try_recover_models(restarted)
+
+    restarted.launch_builtin_model.assert_awaited_once()
+    recovered = restarted.launch_builtin_model.await_args.kwargs["peft_model_config"]
+    assert isinstance(recovered, PeftModelConfig)
+    assert recovered.to_dict() == config.to_dict()
 
 
 @pytest.mark.asyncio

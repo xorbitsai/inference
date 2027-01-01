@@ -859,6 +859,18 @@ msgid ""
 " K3 with a one-million-token context window."
 msgstr "Kimi K3.1 Pro 是在 Kimi K3 基础上经过后训练的多模态混合专家模型，支持 100 万 token 的上下文窗口。"
 
+#: doc/source/models/builtin/llm/index.rst
+msgid ":ref:`glm-5.4 <models_llm_glm-5.4>`"
+msgstr ":ref:`glm-5.4 <models_llm_glm-5.4>`"
+
+#: doc/source/models/builtin/llm/index.rst
+msgid "GLM-5.4 is a multimodal Loop Transformer for reasoning, coding and agentic tasks."
+msgstr "GLM-5.4 是采用 Loop Transformer 架构的多模态模型，支持推理、编程和智能体任务。"
+
+#: doc/source/models/builtin/llm/index.rst
+msgid "chat, vision, tools, reasoning"
+msgstr "对话、视觉、工具调用、推理"
+
 #: models/builtin/llm/index.rst:589
 msgid ":ref:`muse-spark-open <models_llm_muse-spark-open>`"
 msgstr ":ref:`muse-spark-open <models_llm_muse-spark-open>`"
@@ -872,3 +884,13 @@ msgstr "支持键入文本的全双工语音交互，委派模式下支持异步
 
 msgid "Full-duplex speech and visual interaction on a continuous audio clock. Use the realtime WebSocket endpoint."
 msgstr "以连续音频驱动的全双工语音和视觉交互。请使用实时 WebSocket 接口。"
+
+#: doc/source/models/builtin/llm/index.rst:364
+msgid ":ref:`hy4 <models_llm_hy4>`"
+msgstr ":ref:`hy4 <models_llm_hy4>`"
+
+#: doc/source/models/builtin/llm/index.rst:367
+msgid ""
+"Tencent Hy4 is a multimodal mixture-of-experts model with 774B total and 49B"
+" active parameters."
+msgstr "腾讯 Hy4 是多模态混合专家模型，总参数量为 7740 亿，每次激活 490 亿参数。"

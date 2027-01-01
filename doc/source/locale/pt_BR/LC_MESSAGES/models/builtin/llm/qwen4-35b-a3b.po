@@ -62,8 +62,8 @@ msgid "Xinference sets ``XINFERENCE_TRUST_REMOTE_CODE=1`` by default for built-i
 msgstr "O Xinference define por padrão ``XINFERENCE_TRUST_REMOTE_CODE=1`` para os checkpoints MLX integrados que incluem o tokenizador nativo do Qwen4. Para um checkpoint MLX personalizado que usa o tokenizador nativo, defina essa variável no ambiente de inicialização ou no worker. Para vLLM e SGLang, defina-a no worker."
 
 #: models/builtin/llm/qwen4-35b-a3b.rst:20
-msgid "Keep the model virtual environment enabled (``--enable-virtual-env`` on the CLI). For vLLM, Xinference installs a pinned Qwen4-enabled nightly wheel from the vLLM wheel repository. This installation requires network access, Python 3.11 or newer, and Linux with an NVIDIA GPU and a driver compatible with CUDA 13.2."
-msgstr "Mantenha o ambiente virtual do modelo ativado (``--enable-virtual-env`` na CLI). Para vLLM, o Xinference instala uma versão nightly específica com suporte a Qwen4 a partir do repositório de wheels do vLLM. A instalação requer acesso à rede, Python 3.11 ou posterior e Linux com uma GPU NVIDIA e um driver compatível com CUDA 13.2."
+msgid "Keep the model virtual environment enabled (``--enable-virtual-env`` on the CLI). Xinference installs the stable vLLM 0.36.0 release for Qwen4. Use Python 3.11 or newer on Linux with an NVIDIA GPU and a compatible driver."
+msgstr "Mantenha o ambiente virtual do modelo ativado (``--enable-virtual-env`` na CLI). O Xinference instala a versão estável do vLLM 0.36.0 para o Qwen4. Use Python 3.11 ou posterior no Linux com uma GPU NVIDIA e um driver compatível."
 
 #: models/builtin/llm/qwen4-35b-a3b.rst:25
 msgid "For SGLang, Xinference's model virtual environment uses the upstream Qwen4 source build and requires Python 3.11 or newer."

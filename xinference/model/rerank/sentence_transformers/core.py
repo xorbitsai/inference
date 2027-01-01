@@ -14,6 +14,7 @@
 import importlib.util
 import inspect
 import logging
+import math
 import os
 import threading
 import time
@@ -68,6 +69,14 @@ from ..utils import (
 
 logger = logging.getLogger(__name__)
 _RERANK_MIN_SPLIT_CHARS = 256
+
+
+def _sort_score_indices(scores: Any, count: int) -> List[int]:
+    """Return document indices ordered by descending score, preserving ties and sinking NaN."""
+    return sorted(
+        range(count),
+        key=lambda i: (math.isnan(score := float(scores[i])), -score),
+    )
 
 
 def _get_causal_lm_rerank_forward_kwargs(model: Any) -> Dict[str, Any]:
@@ -535,10 +544,10 @@ class SentenceTransformerRerankModel(RerankModel, BatchMixin):
         self,
         documents: List[Any],
         query: List[Any],
-        top_n: Optional[int],
-        max_chunks_per_doc: Optional[int],
-        return_documents: Optional[bool],
-        return_len: Optional[bool],
+        top_n: Optional[int] = None,
+        max_chunks_per_doc: Optional[int] = None,
+        return_documents: Optional[bool] = True,
+        return_len: Optional[bool] = False,
         **kwargs,
     ) -> List[Any]:
         # Pop batch offsets early so they are not forwarded to model APIs
@@ -808,12 +817,7 @@ class SentenceTransformerRerankModel(RerankModel, BatchMixin):
                 documents_size,
                 _elapsed,
             )
-        if self.model_family.model_name in INSTINCT_MODELS:
-            sim_scores_argsort = sorted(
-                range(documents_size), key=similarity_scores.__getitem__, reverse=True
-            )
-        else:
-            sim_scores_argsort = list(reversed(np.argsort(similarity_scores)))
+        sim_scores_argsort = _sort_score_indices(similarity_scores, documents_size)
         if top_n is not None:
             sim_scores_argsort = sim_scores_argsort[:top_n]
         if return_documents:
@@ -874,8 +878,13 @@ class SentenceTransformerRerankModel(RerankModel, BatchMixin):
 
         # 1. Group by kwargs hash
         for i, (args, kwargs) in enumerate(zip(args_list, kwargs_list)):
-
-            documents, query, extra_kwargs = self._extract_rerank_kwargs(args, kwargs)
+            try:
+                documents, query, extra_kwargs = self._extract_rerank_kwargs(
+                    args, kwargs
+                )
+            except (KeyError, TypeError) as error:
+                results_with_index.append((i, BatchRequestError(error)))
+                continue
             documents, query = self._unwrap_text_inputs(documents, query)
             if is_nemotron:
                 try:
@@ -909,7 +918,11 @@ class SentenceTransformerRerankModel(RerankModel, BatchMixin):
                     results_with_index.append((i, BatchRequestError(error)))
                     continue
 
-            key = make_hashable(extra_kwargs)
+            # Options that compare equal can differ in type (1, True, 1.0 or 0, False).
+            key = tuple(
+                (name, type(value), make_hashable(value))
+                for name, value in sorted(extra_kwargs.items())
+            )
             group = grouped[key]
             group["kwargs"] = extra_kwargs
 
@@ -949,12 +962,7 @@ class SentenceTransformerRerankModel(RerankModel, BatchMixin):
                     tmp_documents = [doc.original for doc in tmp_documents]
                 tmp_queries = group["query"][offset : offset + n]
                 data = score_list[offset : offset + n]
-                if is_instinct:
-                    sim_scores_argsort = sorted(
-                        range(n), key=data.__getitem__, reverse=True
-                    )
-                else:
-                    sim_scores_argsort = list(reversed(np.argsort(data)))
+                sim_scores_argsort = _sort_score_indices(data, n)
                 if top_n is not None:
                     sim_scores_argsort = sim_scores_argsort[:top_n]
                 if return_documents:
@@ -1178,7 +1186,11 @@ class SentenceTransformerRerankModel(RerankModel, BatchMixin):
         return scores.reshape(-1).float().cpu().tolist()
 
     def _get_batch_size(self, *args, **kwargs) -> int:
-        reranks = self._extract_rerank_kwargs(args, kwargs)[0]
+        try:
+            reranks = self._extract_rerank_kwargs(args, kwargs)[0]
+        except (KeyError, TypeError):
+            # Let the batch handler isolate binding errors to this caller.
+            return 1
         if isinstance(reranks, list):
             return len(reranks)
         else:

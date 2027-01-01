@@ -7,6 +7,7 @@ import json
 import sys
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 import torch
@@ -108,8 +109,11 @@ def test_pd_prefill_imports_history_and_still_pins_live_gpu_pages(
     ), connector.XavierConnectorWorker(None)
     worker.pool = torch.zeros_like(source)
     request = SimpleNamespace(request_id=101, get_tokens=lambda beam: tokens)
+    build = Mock(wraps=scheduler._keys)
+    monkeypatch.setattr(scheduler, "_keys", build)
     assert scheduler.get_num_new_matched_tokens(request, 0) == (64, False)
     scheduler.update_state_after_alloc(request, [2, 0, 1])
+    build.assert_called_once_with(list(tokens))
     output = SimpleNamespace(
         new_requests=[
             SimpleNamespace(
@@ -284,42 +288,218 @@ def test_bad_page_slots_cannot_address_another_requests_last_page(connector):
     assert not worker.pool.any()
 
 
-def test_prefix_lookup_leaves_last_token_and_respects_local_hits(connector):
-    scheduler = connector.XavierConnectorScheduler.__new__(
-        connector.XavierConnectorScheduler
-    )
-    scheduler._history = None
-    scheduler.contract = KVCacheContract(
+@pytest.fixture
+def prefix_scheduler(connector, monkeypatch):
+    contract = KVCacheContract(
         "a" * 64, "b" * 64, "c" * 64, "d" * 64, 1, 1, 1, 4, "float16"
     )
-    scheduler._pending = {}
-    scheduler._allocations = {}
-    scheduler._pd_requests = {}
-    seen = []
-
-    def read(keys):
-        seen.extend(keys)
-        return [torch.zeros(16, dtype=torch.uint8) for _ in keys]
-
-    scheduler._pd_sources = {}
-    scheduler._pd_destinations = {}
-    scheduler._loading_pins = {}
-    scheduler.client = SimpleNamespace(
+    client = SimpleNamespace(
+        contract=contract,
         pd_gpu=False,
         capacity_bytes=4096,
-        read_prefix=read,
+        read_prefix=Mock(return_value=[]),
         config={},
         tensor_parallel_size=1,
         shared=None,
     )
+    monkeypatch.setattr(connector, "XavierClient", lambda: client)
+    return connector.XavierConnectorScheduler(None)
+
+
+def test_prefix_lookup_leaves_last_token_and_respects_local_hits(prefix_scheduler):
+    scheduler = prefix_scheduler
+    read = scheduler.client.read_prefix
+    read.side_effect = lambda keys: [torch.zeros(16, dtype=torch.uint8) for _ in keys]
     request = SimpleNamespace(request_id=1, get_tokens=lambda beam: list(range(12)))
     assert scheduler.get_num_new_matched_tokens(request, 0) == (8, False)
-    assert len(seen) == 2  # The third complete page includes the final token.
-    seen.clear()
+    keys = scheduler._keys(list(range(12)))
+    read.assert_called_once_with(keys[:2])
     assert scheduler.get_num_new_matched_tokens(request, 4) == (4, False)
-    assert seen == [scheduler._keys(list(range(12)))[1]]
+    read.assert_called_with(keys[1:2])
     scheduler.request_finished(request, [])
-    assert not scheduler._pending
+    assert not scheduler._pending and not scheduler._prefixes
+
+
+@pytest.mark.parametrize("shared", [False, True])
+@pytest.mark.parametrize(
+    "length,local,hits",
+    [(3, 0, 0), (8, 0, 0), (9, 4, 1), (12, 4, 1), (12, 8, 0), (12, 1, 0)],
+)
+def test_prefix_keys_built_once_for_lookup_and_publication(
+    prefix_scheduler, monkeypatch, shared, length, local, hits
+):
+    scheduler = prefix_scheduler
+    scheduler.client.config["shared_prefix"] = shared
+    tokens = list(range(length))
+    request = SimpleNamespace(request_id=7, get_tokens=lambda _: tokens)
+    expected = scheduler._keys(tokens)
+    build = Mock(wraps=scheduler._keys)
+    monkeypatch.setattr(scheduler, "_keys", build)
+    scheduler.client.read_prefix.return_value = [b"page"] * hits
+    assert scheduler.get_num_new_matched_tokens(request, local) == (hits * 4, False)
+    slots = [3, 0, 2]
+    scheduler.update_state_after_alloc(request, slots)
+    if not hits:
+        assert not scheduler._prefixes
+    request.computed_position = local
+    request.num_scheduled_tokens = length - local - hits * 4
+    meta = scheduler.build_connector_meta(SimpleNamespace(new_requests=[request]))
+    build.assert_called_once_with(tokens)
+    assert meta.saves == list(zip(expected, slots))
+    assert meta.loads == ([(slots[local // 4], b"page")] if hits else [])
+    assert not scheduler._prefixes and not scheduler._allocations
+
+
+def test_prefix_keys_follow_interleaved_allocations(prefix_scheduler):
+    scheduler = prefix_scheduler
+    tokens = list(range(9))
+    first = SimpleNamespace(request_id=1, get_tokens=lambda _: tokens)
+    second = SimpleNamespace(request_id=2, get_tokens=lambda _: list(range(10, 19)))
+    for request in (first, second):
+        assert scheduler.get_num_new_matched_tokens(request, 0) == (0, False)
+    # Mutating a prompt after a miss cannot publish stale keys.
+    tokens[0] = 99
+    for request in (second, first):
+        scheduler.update_state_after_alloc(request, [0, 1, 2])
+        request.computed_position, request.num_scheduled_tokens = 0, 9
+    meta = scheduler.build_connector_meta(SimpleNamespace(new_requests=[first, second]))
+    assert [key for key, _ in meta.saves] == scheduler._keys(tokens) + scheduler._keys(
+        second.get_tokens(0)
+    )
+    assert not scheduler._prefixes
+
+
+def test_changed_admitted_prefix_releases_pin(prefix_scheduler):
+    scheduler = prefix_scheduler
+    scheduler.client.shared = object()
+    scheduler.client.pin_sharded_prefix = Mock(return_value=(1, "ticket", None))
+    scheduler.client.release = Mock()
+    tokens = list(range(8))
+    request = SimpleNamespace(request_id=1, get_tokens=lambda _: tokens)
+    assert scheduler.get_num_new_matched_tokens(request, 0) == (4, False)
+    scheduler.client.pin_sharded_prefix.assert_called_once_with(
+        scheduler._keys(tokens)[:1]
+    )
+    # Reassigning slots for the same admission must keep its pin valid.
+    scheduler.update_state_after_alloc(request, [2, 3])
+    scheduler.update_state_after_alloc(request, [0, 1])
+    scheduler.client.release.assert_not_called()
+    tokens[0] = 99
+    with pytest.raises(ValueError, match="prompt changed"):
+        scheduler.update_state_after_alloc(request, [0, 1])
+    scheduler.request_finished(request, [])
+    scheduler.client.release.assert_called_once_with("ticket")
+    assert not scheduler._prefixes and not scheduler._pending
+
+
+def test_pd_history_miss_cannot_rebind_the_prompt(
+    prefix_scheduler, connector, monkeypatch
+):
+    from ..pd import XavierRequest
+
+    scheduler = prefix_scheduler
+    scheduler.client.pd_gpu = True
+    scheduler._history = scheduler.client
+    tokens = list(range(9))
+    state = XavierRequest("prefill", tuple(tokens), 12)
+    monkeypatch.setattr(connector, "request_state", lambda _: state)
+    request = SimpleNamespace(request_id=1, get_tokens=lambda _: tokens)
+    assert scheduler.get_num_new_matched_tokens(request, 0) == (0, False)
+    tokens[0] = 99
+    with pytest.raises(ValueError, match="P/D scheduler prompt differs"):
+        scheduler.update_state_after_alloc(request, [0, 1, 2])
+    assert not scheduler._allocations and not scheduler._prefixes
+    assert not scheduler.request_finished(request, [])
+
+
+def test_lookup_without_allocation_does_not_publish(prefix_scheduler):
+    scheduler = prefix_scheduler
+    request = SimpleNamespace(
+        request_id=1,
+        get_tokens=lambda _: list(range(9)),
+        new_block_ids=[0, 1, 2],
+        computed_position=0,
+        num_scheduled_tokens=9,
+    )
+    scheduler.get_num_new_matched_tokens(request, 0)
+    output = SimpleNamespace(new_requests=[request])
+    assert not scheduler.build_connector_meta(output).saves
+    assert not scheduler._prefixes
+    scheduler.update_state_after_alloc(request, [])
+    assert scheduler.build_connector_meta(output).saves == list(
+        zip(scheduler._keys(request.get_tokens(0)), request.new_block_ids)
+    )
+
+
+@pytest.fixture
+def tracked_prompt(prefix_scheduler):
+    from .. import scale_in
+
+    scheduler = prefix_scheduler
+    scheduler._tracker = scale_in.PageTracker(scheduler.contract)
+    return SimpleNamespace(
+        request_id=1,
+        get_tokens=lambda _: list(range(11)),
+        new_tokens=list(range(11)),
+        new_block_ids=[2, 0, 1],
+        cache_salt=None,
+        computed_position=0,
+        num_scheduled_tokens=11,
+    )
+
+
+def test_tracker_continues_prompt_keys_during_decode(
+    prefix_scheduler, tracked_prompt, monkeypatch
+):
+    from .. import scale_in
+
+    scheduler, prompt = prefix_scheduler, tracked_prompt
+    build = Mock(wraps=scale_in.build_block_key)
+    monkeypatch.setattr(scale_in, "build_block_key", build)
+    scheduler.get_num_new_matched_tokens(prompt, 0)
+    scheduler.update_state_after_alloc(prompt, prompt.new_block_ids)
+    meta = scheduler.build_connector_meta(
+        SimpleNamespace(new_requests=[prompt], cached_requests=[])
+    )
+    keys = scheduler._keys(list(range(12)))
+    assert meta.complete == meta.saves == [(keys[0], 2), (keys[1], 0)]
+    build.assert_not_called()
+    delta = SimpleNamespace(
+        request_id=1, new_tokens=[11], new_block_ids=[], cache_salt=None
+    )
+    meta = scheduler.build_connector_meta(
+        SimpleNamespace(new_requests=[], cached_requests=[delta])
+    )
+    assert meta.complete == [(keys[2], 1)]
+    assert build.call_count == 1
+    scheduler.request_finished(prompt, [])
+    assert not scheduler._tracker.requests
+
+
+@pytest.mark.parametrize("error", ["too few prompt blocks", "prompt changed"])
+def test_failed_tracker_releases_admitted_prefix(
+    prefix_scheduler, tracked_prompt, error
+):
+    scheduler, prompt = prefix_scheduler, tracked_prompt
+    scheduler.client.shared = object()
+    scheduler.client.pin_sharded_prefix = Mock(return_value=(1, "ticket", None))
+    scheduler.client.release = Mock()
+    assert scheduler.get_num_new_matched_tokens(prompt, 0) == (4, False)
+    prompt.num_scheduled_tokens -= 4
+    scheduler.update_state_after_alloc(prompt, prompt.new_block_ids)
+    if error == "too few prompt blocks":
+        prompt.new_block_ids = [2]
+    else:
+        prompt.new_tokens[0] = 99
+    with pytest.raises(ValueError, match=error):
+        scheduler.build_connector_meta(
+            SimpleNamespace(new_requests=[prompt], cached_requests=[])
+        )
+    assert not scheduler._prefixes and not scheduler._pending
+    assert not scheduler._allocations and not scheduler._tracker.requests
+    scheduler.client.release.assert_called_once_with("ticket")
+    scheduler.request_finished(prompt, [])
+    scheduler.client.release.assert_called_once_with("ticket")
 
 
 @pytest.fixture
@@ -882,8 +1062,6 @@ def test_trt_large_shared_reads_are_byte_bounded_and_stop_at_a_gap(connector, ca
 
 @pytest.mark.asyncio
 async def test_lifecycle_binds_connector_keys_before_lazy_stream(monkeypatch):
-    from unittest.mock import AsyncMock, Mock
-
     from ...xavier.cache_lifecycle import CACHE_SESSION_ARG, CacheSessionTag
     from ...xavier.contract import build_prefix_keys
     from ..core import TRTLLMModel

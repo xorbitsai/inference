@@ -959,10 +959,20 @@ def check_engine_by_spec_parameters_with_virtual_env(
     ) -> Optional[Type[LLM]]:
         if not engine_classes:
             return None
+        if (
+            model_engine.lower() == "sglang"
+            and family.has_architecture(
+                "DeepseekV4ForCausalLM", "DeepseekV41ForCausalLM"
+            )
+            and spec.model_format in ("mlx", "ggufv2")
+        ):
+            # The SGLang dependency applies to the safetensors variants only.
+            return None
         duplex = "full_duplex" in getattr(family, "model_ability", ())
         if (
             duplex
             or model_engine.lower() in ("trt-llm", "vllm-omni", "sglang-omni")
+            or family.has_architecture("GlmLoopForConditionalGeneration")
             or model_name in HY_MT3_MODEL_NAMES
             or family.has_architecture(MINICPM5_MOE_ARCHITECTURE)
             or (

@@ -110,6 +110,8 @@ transformers
 ============
 Transformers supports the inference of most state-of-art models. It is the default backend for models in PyTorch format.
 
+The Transformers engine does not support the ``seed``, ``presence_penalty``, ``frequency_penalty``, ``logprobs``, ``response_format`` and ``guided_*`` request parameters. It ignores them and logs a warning the first time each one is used.
+
 .. _vllm_backend:
 
 vLLM
@@ -304,7 +306,9 @@ for the server and model cache settings.
 
 Keep ``pp_size=1`` with SGLang 0.5.23 and LMCache 0.5.6 or 0.5.8. With two
 pipeline stages, generation can stall while the connector waits for a
-pipeline collective. Xavier shared caching also requires ``pp_size=1``.
+pipeline collective. On SGLang 0.5.23, Xavier shared caching supports
+``pp_size>1``. For KV handoff, use the same weights, TP size and PP layer
+partition on every replica.
 
 .. _mlx_backend:
 

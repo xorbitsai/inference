@@ -274,6 +274,21 @@ def test_chat_to_response_maps_reasoning_text_and_calls():
     assert response["usage"]["output_tokens"] == 5
 
 
+def test_chat_refusal_round_trips_as_assistant_history():
+    req = parse_responses_request({"model": "m", "input": "x"})
+    message = {"content": None, "refusal": "I cannot answer."}
+    response = chat_to_response({"choices": [{"message": message}]}, req)
+    (item,) = response["output"]
+    assert item["type"] == "message"
+    assert item["role"] == "assistant"
+    assert item["content"] == [{"type": "refusal", "refusal": "I cannot answer."}]
+
+    history = parse_responses_request({"model": "m", "input": response["output"]})
+    assert history.chat_body["messages"] == [
+        {"role": "assistant", "content": "I cannot answer."}
+    ]
+
+
 def test_truncated_chat_is_incomplete():
     req = parse_responses_request({"model": "m", "input": "x"})
     response = chat_to_response(
@@ -411,6 +426,7 @@ class FakeModel:
         self.calls = []
         self.released = 0
         self.abort_request = AsyncMock(return_value="DONE")
+        self.is_vllm_backend = AsyncMock(return_value=False)
 
     async def chat(self, messages, kwargs, raw_params=None, request_id=None):
         self.calls.append((messages, kwargs, raw_params))
@@ -739,7 +755,14 @@ async def test_reject_ambiguous_tool_names(responses_effort, reverse):
 
 
 def test_custom_input_given_as_json_string_and_item_reference():
-    req = parse_responses_request({"model": "m", "input": "x", "tools": CODEX_TOOLS})
+    req = parse_responses_request(
+        {
+            "model": "m",
+            "input": "x",
+            "tools": CODEX_TOOLS,
+            "tool_choice": {"type": "custom", "name": "apply_patch"},
+        }
+    )
     response = chat_to_response(
         {
             "choices": [
@@ -821,6 +844,31 @@ def _assert_output_item_history(
     assert [event["item"] for event in done] == output
     assert [event["sequence_number"] for event in events] == list(range(len(events)))
     return output
+
+
+@pytest.mark.asyncio
+async def test_stream_refusal_after_reasoning():
+    req = parse_responses_request({"model": "m", "input": "x", "stream": True})
+    events = await _collect(
+        [
+            {"choices": [{"delta": {"reasoning_content": "why"}}]},
+            {"choices": [{"delta": {"refusal": "I cannot "}}]},
+            {"choices": [{"delta": {"refusal": "answer."}, "finish_reason": "stop"}]},
+        ],
+        req,
+    )
+    _, item = _assert_output_item_history(events, ["reasoning", "message"])
+    part = {"type": "refusal", "refusal": "I cannot answer."}
+    assert item["content"] == [part]
+    added, first, second, done, closed = [
+        event for event in events if event.get("item_id") == item["id"]
+    ]
+    assert added["part"] == {"type": "refusal", "refusal": ""}
+    assert first["type"] == second["type"] == "response.refusal.delta"
+    assert [first["delta"], second["delta"]] == ["I cannot ", "answer."]
+    assert done["type"] == "response.refusal.done"
+    assert done["refusal"] == part["refusal"]
+    assert closed["part"] == part
 
 
 @pytest.mark.asyncio
@@ -919,6 +967,36 @@ async def test_stream_output_item_done_matches_final_output(
     else:
         assert events[-1]["type"] == "response.completed"
     _assert_output_item_history(events, [parts[part][1] for part in order])
+
+
+@pytest.mark.asyncio
+async def test_replay_interleaved_calls_keeps_their_results_in_one_turn() -> None:
+    req = parse_responses_request({"model": "m", "input": "x", "stream": True})
+    events = await _collect(
+        [
+            {"choices": [{"delta": {"reasoning_content": "plan"}}]},
+            _tool_chunk(_call_fragment("a", "{}", "f")),
+            _text_chunk("Checking "),
+            {"choices": [{"delta": {"reasoning_content": "verify"}}]},
+            _tool_chunk(_call_fragment("b", "{}", "g", 1)),
+            _text_chunk("both."),
+            {"choices": [{"delta": {}, "finish_reason": "tool_calls"}]},
+        ],
+        req,
+    )
+    history = [
+        *events[-1]["response"]["output"],
+        {"type": "function_call_output", "call_id": "a", "output": "1"},
+        {"type": "function_call_output", "call_id": "b", "output": "2"},
+    ]
+    replay = parse_responses_request({"model": "m", "input": history})
+    assistant, first, second = replay.chat_body["messages"]
+    assert assistant["role"] == "assistant"
+    assert assistant["content"] == "Checking both."
+    assert assistant["reasoning_content"] == "plan\nverify"
+    assert [call["id"] for call in assistant["tool_calls"]] == ["a", "b"]
+    assert first == {"role": "tool", "tool_call_id": "a", "content": "1"}
+    assert second == {"role": "tool", "tool_call_id": "b", "content": "2"}
 
 
 @pytest.mark.asyncio
@@ -1467,6 +1545,57 @@ async def test_responses_stream_lifecycle(monkeypatch, phase, stall_abort):
             pass
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("disconnect", [True, False])
+async def test_non_stream_disconnect_aborts_vllm_generation(monkeypatch, disconnect):
+    model = FakeModel()
+    model.is_vllm_backend = AsyncMock(return_value=True)
+    reply, started, release = model.chat, asyncio.Event(), asyncio.Event()
+
+    async def generate(*args, **kwargs):
+        started.set()
+        await release.wait()
+        return await reply(*args, **kwargs)
+
+    model.chat = AsyncMock(side_effect=generate)
+    if not disconnect:
+        release.set()
+    app = _make_app(monkeypatch, model)
+    body = json.dumps({"model": "m", "input": "ping"}).encode()
+    requests = [{"type": "http.request", "body": body, "more_body": False}]
+    sent = []
+
+    async def receive():
+        if requests:
+            return requests.pop()
+        await started.wait()
+        if not disconnect:
+            await asyncio.Event().wait()
+        return {"type": "http.disconnect"}
+
+    async def send(message):
+        sent.append(message)
+
+    scope = {
+        "type": "http",
+        "method": "POST",
+        "path": "/v1/responses",
+        "query_string": b"",
+        "headers": [(b"x-request-id", b"external")],
+    }
+    await asyncio.wait_for(app(scope, receive, send), 5)
+    if disconnect:
+        assert sent[0]["status"] == 499
+        request_id = model.chat.await_args.kwargs["request_id"]
+        assert request_id and request_id != "external"
+        model.abort_request.assert_awaited_once_with(request_id)
+    else:
+        assert sent[0]["status"] == 200
+        payload = json.loads(sent[1]["body"])
+        assert payload["output"][0]["content"][0]["text"] == "pong"
+        model.abort_request.assert_not_awaited()
+
+
 def test_malformed_tools_and_history_items():
     with pytest.raises(ResponsesProtocolError) as exc:
         parse_responses_request({"model": "m", "input": "x", "tools": {"a": 1}})
@@ -1551,6 +1680,53 @@ def test_image_tool_outputs_reach_the_model():
                 ],
             }
         )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize(
+    "tools,choice",
+    [
+        (None, "required"),
+        ([], {"type": "function", "name": "call_control"}),
+        (CODEX_TOOLS, {"type": "custom", "name": "shell"}),
+        (
+            CODEX_TOOLS,
+            {
+                "type": "allowed_tools",
+                "mode": "auto",
+                "tools": [{"type": "function", "name": "apply_patch"}],
+            },
+        ),
+        ([{"type": "web_search"}], {"type": "web_search"}),
+        (
+            [{"type": "web_search"}],
+            {
+                "type": "allowed_tools",
+                "mode": "required",
+                "tools": [{"type": "web_search"}],
+            },
+        ),
+    ],
+)
+async def test_reject_tool_choice_without_matching_tools(
+    responses_effort, stream, tools, choice
+):
+    post, model, _ = responses_effort
+    response = await post(tools=tools, tool_choice=choice, stream=stream)
+
+    assert response.status_code == 400
+    assert response.json()["error"]["param"] == "tool_choice"
+    assert not model.calls
+
+
+@pytest.mark.parametrize("choice", [None, "auto", "none"])
+def test_optional_tool_choice_without_callable_tools(choice):
+    req = parse_responses_request(
+        {"model": "m", "input": "Where am I?", "tools": [], "tool_choice": choice}
+    )
+    assert "tools" not in req.chat_body
+    assert "tool_choice" not in req.chat_body
 
 
 def test_allowed_tools_narrow_the_tool_list():

@@ -397,6 +397,23 @@ config_info_gauge = Gauge(
 )
 
 # ===========================================================================
+# Supervisor-side routed chat metrics
+# ===========================================================================
+routed_chat_requests_total = Counter(
+    "xinference:routed_chat_requests_total",
+    "Routed chat requests by strategy, selected target type, streaming mode and outcome.",
+)
+routed_chat_fallbacks_total = Counter(
+    "xinference:routed_chat_fallbacks_total",
+    "Transitions to another eligible chat target by strategy and reason.",
+)
+routed_chat_duration_seconds = Histogram(
+    "xinference:routed_chat_duration_seconds",
+    "Routed chat duration including selection and stream generation.",
+    buckets=(0.01, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 120, 300, float("inf")),
+)
+
+# ===========================================================================
 # Supervisor-side API Key audit metrics
 # ===========================================================================
 api_key_requests_total = Counter(
@@ -429,6 +446,9 @@ banned_keys_total = Gauge(
 # Supervisor-only metric names — removed from Worker Registry at startup
 # ---------------------------------------------------------------------------
 _SUPERVISOR_ONLY_METRICS = {
+    "xinference:routed_chat_requests_total",
+    "xinference:routed_chat_fallbacks_total",
+    "xinference:routed_chat_duration_seconds",
     "xinference:supervisor_uptime_seconds",
     "xinference:workers_total",
     "xinference:models_loaded_total",
@@ -1365,12 +1385,15 @@ def update_security_gauges(auth_service) -> None:
             if not k.get("enabled", 1):
                 continue
             expires_at = k.get("expires_at")
-            if expires_at:
+            if expires_at is not None:
                 try:
                     if parse_expires_at(expires_at) < now:
                         expired += 1
                         continue
                 except ValueError:
+                    # Invalid expiry: the key is treated as expired
+                    # (see ApiKeyCache._build_entry), so count it that way.
+                    expired += 1
                     continue
             active += 1
         api_keys_active_total.set({}, active)

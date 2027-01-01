@@ -145,6 +145,18 @@ function SessionGenerations({ children, enabled }: ProviderProps) {
     ++revision.current;
   }, []);
   const [unread, setUnread] = useState(false);
+  // `document` is undefined while Next prerenders the static export; the
+  // effect below syncs the real value on the client.
+  const [visible, setVisible] = useState(true);
+  useEffect(() => {
+    const sync = () => setVisible(!document.hidden);
+    // Sync once after mount: a provider that mounts in a background tab must know
+    // it is hidden, otherwise the later visible transition never flushes the
+    // deferred notices (the state did not change).
+    sync();
+    document.addEventListener('visibilitychange', sync);
+    return () => document.removeEventListener('visibilitychange', sync);
+  }, []);
   const notices = useRef(new Set<string>());
   useEffect(() => {
     const ids = notices.current;
@@ -273,7 +285,7 @@ function SessionGenerations({ children, enabled }: ProviderProps) {
         );
       }
     }
-  }, [enabled, tasks, t, open, drawer]);
+  }, [enabled, tasks, t, open, drawer, visible]);
 
   const remove = async (id: string) => {
     try {

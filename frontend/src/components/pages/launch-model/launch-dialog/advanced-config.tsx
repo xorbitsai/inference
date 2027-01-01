@@ -232,7 +232,10 @@ const AdvancedConfig: FC<AdvancedConfigProps> = ({
                 name="draft_quantization"
                 placeholder={t('launchModel.draftModelQuantizationPlaceholder')}
               >
-                <Select options={draftQuantizationOptions} />
+                <Select
+                  aria-label={t('launchModel.draftModelQuantization')}
+                  options={draftQuantizationOptions}
+                />
               </FormField>
             </div>
           )}

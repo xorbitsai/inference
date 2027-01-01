@@ -15,6 +15,7 @@
 from .deepdoc import DeepDocModel
 from .deepseek_ocr import DeepSeekOCRModel
 from .dots_ocr import DotsOCRModel
+from .dt_ocr import DTOCRModel, VLLMDTOCRModel
 from .got_ocr2 import GotOCR2Model
 from .hunyuan_ocr import HunyuanOCRModel
 from .jina_ocr import JinaOCRModel
@@ -56,6 +57,8 @@ __all__ = [
     "DeepDocModel",
     "DeepSeekOCRModel",
     "DotsOCRModel",
+    "DTOCRModel",
+    "VLLMDTOCRModel",
     "GotOCR2Model",
     "HunyuanOCRModel",
     "JinaOCRModel",
@@ -83,6 +86,7 @@ def register_builtin_ocr_engines() -> None:
     SUPPORTED_ENGINES["transformers"] = [
         DeepSeekOCRModel,
         DotsOCRModel,
+        DTOCRModel,
         GotOCR2Model,
         HunyuanOCRModel,
         JinaOCRModel,
@@ -101,6 +105,7 @@ def register_builtin_ocr_engines() -> None:
     ]
     SUPPORTED_ENGINES["vllm"] = [
         VLLMDeepSeekOCRModel,
+        VLLMDTOCRModel,
         VLLMHunyuanOCRModel,
         VLLMLightOnOCR3Model,
         VLLMMiniCPMOCRModel,

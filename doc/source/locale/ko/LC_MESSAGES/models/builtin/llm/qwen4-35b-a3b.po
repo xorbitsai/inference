@@ -57,8 +57,8 @@ msgid "Xinference sets ``XINFERENCE_TRUST_REMOTE_CODE=1`` by default for built-i
 msgstr "Xinference는 Qwen4의 네이티브 토크나이저가 포함된 기본 제공 MLX 체크포인트에 ``XINFERENCE_TRUST_REMOTE_CODE=1``\\ 을 기본으로 설정합니다. 네이티브 토크나이저를 사용하는 사용자 지정 MLX 체크포인트의 경우 시작 환경이나 워커에 이 변수를 설정하세요. vLLM과 SGLang의 경우 워커에 설정하세요."
 
 #: models/builtin/llm/qwen4-35b-a3b.rst:20
-msgid "Keep the model virtual environment enabled (``--enable-virtual-env`` on the CLI). For vLLM, Xinference installs a pinned Qwen4-enabled nightly wheel from the vLLM wheel repository. This installation requires network access, Python 3.11 or newer, and Linux with an NVIDIA GPU and a driver compatible with CUDA 13.2."
-msgstr "모델 가상 환경을 활성화한 상태로 유지하세요(CLI에서는 ``--enable-virtual-env``). vLLM을 선택하면 Xinference가 vLLM 휠 저장소에서 Qwen4를 지원하는 고정 버전의 나이틀리 휠을 설치합니다. 설치하려면 네트워크 연결, Python 3.11 이상, NVIDIA GPU와 CUDA 13.2 호환 드라이버가 있는 Linux가 필요합니다."
+msgid "Keep the model virtual environment enabled (``--enable-virtual-env`` on the CLI). Xinference installs the stable vLLM 0.36.0 release for Qwen4. Use Python 3.11 or newer on Linux with an NVIDIA GPU and a compatible driver."
+msgstr "모델 가상 환경을 활성화하세요(CLI에서는 ``--enable-virtual-env`` 사용). Xinference는 Qwen4에 안정 버전인 vLLM 0.36.0을 설치합니다. NVIDIA GPU와 호환 드라이버를 갖춘 Linux에서 Python 3.11 이상을 사용하세요."
 
 #: models/builtin/llm/qwen4-35b-a3b.rst:25
 msgid "For SGLang, Xinference's model virtual environment uses the upstream Qwen4 source build and requires Python 3.11 or newer."

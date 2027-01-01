@@ -40,6 +40,7 @@ import json
 import os
 import subprocess
 import sys
+import tarfile
 import tempfile
 from collections import defaultdict
 from http.client import HTTPException
@@ -365,6 +366,40 @@ def download_sdist_without_metadata(
     return target
 
 
+def wheel_build_source(sdist: Path, platform: str, work: Path) -> Path:
+    """Use the ARM64 provider of the decord module for MiniCPM-o 4.5."""
+    if platform != "arm64" or sdist.name not in {
+        "minicpmo_utils-1.0.5.tar.gz",
+        "minicpmo_utils-1.0.6.tar.gz",
+    }:
+        return sdist
+
+    # Both releases require decord even without extras. Its Linux wheel is
+    # x86-only. Build a distinct local version so the original [all] pin
+    # resolves offline with decord2, as used by Matrix-Game and Wan on ARM.
+    root = work / "source"
+    with tarfile.open(sdist) as archive:
+        archive.extractall(root, filter="data")
+    source = root / sdist.name.removesuffix(".tar.gz")
+    project = source / "pyproject.toml"
+    metadata = project.read_text(encoding="utf-8")
+    _, version = parse_sdist_filename(sdist.name)
+    version_line = f'version = "{version}"'
+    dependency = "decord==0.6.0; sys_platform != 'darwin'"
+    if metadata.count(f'"{dependency}"') != 1 or metadata.count(version_line) != 1:
+        raise ValueError(f"Unexpected dependency metadata in {sdist.name}")
+    metadata = metadata.replace(version_line, f'version = "{version}+xinference.1"')
+    providers = [
+        dependency + " and (sys_platform != 'linux' or platform_machine != 'aarch64')",
+        "decord2==3.4.0; sys_platform == 'linux' and platform_machine == 'aarch64'",
+    ]
+    metadata = metadata.replace(
+        f'"{dependency}"', ",\n  ".join(json.dumps(req) for req in providers)
+    )
+    project.write_text(metadata, encoding="utf-8")
+    return source
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--manifest-dir", type=Path, required=True)
@@ -684,6 +719,7 @@ def main() -> None:
             # A base-only download may already have saved the same wheel.
             # Isolate build output so we still resolve the requested extras.
             with tempfile.TemporaryDirectory(dir=work) as wheel_dir:
+                source = wheel_build_source(sdist, args.platform, Path(wheel_dir))
                 proc = run(
                     [
                         sys.executable,
@@ -694,7 +730,7 @@ def main() -> None:
                         "--no-deps",
                         "--wheel-dir",
                         wheel_dir,
-                        str(sdist),
+                        str(source),
                     ],
                     env=package_build_env,
                 )

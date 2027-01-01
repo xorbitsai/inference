@@ -99,11 +99,11 @@ Worker metrics focus on **per-node inference quality and service load**.
 | `xinference:model_request_limit` | Gauge | requests | Maximum concurrent request limit for the model |
 | `xinference:model_last_load_duration_seconds` | Gauge | seconds | Duration of the last model load (including weight download and initialization) |
 
-**Labels (unified with Supervisor side):** `model_uid` (base uid, no replica suffix), `replica_index` (0-based, `0` for single replica), `model_type` (`LLM`/`embedding`/`rerank`/`image`/`audio`/`video`), `worker_address`, `model_name`, `engine`, `format`, `quantization`, `gpu_index`.
+**Labels (unified with Supervisor side):** `model_uid` (base uid, no replica suffix), `replica_index` (0-based, `0` for single replica), `model_type` (`LLM`/`embedding`/`rerank`/`image`/`audio`/`video`), `worker_address`, `model_name`, `engine`, `format`, `quantization`, `gpu_index`. `model_request_total` additionally carries `stream` (`true`/`false`/`unknown`), which the other metrics in this table do not have, so aggregate it away before dividing one by the other.
 
 **Use cases:**
 - QPS = `rate(model_request_total)`
-- Error rate = `rate(model_request_errors_total) / rate(model_request_total)` (core SLO)
+- Error rate = `sum without (stream) (rate(xinference:model_request_errors_total[5m])) / sum without (stream) (rate(xinference:model_request_total[5m]))` (core SLO)
 - P50 / P95 / P99 latency = `histogram_quantile(...)`
 - Concurrency load ratio = `model_serve_count / model_request_limit` (drives autoscaling)
 - Cold-start latency = `model_last_load_duration_seconds`

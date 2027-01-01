@@ -185,6 +185,31 @@ def test_data_uri_scheme_is_case_insensitive(prefix):
 def test_malformed_data_uris_rejected(url):
     with pytest.raises(ValueError):
         validate_media_url(url)
+    with pytest.raises(ValueError):
+        load_media_bytes(url)
+
+
+@pytest.mark.parametrize(
+    "url, expected",
+    [
+        ("DaTa:image/png;base64,aGVs bG8=", b"hello"),
+        ("data:,hello%20world", b"hello world"),
+        ("data:;base64,", b""),
+    ],
+)
+def test_load_media_bytes_decodes_inline_data_once(monkeypatch, url, expected):
+    from .. import media
+
+    calls = []
+    decode = media.decode_data_uri
+
+    def track_decode(value):
+        calls.append(value)
+        return decode(value)
+
+    monkeypatch.setattr(media, "decode_data_uri", track_decode)
+    assert load_media_bytes(url) == expected
+    assert calls == [url]
 
 
 def test_data_uri_without_base64_marker():
@@ -280,6 +305,22 @@ def test_decode_image_accepts_data_uri_and_http(server, allow_loopback):
     assert _decode_image(f"{server}/ok").size == (2, 2)
 
 
+def test_decode_image_applies_exif_orientation():
+    from ..utils import _decode_image
+
+    def data_uri(exif):
+        # A phone stores a portrait photo as landscape pixels plus a tag.
+        buffer = BytesIO()
+        Image.new("RGB", (4, 2)).save(buffer, format="JPEG", exif=exif)
+        encoded = base64.b64encode(buffer.getvalue()).decode()
+        return f"data:image/jpeg;base64,{encoded}"
+
+    exif = Image.Exif()
+    exif[0x0112] = 6  # Orientation: rotate 90 degrees clockwise to view
+    assert _decode_image(data_uri(exif.tobytes())).size == (2, 4)
+    assert _decode_image(data_uri(b"Exif\0\0broken")).size == (4, 2)
+
+
 @pytest.mark.parametrize(
     ("module", "cls_name", "key"),
     [
@@ -353,7 +394,11 @@ async def test_media_validation_runs_off_event_loop(
             patched += 1
     assert patched, f"{module} no longer handles media"
     model = object.__new__(getattr(mod, cls_name))
-    model.model_family = MagicMock()
+    # Exercise the generic vision path, without opting into any special architecture.
+    model.model_family = MagicMock(
+        model_name="generic-vision", model_family=None, model_ability=["chat", "vision"]
+    )
+    model.model_family.has_architecture.return_value = False
 
     messages = [
         {"role": "user", "content": [{"type": "image_url", "image_url": {"url": "x"}}]}

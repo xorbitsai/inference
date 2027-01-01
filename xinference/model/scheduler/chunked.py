@@ -533,22 +533,25 @@ class ChunkedPrefillScheduler(BatchScheduler):
         decode_specs = [(req, 1) for req in decodes]
         prefill_specs = self._plan_prefill_chunks(prefills, prefill_budget)
 
+        # Requests with different LoRAs cannot share a forward.
         decode_batches = self._bucket(
             decode_specs,
             self._decode_padded_len,
+            group_key=lambda spec: self._get_lora_name(spec[0]),
             max_padded_tokens=max(self._max_padded_cache_tokens, budget),
         )
         if self._prefill_needs_uniform_chunks(prefill_specs):
             prefill_batches = self._bucket(
                 prefill_specs,
                 self._prefill_padded_len,
-                group_key=lambda spec: spec[1],
+                group_key=lambda spec: (spec[1], self._get_lora_name(spec[0])),
                 max_padded_tokens=max(self._max_padded_cache_tokens, budget),
             )
         else:
             prefill_batches = self._bucket(
                 prefill_specs,
                 self._prefill_padded_len,
+                group_key=lambda spec: self._get_lora_name(spec[0]),
                 max_padded_tokens=max(self._max_padded_cache_tokens, budget),
             )
 

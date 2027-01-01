@@ -1,8 +1,9 @@
+# CI: linux
 import pytest
 
 from ..core import chat_context_var
 from ..reasoning_parser import ReasoningParser
-from ..utils import ChatModelMixin
+from ..utils import ChatModelMixin, generate_completion, generate_completion_chunk
 
 
 def test_explicit_request_extracts_reasoning_without_changing_model_defaults():
@@ -47,6 +48,34 @@ def test_synchronous_stream_applies_context_without_leaking_it():
     )
     assert "".join(d.get("content") or "" for d in deltas) == "answer"
     assert not parser.auto_insert_start_tag
+
+
+@pytest.mark.parametrize("tag", [None, ""])
+def test_thinking_request_to_a_model_without_tags_returns_content(tag):
+    parser = ReasoningParser(False, tag, tag)
+    ctx = {"enable_thinking": True, "reasoning_content": True}
+    chunks = [
+        generate_completion_chunk(text, finish_reason, "id", "qwen2.5", 1, 1, 2)
+        for text, finish_reason in (("Hi ", None), ("there", None), ("", "stop"))
+    ]
+    deltas = [
+        chunk["choices"][0]["delta"]
+        for chunk in ChatModelMixin._to_chat_completion_chunks(
+            iter(chunks), parser, ctx
+        )
+    ]
+    assert "".join(d.get("content") or "" for d in deltas) == "Hi there"
+    assert not any(d.get("reasoning_content") for d in deltas)
+
+    token = chat_context_var.set(ctx)
+    try:
+        completion = ChatModelMixin._to_chat_completion(
+            generate_completion("qwen2.5", "Hi there", 1, 1, 2), parser
+        )
+    finally:
+        chat_context_var.reset(token)
+    message = completion["choices"][0]["message"]
+    assert message == {"role": "assistant", "content": "Hi there"}
 
 
 def test_raw_template_supports_model_json_filter_options():

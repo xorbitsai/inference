@@ -208,6 +208,10 @@ msgstr ""
 "veröffentlichten Modelle. Es ist die Standard-Engine für Modelle im "
 "PyTorch-Format."
 
+#: ../../source/user_guide/backends.rst:113
+msgid "The Transformers engine does not support the ``seed``, ``presence_penalty``, ``frequency_penalty``, ``logprobs``, ``response_format`` and ``guided_*`` request parameters. It ignores them and logs a warning the first time each one is used."
+msgstr "Die Transformers-Engine unterstützt die Anfrageparameter ``seed``, ``presence_penalty``, ``frequency_penalty``, ``logprobs``, ``response_format`` und ``guided_*`` nicht. Sie ignoriert diese Parameter und protokolliert bei der ersten Verwendung jedes Parameters eine Warnung."
+
 #: ../../source/user_guide/backends.rst:120
 msgid "vLLM"
 msgstr "vLLM"
@@ -833,12 +837,17 @@ msgstr ""
 msgid ""
 "Keep ``pp_size=1`` with SGLang 0.5.23 and LMCache 0.5.6 or 0.5.8. With "
 "two pipeline stages, generation can stall while the connector waits for a"
-" pipeline collective. Xavier shared caching also requires ``pp_size=1``."
+" pipeline collective. On SGLang 0.5.23, Xavier shared caching supports "
+"``pp_size>1``. For KV handoff, use the same weights, TP size and PP layer "
+"partition on every replica."
 msgstr ""
 "Belassen Sie ``pp_size=1`` mit SGLang 0.5.23 und LMCache 0.5.6 oder "
 "0.5.8. Bei zwei Pipeline-Stufen kann die Generierung anhalten, während "
-"der Connector auf eine kollektive Pipeline-Operation wartet. Auch der "
-"gemeinsame Xavier-Cache erfordert ``pp_size=1``."
+"der Connector auf eine kollektive Pipeline-Operation wartet. Mit SGLang "
+"0.5.23 unterstützt der gemeinsame Xavier-Cache ``pp_size>1``. Verwenden "
+"Sie für die KV-Übergabe auf allen Replikaten identische Gewichte, "
+"dieselbe TP-Größe und dieselbe Aufteilung der Schichten auf die "
+"PP-Stufen."
 
 #: ../../source/user_guide/backends.rst:321
 msgid ""

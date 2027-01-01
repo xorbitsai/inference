@@ -9,7 +9,7 @@ import json
 import time
 import uuid
 from dataclasses import dataclass, field
-from typing import Any, AsyncIterator, Dict, List, Optional, Set
+from typing import Any, AsyncIterator, Dict, Iterator, List, Optional, Set
 
 _UNSUPPORTED_FIELDS = ("previous_response_id", "conversation", "prompt")
 _TEXT_PART_TYPES = {"input_text", "output_text", "text", "summary_text", "refusal"}
@@ -175,27 +175,26 @@ def _input_to_messages(instructions: Any, raw_input: Any) -> List[Dict[str, Any]
     tool_outputs: List[Dict[str, Any]] = []
     tool_images: List[Dict[str, Any]] = []
     pending_reasoning: Optional[str] = None
-    # Text followed by calls in one turn must stay one assistant message, or
-    # the calls lose the reasoning DeepSeek requires to be sent back with them.
+    # A stream can interleave text and reasoning with calls. Keep them on
+    # the same assistant message until the batch of tool results starts.
     open_assistant: Optional[Dict[str, Any]] = None
 
     def flush() -> None:
         nonlocal pending_reasoning, open_assistant
         if pending_calls:
-            message = open_assistant
-            if message is None:
-                message = {"role": "assistant", "content": None}
-                messages.append(message)
-            message["tool_calls"] = list(pending_calls)
-            if pending_reasoning and "reasoning_content" not in message:
-                message["reasoning_content"] = pending_reasoning
-            pending_reasoning = None
+            if open_assistant is None:
+                open_assistant = {"role": "assistant", "content": None}
+                messages.append(open_assistant)
+            open_assistant["tool_calls"] = list(pending_calls)
             pending_calls.clear()
+        if open_assistant is not None:
+            if pending_reasoning:
+                open_assistant["reasoning_content"] = pending_reasoning
+                pending_reasoning = None
             open_assistant = None
         if tool_outputs:
             messages.extend(tool_outputs)
             tool_outputs.clear()
-            open_assistant = None
         # Chat tool messages carry text only, so images a tool returned follow
         # the whole batch of results as one user message.
         if tool_images:
@@ -206,26 +205,28 @@ def _input_to_messages(instructions: Any, raw_input: Any) -> List[Dict[str, Any]
         if not isinstance(item, dict):
             raise ResponsesProtocolError("input items must be JSON objects")
         item_type = item.get("type") or ("message" if "role" in item else None)
+        in_call_batch = bool(pending_calls and not tool_outputs)
         if item_type == "message":
-            flush()
             role = item.get("role")
             content = item.get("content")
-            open_assistant = None
+            if role != "assistant" or not in_call_batch:
+                flush()
             if role in ("system", "developer"):
                 messages.append({"role": "system", "content": _text(content)})
             elif role == "user":
                 messages.append({"role": "user", "content": _user_content(content)})
             elif role == "assistant":
-                open_assistant = {"role": "assistant", "content": _text(content)}
-                if pending_reasoning:
-                    open_assistant["reasoning_content"] = pending_reasoning
-                messages.append(open_assistant)
+                if open_assistant is None:
+                    open_assistant = {"role": "assistant", "content": ""}
+                    messages.append(open_assistant)
+                open_assistant["content"] += _text(content)
+                continue
             else:
                 raise ResponsesProtocolError(f"Unsupported message role: {role}")
             pending_reasoning = None
         elif item_type == "reasoning":
-            flush()
-            open_assistant = None
+            if not in_call_batch:
+                flush()
             text = _reasoning_text(item)
             if text:
                 pending_reasoning = (
@@ -358,9 +359,13 @@ def _convert_tools(
 
 
 def _apply_tool_choice(
-    tools: List[Dict[str, Any]], choice: Any
+    tools: List[Dict[str, Any]], choice: Any, custom_tools: Set[str]
 ) -> tuple[List[Dict[str, Any]], Any]:
     """Convert tool_choice, narrowing tools to the allowed_tools subset."""
+    if choice == "required" and not tools:
+        raise ResponsesProtocolError(
+            "Forced tool_choice requires a declared tool", param="tool_choice"
+        )
     if choice is None or isinstance(choice, str):
         return tools, choice
     if not isinstance(choice, dict):
@@ -372,6 +377,13 @@ def _apply_tool_choice(
         if name not in names:
             raise ResponsesProtocolError(
                 f"tool_choice names a tool that is not in tools: {name}",
+                param="tool_choice",
+            )
+        declared_type = "custom" if name in custom_tools else "function"
+        if entry["type"] != declared_type:
+            raise ResponsesProtocolError(
+                f"tool_choice selects {name} as {entry['type']}, "
+                f"but it is declared as {declared_type}",
                 param="tool_choice",
             )
         return name
@@ -492,9 +504,7 @@ def parse_responses_request(raw: Any) -> ResponsesRequest:
                 "reasoning.effort must be a string", param="reasoning.effort"
             )
         body["reasoning_effort"] = effort
-    choice = None
-    if tools:
-        tools, choice = _apply_tool_choice(tools, raw.get("tool_choice"))
+    tools, choice = _apply_tool_choice(tools, raw.get("tool_choice"), custom_tools)
     if tools:
         body["tools"] = tools
         if choice is not None:
@@ -589,17 +599,30 @@ def _reasoning_item(item_id: str, text: str, status: str) -> Dict[str, Any]:
     }
 
 
-def _text_part(text: str) -> Dict[str, Any]:
+def _message_fields(message: Dict[str, Any]) -> Iterator[tuple[str, str]]:
+    content = message.get("content")
+    if isinstance(content, str) and content:
+        yield "output_text", content
+    refusal = message.get("refusal")
+    if isinstance(refusal, str) and refusal:
+        yield "refusal", refusal
+
+
+def _message_part(kind: str, text: str) -> Dict[str, Any]:
+    if kind == "refusal":
+        return {"type": "refusal", "refusal": text}
     return {"type": "output_text", "text": text, "annotations": [], "logprobs": []}
 
 
-def _message_item(item_id: str, text: Optional[str], status: str) -> Dict[str, Any]:
+def _message_item(
+    item_id: str, part: Optional[Dict[str, Any]], status: str
+) -> Dict[str, Any]:
     return {
         "id": item_id,
         "type": "message",
         "role": "assistant",
         "status": status,
-        "content": [] if text is None else [_text_part(text)],
+        "content": [] if part is None else [part],
     }
 
 
@@ -658,10 +681,9 @@ def chat_to_response(chat: Dict[str, Any], req: ResponsesRequest) -> Dict[str, A
     reasoning = _reasoning_of(message)
     if reasoning:
         output.append(_reasoning_item(f"rs_{uuid.uuid4().hex}", reasoning, "completed"))
-    if isinstance(message.get("content"), str) and message["content"]:
-        output.append(
-            _message_item(f"msg_{uuid.uuid4().hex}", message["content"], "completed")
-        )
+    for kind, text in _message_fields(message):
+        part = _message_part(kind, text)
+        output.append(_message_item(f"msg_{uuid.uuid4().hex}", part, "completed"))
     for call in message.get("tool_calls") or []:
         function = call.get("function") or {}
         arguments = function.get("arguments")
@@ -752,12 +774,12 @@ async def responses_stream_events(
     def open_item(kind: str) -> List[Dict[str, str]]:
         nonlocal active
         index = len(output) + len(calls)
-        if kind == "reasoning":
+        if kind == "reasoning_text":
             item = _reasoning_item(f"rs_{uuid.uuid4().hex}", "", "in_progress")
             part: Dict[str, Any] = {"type": "reasoning_text", "text": ""}
         else:
             item = _message_item(f"msg_{uuid.uuid4().hex}", None, "in_progress")
-            part = _text_part("")
+            part = _message_part(kind, "")
         active = {"kind": kind, "item": item, "index": index, "text": _DeltaBuffer()}
         return [
             event("response.output_item.added", output_index=index, item=item),
@@ -776,27 +798,24 @@ async def responses_stream_events(
             return []
         kind, index, text = active["kind"], active["index"], active["text"].finish()
         item_id = active["item"]["id"]
-        if kind == "reasoning":
+        if kind == "reasoning_text":
             item = _reasoning_item(item_id, text, "completed")
             part: Dict[str, Any] = {"type": "reasoning_text", "text": text}
-            done = event(
-                "response.reasoning_text.done",
-                item_id=item_id,
-                output_index=index,
-                content_index=0,
-                text=text,
-            )
         else:
-            item = _message_item(item_id, text, "completed")
-            part = _text_part(text)
-            done = event(
-                "response.output_text.done",
-                item_id=item_id,
-                output_index=index,
-                content_index=0,
-                text=text,
-                logprobs=[],
-            )
+            part = _message_part(kind, text)
+            item = _message_item(item_id, part, "completed")
+        payload: Dict[str, Any] = (
+            {"refusal": text} if kind == "refusal" else {"text": text}
+        )
+        if kind == "output_text":
+            payload["logprobs"] = []
+        done = event(
+            f"response.{kind}.done",
+            item_id=item_id,
+            output_index=index,
+            content_index=0,
+            **payload,
+        )
         output[index] = item
         active = None
         return [
@@ -818,15 +837,10 @@ async def responses_stream_events(
             events += open_item(kind)
         assert active is not None
         active["text"].append(delta)
-        name = (
-            "response.reasoning_text.delta"
-            if kind == "reasoning"
-            else "response.output_text.delta"
-        )
-        extra: Dict[str, Any] = {} if kind == "reasoning" else {"logprobs": []}
+        extra: Dict[str, Any] = {"logprobs": []} if kind == "output_text" else {}
         events.append(
             event(
-                name,
+                f"response.{kind}.delta",
                 item_id=active["item"]["id"],
                 output_index=active["index"],
                 content_index=0,
@@ -972,11 +986,10 @@ async def responses_stream_events(
                 delta = choice.get("delta") or {}
                 reasoning = _reasoning_of(delta)
                 if reasoning:
-                    for item in append("reasoning", reasoning):
+                    for item in append("reasoning_text", reasoning):
                         yield item
-                content = delta.get("content")
-                if isinstance(content, str) and content:
-                    for item in append("message", content):
+                for kind, text in _message_fields(delta):
+                    for item in append(kind, text):
                         yield item
                 for fragment in delta.get("tool_calls") or []:
                     for item in call_delta(fragment):
