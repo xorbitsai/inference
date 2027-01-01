@@ -105,6 +105,81 @@ def test_inpainting_applies_default_generate_config():
     )
 
 
+@pytest.mark.parametrize(
+    "name,gpus,option",
+    [
+        # its text encoder is quantized by default
+        ("FLUX.1-dev", 1, None),
+        ("FLUX.1-dev", 1, "cpu_offload"),
+        ("FLUX.1-dev", 1, "sequential_cpu_offload"),
+        # and so are the text encoder and transformer here
+        ("sd3.5-large", 1, None),
+        ("sd3.5-large", 1, "cpu_offload"),
+        ("stable-diffusion-xl-base-1.0", 2, None),
+        ("stable-diffusion-xl-base-1.0", 2, "cpu_offload"),
+        ("stable-diffusion-xl-base-1.0", 2, "sequential_cpu_offload"),
+    ],
+)
+def test_cpu_offloading_is_not_combined_with_a_device_map(
+    monkeypatch, name, gpus, option
+):
+    from ..stable_diffusion import core
+
+    class FakeComponent:
+        @classmethod
+        def from_pretrained(cls, path, **kwargs):
+            return cls()
+
+    class FakePipeline:
+        def __init__(self, device_map):
+            self.hf_device_map = device_map
+            self.offloaded = None
+
+        @classmethod
+        def from_pretrained(cls, path, device_map=None, **kwargs):
+            return cls(device_map)
+
+        def _offload(self, option):
+            if self.hf_device_map is not None:
+                raise ValueError("a device map is active")  # as Diffusers does
+            self.offloaded = option
+
+        def enable_model_cpu_offload(self):
+            self._offload("cpu_offload")
+
+        def enable_sequential_cpu_offload(self):
+            self._offload("sequential_cpu_offload")
+
+    def get_quantize_config(self, method, quantization, module):
+        self._has_bnb_quantization = True
+
+    monkeypatch.setitem(
+        sys.modules,
+        "diffusers",
+        SimpleNamespace(AutoPipelineForText2Image=FakePipeline),
+    )
+    monkeypatch.setattr(core, "gpu_count", lambda: gpus)
+    monkeypatch.setattr(DiffusionModel, "_get_layer_cls", lambda *_: FakeComponent)
+    monkeypatch.setattr(DiffusionModel, "_get_quantize_config", get_quantize_config)
+    spec = match_diffusion(name)
+    kwargs = dict(spec.default_model_config or {})
+    if option:
+        kwargs[option] = True
+    model = DiffusionModel("uid", "/models/image", model_spec=spec, **kwargs)
+    model.load()
+
+    assert model._model.offloaded == option
+    assert model._model.hf_device_map == (None if option else "balanced")
+
+
+@pytest.mark.parametrize("quantization", ["4-bit", "nf4"])
+def test_sequential_cpu_offload_refuses_4bit_weights(quantization):
+    spec = match_diffusion("sd3.5-large")
+    model = DiffusionModel("uid", model_spec=spec, sequential_cpu_offload=True)
+    with pytest.raises(ValueError, match="use cpu_offload"):
+        model._get_quantize_config("bnb", quantization, "diffusers.models")
+
+
 @pytest.mark.parametrize("mode", ["RGBA", "LA", "L", "P"])
 def test_inpainting_converts_image_to_rgb(mode):
     spec = SimpleNamespace(model_ability=["inpainting"], default_generate_config={})

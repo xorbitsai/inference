@@ -288,6 +288,11 @@ class DiffusionModel(SDAPIDiffusionModelMixin):
             self.__dict__["_execution_gate_lock"] = gate
         return gate
 
+    def _offloads_to_cpu(self) -> bool:
+        return any(
+            self._kwargs.get(flag) for flag in ("cpu_offload", "sequential_cpu_offload")
+        )
+
     def _is_flux2_model(self) -> bool:
         return bool(
             self._model_spec
@@ -553,13 +558,21 @@ class DiffusionModel(SDAPIDiffusionModelMixin):
         else:
             self._quantize_transformer()
 
-        if self._has_bnb_quantization and not self._kwargs.get("device_map"):
+        # Diffusers refuses CPU offloading for a pipeline with a device map, its
+        # offload hooks place the components themselves.
+        offloads_to_cpu = self._offloads_to_cpu()
+        if (
+            self._has_bnb_quantization
+            and not self._kwargs.get("device_map")
+            and not offloads_to_cpu
+        ):
             # Ensure bnb-loaded modules are placed explicitly on one device to avoid CPU/GPU mixing
             self._kwargs["device_map"] = get_available_device()
 
         if (
             (device_count := gpu_count()) > 1
             and "device_map" not in self._kwargs
+            and not offloads_to_cpu
             and not self._is_flux2_model()
         ):
             logger.debug(
@@ -636,6 +649,17 @@ class DiffusionModel(SDAPIDiffusionModelMixin):
 
     def _get_quantize_config(self, method: str, quantization: str, module: str):
         if method == "bnb":
+            if (
+                quantization in ("4-bit", "nf4")
+                and self._kwargs.get("sequential_cpu_offload")
+                and not self._kwargs.get("cpu_offload")
+            ):
+                # Bitsandbytes loses the quantization state of a 4-bit weight that
+                # the hooks move away, so every request would fail.
+                raise ValueError(
+                    "sequential_cpu_offload does not work with 4-bit weights, "
+                    "use cpu_offload or turn the 4-bit quantization off"
+                )
             self._has_bnb_quantization = True
             with dependency_import_guard("bitsandbytes"):
                 import bitsandbytes  # noqa: F401
@@ -706,7 +730,11 @@ class DiffusionModel(SDAPIDiffusionModelMixin):
             )
             self._kwargs[text_encoder_name] = text_encoder
         else:
-            if not self._kwargs.get("device_map") and not self._is_flux2_model():
+            if (
+                not self._kwargs.get("device_map")
+                and not self._is_flux2_model()
+                and not self._offloads_to_cpu()
+            ):
                 self._kwargs["device_map"] = "balanced"
 
     def _quantize_transformer(self):
@@ -853,9 +881,7 @@ class DiffusionModel(SDAPIDiffusionModelMixin):
             model.scheduler = base_scheduler
 
     def _load_to_device(self, model):
-        if self._has_bnb_quantization and not any(
-            self._kwargs.get(flag) for flag in ["cpu_offload", "sequential_cpu_offload"]
-        ):
+        if self._has_bnb_quantization and not self._offloads_to_cpu():
             # Bitsandbytes modules do not support manual .to(); they are already on target device
             logger.debug("Skip manual device move for bitsandbytes-quantized model")
             return
