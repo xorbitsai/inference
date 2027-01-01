@@ -170,8 +170,13 @@ class FunASRModel:
         )
         kwargs.update(self._kwargs)
         if self._realtime_enabled:
-            if self._model_spec.model_name != "Fun-ASR-Nano-2512":
-                raise ValueError("Realtime FunASR adapter currently supports Nano only")
+            if self._model_spec.model_name not in (
+                "Fun-ASR-Nano-2512",
+                "Fun-ASR-MLT-Nano-2512",
+            ):
+                raise ValueError(
+                    "Realtime FunASR requires Fun-ASR-Nano or Fun-ASR-MLT-Nano"
+                )
             try:
                 from funasr.models.fsmn_vad_streaming.dynamic_vad import (  # noqa: F401
                     DynamicStreamingVAD,
