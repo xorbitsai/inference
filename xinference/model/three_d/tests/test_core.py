@@ -147,3 +147,46 @@ async def test_launch_by_version_uses_hub():
     assert (
         supervisor.launch_builtin_model.call_args.kwargs["download_hub"] == "modelscope"
     )
+
+
+@pytest.mark.parametrize(
+    "requested_format", ["SAFETENSORS", "SafeTensors", "safetensors"]
+)
+def test_create_three_d_model_instance_matches_format_case_insensitively(
+    registry, tmp_path, requested_format
+):
+    _, bundled = registry
+    path = bundled / f"{MODEL_NAME}.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps([_record()]), encoding="utf-8")
+    three_d.register_builtin_model()
+
+    model = core.create_three_d_model_instance(
+        "example-uid",
+        MODEL_NAME,
+        download_hub="modelscope",
+        model_path=str(tmp_path),
+        model_engine="example",
+        model_format=requested_format,
+    )
+    assert model.uid == "example-uid"
+    assert model.path == str(tmp_path)
+    assert model.family.model_format == "safetensors"
+
+
+def test_create_three_d_model_instance_rejects_unsupported_format(registry, tmp_path):
+    _, bundled = registry
+    path = bundled / f"{MODEL_NAME}.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps([_record()]), encoding="utf-8")
+    three_d.register_builtin_model()
+
+    with pytest.raises(ValueError, match="requested format gguf is unsupported"):
+        core.create_three_d_model_instance(
+            "example-uid",
+            MODEL_NAME,
+            download_hub="modelscope",
+            model_path=str(tmp_path),
+            model_engine="example",
+            model_format="gguf",
+        )
