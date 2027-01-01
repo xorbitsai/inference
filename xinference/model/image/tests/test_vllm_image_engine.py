@@ -212,6 +212,34 @@ def test_build_sampling_params_random_seed(fake_vllm_omni_sampling_params, seed)
     assert params.seed >= 0
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "model_name,options,expected",
+    [
+        ("FLUX.1-dev", {}, 3.5),
+        ("sd3.5-medium", {}, 7.0),
+        ("sd3.5-medium", {"guidance_scale": None}, 7.0),
+        ("sd3.5-medium", {"guidance_scale": 0}, 0),
+        ("Z-Image", {}, 4),
+    ],
+)
+async def test_default_guidance_scale(
+    fake_vllm_omni_sampling_params, model_name, options, expected
+):
+    """vLLM-Omni runs these pipelines with 1.0 when a request does not set it."""
+    calls = []
+
+    class _Omni:
+        def generate(self, prompt, sampling_params_list):
+            calls.extend(sampling_params_list)
+            return [types.SimpleNamespace(images=[Image.new("RGB", (4, 4))])]
+
+    model = VLLMDiffusionModel("uid", "/path", model_spec=_get_spec(model_name))
+    model._model = _Omni()
+    await model.text_to_image("a cat", response_format="b64_json", **options)
+    assert [params.guidance_scale for params in calls] == [expected]
+
+
 def test_extract_images():
     @dataclasses.dataclass
     class FakeOutput:
