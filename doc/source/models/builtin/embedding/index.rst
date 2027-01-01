@@ -69,6 +69,10 @@ The following is a list of built-in embedding models in Xinference:
   
    jina-embeddings-v5-text-small
   
+   jina-embeddings-v5.1-omni-nano
+
+   jina-embeddings-v5.1-omni-small
+
    m3e-base
   
    m3e-large

@@ -119,6 +119,11 @@ class SentenceTransformerEmbeddingModel(EmbeddingModel, BatchMixin):
             self._tokenizer = model.tokenizer
 
     def stop(self) -> None:
+        # The actor unloads from a worker thread and then collects the model.
+        # Cancel the waiting batch coroutine on its own loop before collection.
+        task = getattr(self, "_process_batch_task", None)
+        if task is not None and not task.done() and not task.get_loop().is_closed():
+            task.get_loop().call_soon_threadsafe(task.cancel)
         self._adapter.stop()
 
     def _prepare_batch_inputs(self, sentences: List[Any], **kwargs: Any) -> List[Any]:
