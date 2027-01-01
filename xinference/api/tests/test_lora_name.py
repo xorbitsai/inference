@@ -13,7 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""An unknown ``lora_name`` on the Transformers engine gets a 400 from
+"""An unknown ``lora_name`` on the Transformers and vLLM engines gets a 400 from
 ``/v1/completions`` and ``/v1/chat/completions``, with and without streaming."""
 
 from contextlib import AsyncExitStack
@@ -30,6 +30,7 @@ from ...core.model import ModelActor
 from ...model.llm.transformers.chatglm import ChatglmPytorchChatModel
 from ...model.llm.transformers.core import PytorchChatModel
 from ...model.llm.transformers.tests._prefill_utils import _family
+from ...model.llm.vllm.core import VLLMChatModel
 from ...model.scheduler.core import XINFERENCE_STREAMING_DONE_FLAG
 from ...types import LoRA
 from .. import restful_api
@@ -65,18 +66,22 @@ class _Scheduler:
 def _make_model(model_class, *lora_names):
     family = _family()
     family.to_description = lambda: {"model_type": "LLM", "model_name": "m"}
+    family.has_architecture = lambda *names: False
     loras = [LoRA(name, "") for name in lora_names]
     model = model_class("m-rep0", family, "", None, loras)
     model.load = lambda: None
-    model._batch_scheduler = _Scheduler()
+    if model_class is VLLMChatModel:
+        model.lora_requests = loras
+    else:
+        model._batch_scheduler = _Scheduler()
     return model
 
 
-@pytest.fixture
-async def served_model(monkeypatch):
+@pytest.fixture(params=[PytorchChatModel])
+async def served_model(request, monkeypatch):
     """A model with two LoRAs and an HTTP client for it."""
     monkeypatch.setattr(restful_api, "XINFERENCE_TOKEN_ROUTER_ENABLED", False)
-    model = _make_model(PytorchChatModel, "first", "second")
+    model = _make_model(request.param, "first", "second")
 
     pool = await xo.create_actor_pool("127.0.0.1", n_process=0)
     address = pool.external_address
@@ -119,6 +124,9 @@ async def _post(client, endpoint, stream, lora_name):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "served_model", [PytorchChatModel, VLLMChatModel], indirect=True
+)
 @pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.parametrize("endpoint", ENDPOINTS)
 async def test_unknown_lora_name_is_rejected(served_model, endpoint, stream):
