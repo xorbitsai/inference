@@ -525,7 +525,14 @@ class VLLMDiffusionModel:
         )
         return OmniDiffusionSamplingParams(**params)
 
-    def _build_prompt(self, prompt: str, width: int, height: int) -> Any:
+    def _build_prompt(
+        self, prompt: str, negative_prompt: Optional[str], width: int, height: int
+    ) -> Any:
+        payload: Dict[str, Any] = {"prompt": prompt}
+        if negative_prompt:
+            # vllm-omni reads it from the prompt, it is not a sampling param
+            payload["negative_prompt"] = negative_prompt
+        raw_prompt = payload if negative_prompt else prompt
         # build_text_to_image_prompt adds model-specific prompt structure
         # (e.g. system prompts); fall back to the raw prompt when the running
         # vllm-omni version does not expose these helpers
@@ -535,13 +542,12 @@ class VLLMDiffusionModel:
                 get_model_class_name,
             )
         except ImportError:
-            return prompt
+            return raw_prompt
         try:
             model_class_name = get_model_class_name(self._model)
             return build_text_to_image_prompt(
                 model_class_name=model_class_name,
-                prompt=prompt,
-                negative_prompt=None,
+                prompt=payload,
                 height=height,
                 width=width,
             )
@@ -550,7 +556,7 @@ class VLLMDiffusionModel:
                 "Failed to build vLLM-Omni prompt payload, using raw prompt",
                 exc_info=True,
             )
-            return prompt
+            return raw_prompt
 
     @staticmethod
     def _extract_images(outputs: Any) -> List[Any]:
@@ -660,7 +666,9 @@ class VLLMDiffusionModel:
                 prompt_payload["multi_modal_data"] = {"image": references}
         else:
             seeds = resolve_image_seed_list(generate_config.get("seed"), n)
-            prompt_payload = self._build_prompt(prompt, width, height)
+            prompt_payload = self._build_prompt(
+                prompt, generate_config.pop("negative_prompt", None), width, height
+            )
         images = []
         configs = (
             [{**generate_config, "seed": seed} for seed in seeds]
