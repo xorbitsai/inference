@@ -407,7 +407,7 @@ class _RemoteDeleteListener:
             }
         return set()
 
-    def delete(self, adapter: Any, objects: List[Any], timeout: float) -> Set[Any]:
+    def delete(self, adapter: Any, objects: List[Any], deadline: float) -> Set[Any]:
         # delete() returns None even on a partial failure. Native connectors
         # notify from their completion thread before unblocking the caller.
         with self._lock:
@@ -416,9 +416,10 @@ class _RemoteDeleteListener:
         with self._lock:
             deleted = set(objects) - self._pending
             pending = list(self._pending)
-        if pending:
+        remaining = deadline - time.monotonic()
+        if pending and remaining > 0:
             try:
-                missing = self._missing(adapter, pending, timeout)
+                missing = self._missing(adapter, pending, remaining)
             except Exception:
                 logger.warning("LMCache existence check failed", exc_info=True)
                 return deleted
@@ -436,6 +437,7 @@ class _LMCacheStorage:
     """The version-specific LMCache API is confined to this adapter."""
 
     read_headroom_bytes = 0
+    _s3_adapter: Optional[Any] = None
 
     def __init__(
         self, config: dict, namespace: str, page_bytes: int, alignment: int = 1
@@ -476,6 +478,7 @@ class _LMCacheStorage:
         self._disk_path = None
         self._filesystem_guard: Optional[_FilesystemHandoffGuard] = None
         self._remote_keys: Optional[OrderedDict[int, int]] = None
+        self._remote_deletes: Optional[_RemoteDeleteListener] = None
         self._remote_pins: Counter[int] = Counter()
         self._remote_lock = threading.Lock()
         self._delete_future: Optional[Future] = None
@@ -564,9 +567,13 @@ class _LMCacheStorage:
                 (state,) = eviction._adapter_states
                 self._filesystem_guard.protect_eviction_selection(state.eviction_policy)
         if self._remote_keys is not None:
-            ((_, remote),) = self.manager.l2_adapters()
-            self._remote_deletes = _RemoteDeleteListener(config["l2_backend"], remote)
-            self.manager.register_l2_listener(self._remote_deletes)
+            backend = config["l2_backend"]
+            if backend != "mooncake":
+                ((_, remote),) = self.manager.l2_adapters()
+                self._remote_deletes = _RemoteDeleteListener(backend, remote)
+                self.manager.register_l2_listener(self._remote_deletes)
+                if backend == "s3":
+                    self._s3_adapter = remote
             self._delete_executor = ThreadPoolExecutor(
                 max_workers=1, thread_name_prefix="xavier-lmcache-evict"
             )
@@ -587,23 +594,41 @@ class _LMCacheStorage:
                 stop_numa_balancing(memory.ptr, memory.size)
                 keep_from_children(memory.ptr, memory.size)
 
+    def _s3_disabled(self) -> bool:
+        return (
+            self._s3_adapter is not None
+            and self._s3_adapter.report_status()["connection_disabled"]
+        )
+
     def _remove_remote(self, keys: List[int]) -> None:
         """Delete only this actor's namespaced objects, never the shared pool."""
         assert self._remote_keys is not None
         deadline = time.monotonic() + self._read_timeout
+        # The full manager status can issue INFO to every Valkey cluster node.
+        controllers = self.manager._store_controllers.values()
         while any(
             state["pending_keys_count"]
             or state.get("queued_keys_count", 0)
             or state["in_flight_task_count"]
-            for state in self.manager.report_status()["store_controllers"].values()
+            for state in (controller.report_status() for controller in controllers)
         ):
             if time.monotonic() >= deadline:
                 raise TimeoutError("LMCache writes did not drain before cleanup")
             time.sleep(0.05)
         for _, adapter in self.manager.l2_adapters():
+            if self._remote_deletes is None:
+                # Preserve Mooncake's best-effort deletion. It manages eviction
+                # itself and cannot distinguish absence from per-key errors.
+                adapter.delete([self._key(key) for key in keys])
+                with self._remote_lock:
+                    for key in keys:
+                        self._remote_keys.pop(key, None)
+                continue
             # S3 and Valkey submit one request per object. Bound the number
             # of outstanding requests even when closing a large deployment.
             for start in range(0, len(keys), _REMOTE_DELETE_BATCH):
+                if time.monotonic() >= deadline or self._s3_disabled():
+                    return
                 batch = keys[start : start + _REMOTE_DELETE_BATCH]
                 with self._remote_lock:
                     owners = {
@@ -627,9 +652,11 @@ class _LMCacheStorage:
                         ]
                 if not objects:
                     continue
-                deleted = self._remote_deletes.delete(
-                    adapter, objects, self._read_timeout
-                )
+                # A synchronous delete can overrun the budget. Never start
+                # another batch or probe with a fresh timeout.
+                if time.monotonic() >= deadline:
+                    return
+                deleted = self._remote_deletes.delete(adapter, objects, deadline)
                 with self._remote_lock:
                     for obj in deleted:
                         self._remote_keys.pop(owners[obj], None)
@@ -650,13 +677,15 @@ class _LMCacheStorage:
                     if not self._remote_pins[key]:
                         del self._remote_pins[key]
 
-    def _admit_remote(self, key: int, size: int) -> Tuple[bool, bool]:
+    def _admit_remote(self, key: int, size: int, *, l1_only: bool) -> Tuple[bool, bool]:
         """Return admission and whether this call created an ownership record."""
         if self._remote_keys is None:
             return True, False
         with self._remote_lock:
             if key == self._evicting_remote:
                 return False, False
+            if l1_only:
+                return True, False
             new = key not in self._remote_keys
             if not new:
                 self._remote_keys.move_to_end(key)
@@ -709,7 +738,11 @@ class _LMCacheStorage:
         # Native connectors such as Redis require one size per batch, even
         # when the caller published the different pools in separate calls.
         namespace = self._namespace
-        if page_bytes is not None and page_bytes != self._page_bytes:
+        if (
+            self._remote_deletes is not None
+            and page_bytes is not None
+            and page_bytes != self._page_bytes
+        ):
             namespace = f"{namespace}-{page_bytes}"
         digest = hashlib.sha256(str(key).encode("ascii")).digest()
         return self._key_type(chunk_hash=digest, model_name=namespace, kv_rank=0)
@@ -882,10 +915,13 @@ class _LMCacheStorage:
             # bytes that were not written.
             if sum(host_bytes_address(part)[1] for part in parts) != size:
                 raise ValueError("Xavier LMCache page differs from its KV schema")
+        # A tripped LMCache S3 adapter permanently skips all PUTs. Keep the
+        # bounded list of earlier objects for shutdown, outside L1 admission.
+        l1_only = self._s3_disabled()
         admitted = []
         try:
             for key, parts in pages:
-                ok, new_remote_key = self._admit_remote(key, size)
+                ok, new_remote_key = self._admit_remote(key, size, l1_only=l1_only)
                 if ok:
                     admitted.append((key, self._key(key, size), parts, new_remote_key))
             if not admitted:
@@ -895,7 +931,7 @@ class _LMCacheStorage:
                 self._page_layout(size),
             )
         finally:
-            if self._remote_keys is not None:
+            if self._remote_keys is not None and not l1_only:
                 self._unpin_remote([key for key, *_ in admitted])
         stored: List[int] = []
         written = {}
@@ -1072,8 +1108,11 @@ class _LMCacheStorage:
         )
         if self._remote_keys is not None:
             with self._remote_lock:
-                # A transient remote failure may look like a miss. Keep
-                # ownership for eviction and graceful cleanup in that case.
+                # Mooncake has always reclaimed server-evicted pages on a
+                # miss. The other adapters require a confirmed deletion.
+                if self._remote_deletes is None:
+                    for key in absent:
+                        self._remote_keys.pop(key, None)
                 for key in pages:
                     if key in self._remote_keys:
                         self._remote_keys.move_to_end(key)

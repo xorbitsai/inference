@@ -186,6 +186,10 @@ def storage_runtime(monkeypatch):
             self._lock = threading.Lock()
             self._key_sizes = {}
             self._client = self._pool = self
+            self._store_controllers = {
+                0: SimpleNamespace(report_status=self.store_status)
+            }
+            self.connection_disabled = False
             self.offline = False
             self.deleted = []
             self.finished_owners = []
@@ -207,14 +211,16 @@ def storage_runtime(monkeypatch):
                 pool[key] = self.pending.pop(key).tensor.clone()
                 self._key_sizes[key] = pool[key].numel()
 
+        def store_status(self):
+            return {
+                "pending_keys_count": len(self.pending),
+                "in_flight_task_count": 0,
+            }
+
         def report_status(self):
             return {
-                "store_controllers": {
-                    "l1": {
-                        "pending_keys_count": len(self.pending),
-                        "in_flight_task_count": 0,
-                    }
-                }
+                "connection_disabled": self.connection_disabled,
+                "store_controllers": {"l1": self.store_status()},
             }
 
         def l2_adapters(self):
@@ -232,6 +238,8 @@ def storage_runtime(monkeypatch):
 
         def delete(self, keys):
             self.deleted.extend(keys)
+            if self.connection_disabled:
+                return
             removed = [key for key in keys if pool.pop(key, None) is not None]
             if removed:
                 self._notify_keys_deleted(
@@ -239,7 +247,8 @@ def storage_runtime(monkeypatch):
                 )
 
         def _notify_keys_deleted(self, keys, sizes):
-            self.listener.on_l2_keys_deleted(keys)
+            if self.listener is not None:
+                self.listener.on_l2_keys_deleted(keys)
 
         def _wire_key(self, key):
             return key
@@ -321,8 +330,9 @@ def storage_runtime(monkeypatch):
     return pool, managers
 
 
-def make_storage(namespace="first", **overrides):
-    _, config = normalize_cache_backend("lmcache", mooncake_options(**overrides))
+def make_storage(namespace="first", *, backend="mooncake", **overrides):
+    options = mooncake_options() if backend == "mooncake" else remote_options(backend)
+    _, config = normalize_cache_backend("lmcache", {**options, **overrides})
     return lmcache._LMCacheStorage(config, namespace, 16)
 
 
@@ -656,6 +666,75 @@ def test_remote_eviction_bounds_ownership_and_allows_later_admission(storage_run
     assert not pool
 
 
+def test_mooncake_keeps_existing_eviction_and_miss_semantics(storage_runtime):
+    pool, _ = storage_runtime
+    storage = make_storage()
+    page = torch.zeros(16, dtype=torch.uint8)
+    try:
+        assert storage.store(1, page) and storage.store(2, page)
+        pool.clear()  # Mooncake manages its own eviction.
+        assert not storage.store(3, page)
+        storage._delete_future.result(timeout=2)
+        assert storage.store(3, page)
+        manager = storage.manager
+        empty = SimpleNamespace(get_indices_list=lambda: [])
+        manager.submit_prefetch_task = lambda spec: 1
+        manager.wait_prefetch_status = lambda *args: True
+        manager.query_prefetch_status = lambda handle: SimpleNamespace(
+            hit_cells=[empty], found_cells=[empty], l1_hit_count=0, l2_hit_count=0
+        )
+        assert storage.load([2]) == ({}, {2}, 0, 0)
+        assert storage.store(4, page)
+        assert set(storage._remote_keys) == {3, 4}
+        assert storage._key(1, 8) == storage._key(1)
+        assert manager.listener is None
+    finally:
+        storage.close()
+    assert not pool
+
+
+def test_disabled_s3_allows_l1_writes_without_forgetting_objects(storage_runtime):
+    pool, _ = storage_runtime
+    storage = make_storage(backend="s3")
+    page = torch.zeros(16, dtype=torch.uint8)
+    try:
+        assert storage.store(1, page) and storage.store(2, page)
+        storage.manager.connection_disabled = True
+        assert storage.store(3, page) and storage.store(4, page)
+        assert storage._delete_future is None
+        assert set(storage._remote_keys) == {1, 2}
+    finally:
+        storage.close()
+    assert not storage.manager.deleted
+
+
+def test_cleanup_stops_at_shared_deadline_without_polling_valkey_cluster(
+    storage_runtime, monkeypatch
+):
+    storage = make_storage(backend="valkey", read_timeout=1)
+    monkeypatch.setattr(lmcache, "_REMOTE_DELETE_BATCH", 1)
+    now = 0.0
+    monkeypatch.setattr(lmcache, "time", SimpleNamespace(monotonic=lambda: now))
+    manager = storage.manager
+    manager.report_status = lambda: pytest.fail("must not poll the cluster")
+    calls = []
+
+    def stalled_delete(objects):
+        nonlocal now
+        calls.append(objects)
+        now += 2
+
+    manager.delete = stalled_delete
+    manager.submit_exists = lambda key: pytest.fail("probe after deadline")
+    try:
+        page = torch.zeros(16, dtype=torch.uint8)
+        assert storage.store(1, page) and storage.store(2, page)
+    finally:
+        storage.close()
+    assert calls == [[storage._key(1)]]
+    assert set(storage._remote_keys) == {1, 2}
+
+
 def test_remote_unconfirmed_deletion_keeps_capacity_until_retry(storage_runtime):
     pool, _ = storage_runtime
     _, config = normalize_cache_backend("lmcache", remote_options("s3"))
@@ -759,12 +838,48 @@ def test_remote_failed_probe_does_not_release_ownership(
     assert "could not confirm deletion of 2 remote objects" in caplog.text
 
 
+@pytest.mark.parametrize("backend", ["redis", "valkey", "aerospike"])
+def test_mixed_probe_releases_only_missing_objects(storage_runtime, backend):
+    pool, _ = storage_runtime
+    storage = make_storage(backend=backend)
+    delete = storage.manager.delete
+    try:
+        page = torch.zeros(16, dtype=torch.uint8)
+        assert storage.store(1, page) and storage.store(2, page)
+        del pool[storage._key(1)]
+        storage.manager.delete = lambda keys: None
+        storage._remove_remote([1, 2])
+        assert list(storage._remote_keys) == [2]
+        assert storage.manager._key_sizes == {storage._key(2): 16}
+    finally:
+        storage.manager.delete = delete
+        storage.close()
+    assert not pool
+
+
+@pytest.mark.parametrize("result", [None, [], [False, False]])
+def test_malformed_native_probe_keeps_ownership(storage_runtime, result):
+    storage = make_storage(backend="redis")
+    manager = storage.manager
+    delete = manager.delete
+    try:
+        assert storage.store(1, torch.zeros(16, dtype=torch.uint8))
+        manager.delete = lambda keys: None
+        manager.drain_completions = lambda: [(7, True, "", result)]
+        storage._remove_remote([1])
+        assert list(storage._remote_keys) == [1]
+        assert manager._key_sizes == {storage._key(1): 16}
+    finally:
+        manager.delete = delete
+        storage.close()
+
+
 def test_remote_lock_skips_only_that_object_at_close(
     storage_runtime, monkeypatch, caplog
 ):
     pool, _ = storage_runtime
     monkeypatch.setattr(lmcache, "_REMOTE_DELETE_BATCH", 2)
-    storage = make_storage(storage_bytes=16384)
+    storage = make_storage(backend="s3", storage_bytes=16384)
     locked = storage._key(1)
     storage.manager.delete_l1_keys = lambda keys: (0, int(locked in keys))
     try:
@@ -829,7 +944,7 @@ def test_remote_borrow_pins_until_release(storage_runtime):
 
 def test_remote_partial_delete_retries_only_unconfirmed_keys(storage_runtime):
     pool, _ = storage_runtime
-    storage = make_storage()
+    storage = make_storage(backend="s3")
     page = torch.zeros(16, dtype=torch.uint8)
     delete = storage.manager.delete
     try:
