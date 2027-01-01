@@ -35,6 +35,7 @@ from ..utils import has_cuda_device
 from ..vllm_load import VLLMSchedulerLoad
 from .engine_family import AudioEngineModel
 from .native_async import NativeAsyncAudioModel, settle_request
+from .utils import decode_audio
 
 if TYPE_CHECKING:
     from .core import AudioModelFamilyV2
@@ -332,10 +333,9 @@ class VLLMQwen3ASRModel(NativeAsyncAudioModel):
                 samples, rate = sf.read(
                     io.BytesIO(audio), dtype="float32", always_2d=True
                 )
-            except (ValueError, RuntimeError) as exc:
-                raise InvalidAudioInputError(
-                    "Invalid audio file: cannot decode audio"
-                ) from exc
+            except (ValueError, RuntimeError):
+                # SoundFile does not read M4A, MP4 or WebM.
+                return decode_audio(audio, 16000)
             samples = samples.mean(axis=1)
             if rate != 16000:
                 from math import gcd

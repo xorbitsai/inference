@@ -18,6 +18,7 @@ import pytest
 from ....core.exceptions import InvalidModelRequestError
 from ....core.realtime.protocol import RealtimeError, RealtimeLimits
 from .. import cohere_transcribe_vllm
+from .. import utils as audio_utils
 from ..native_async import NativeAsyncAudioModel
 from ..vllm import PCM_FORMAT, VLLMASRSession, VLLMQwen3ASRModel, _DecodeJob
 from ..vllm_omni import VLLMOmniTTSModel
@@ -733,6 +734,20 @@ async def test_file_transcription_resamples_with_declared_audio_dependencies():
     )
     samples = model._transcribe.call_args.args[0]
     assert samples.size == 1600 and samples.dtype == np.float32
+    assert result["text"] == "Hello world" and result["duration"] == 0.1
+
+
+async def test_file_transcription_decodes_other_containers_with_ffmpeg(monkeypatch):
+    read = Mock(side_effect=RuntimeError("Format not recognised."))
+    monkeypatch.setitem(sys.modules, "soundfile", NS(read=read))
+    ffmpeg = Mock(return_value=NS(stdout=np.ones(1600, dtype="<f4").tobytes()))
+    monkeypatch.setattr(audio_utils.subprocess, "run", ffmpeg)
+    model = asr_model()
+    model._transcribe = AsyncMock(return_value=("Hello world", "English"))
+    result = await model.async_transcriptions(b"m4a", response_format="verbose_json")
+    assert ffmpeg.call_args.kwargs["input"] == b"m4a"
+    assert "16000" in ffmpeg.call_args.args[0]
+    assert model._transcribe.call_args.args[0].size == 1600
     assert result["text"] == "Hello world" and result["duration"] == 0.1
 
 
