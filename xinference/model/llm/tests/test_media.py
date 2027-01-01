@@ -185,6 +185,31 @@ def test_data_uri_scheme_is_case_insensitive(prefix):
 def test_malformed_data_uris_rejected(url):
     with pytest.raises(ValueError):
         validate_media_url(url)
+    with pytest.raises(ValueError):
+        load_media_bytes(url)
+
+
+@pytest.mark.parametrize(
+    "url, expected",
+    [
+        ("DaTa:image/png;base64,aGVs bG8=", b"hello"),
+        ("data:,hello%20world", b"hello world"),
+        ("data:;base64,", b""),
+    ],
+)
+def test_load_media_bytes_decodes_inline_data_once(monkeypatch, url, expected):
+    from .. import media
+
+    calls = []
+    decode = media.decode_data_uri
+
+    def track_decode(value):
+        calls.append(value)
+        return decode(value)
+
+    monkeypatch.setattr(media, "decode_data_uri", track_decode)
+    assert load_media_bytes(url) == expected
+    assert calls == [url]
 
 
 def test_data_uri_without_base64_marker():
