@@ -252,6 +252,84 @@ async def test_stream_reserves_and_dispatches_only_the_compatible_replica(cluste
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["text", "buffered", "split"])
+async def test_prompt_scores_on_first_emitted_tool_stream_chunk(cluster, mode):
+    from xinference.model.llm.llm_family import match_llm
+    from xinference.model.llm.tool_parsers.qwen_tool_parser import QwenToolParser
+    from xinference.model.llm.utils import generate_completion_chunk
+    from xinference.model.llm.vllm.core import VLLMChatModel
+
+    client, _, (trt, vllm) = cluster
+    model = object.__new__(VLLMChatModel)
+    model.model_family = match_llm("qwen3", download_hub="huggingface")
+    model.model_uid = "mixed-api"
+    model.reasoning_parser = None
+    model.tool_parser = QwenToolParser()
+    model._get_tokenizer = AsyncMock(return_value=None)
+    scores = [None, {"42": {"logprob": -0.25, "rank": 1, "decoded_token": "hi"}}]
+    call = '<tool_call>{"name":"weather","arguments":{"city":"Paris"}}</tool_call>'
+    pieces = {
+        "text": ["Hello"],
+        "buffered": [call[:7], call[7:]],
+        "split": ["Hello" + call],
+    }[mode]
+
+    async def generate(prompt, config, tools, request_id=None):
+        assert config["stream"] and tools and config["prompt_logprobs"] == 0
+
+        async def source():
+            for i, piece in enumerate(pieces):
+                chunk = generate_completion_chunk(
+                    piece, None, "id", "mixed-api", 2, 1, 3
+                )
+                if i == 0:
+                    chunk["prompt_logprobs"] = scores
+                yield chunk
+            yield generate_completion_chunk("", "stop", "id", "mixed-api", 2, 2, 4)
+
+        return source()
+
+    async def chat(messages, config, **kwargs):
+        stream = await model.async_chat(messages, config)
+        async for chunk in stream:
+            yield {"data": json.dumps(chunk)}
+
+    model.async_generate = generate
+    vllm.chat.side_effect = chat
+    vllm.decrease_serve_count = AsyncMock()
+    response = await client.post(
+        CHAT,
+        json={
+            "model": "mixed-api",
+            "messages": MESSAGES,
+            "tools": [TOOL],
+            "stream": True,
+            "prompt_logprobs": 0,
+        },
+    )
+    assert response.status_code == 200, response.text
+    trt.chat.assert_not_awaited()
+    events = [
+        line[6:] for line in response.text.splitlines() if line.startswith("data: ")
+    ]
+    assert events[-1] == "[DONE]"
+    chunks = [json.loads(event) for event in events[:-1]]
+    assert [
+        (i, c["prompt_logprobs"])
+        for i, c in enumerate(chunks)
+        if "prompt_logprobs" in c
+    ] == [(0, scores)]
+    choices = [c["choices"][0] for c in chunks if c.get("choices")]
+    assert choices[-1]["finish_reason"] == ("stop" if mode == "text" else "tool_calls")
+    assert choices[0]["delta"]["content"] == ("" if mode == "buffered" else "Hello")
+    if mode != "text":
+        assert (
+            choices[int(mode == "split")]["delta"]["tool_calls"][0]["function"]["name"]
+            == "weather"
+        )
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "endpoint,params",
     [(CHAT, {"messages": MESSAGES}), ("/v1/completions", {"prompt": "hi"})],

@@ -334,33 +334,33 @@ def continuous_usage_requested(generate_config: Optional[Dict[str, Any]]) -> boo
     )
 
 
-class _UsageTracker:
-    """The latest cumulative usage an engine reported on its raw chunks.
+class _StreamMetadata:
+    """Keep request metadata across parsers that buffer, split or replace chunks."""
 
-    Every engine supplies its own counters (prompt, completion and cached
-    tokens so far) on raw completion chunks; the chat conversion attaches the
-    latest value to each chat chunk with choices, so usage never decreases.
-    """
+    __slots__ = ("continuous", "usage", "prompt_logprobs", "sent_prompt_logprobs")
 
-    __slots__ = ("usage",)
+    def __init__(self, ctx: Optional[Dict[str, Any]]) -> None:
+        self.continuous = bool(ctx and ctx.get(CONTINUOUS_USAGE_CONTEXT_KEY))
+        self.usage: Optional[CompletionUsage] = None
+        self.prompt_logprobs: Optional[List[Optional[Dict[str, Any]]]] = None
+        self.sent_prompt_logprobs = False
 
-    def __init__(self) -> None:
-        self.usage: Optional[Dict[str, Any]] = None
-
-    @classmethod
-    def from_context(cls, ctx: Optional[Dict[str, Any]]) -> Optional["_UsageTracker"]:
-        return cls() if ctx and ctx.get(CONTINUOUS_USAGE_CONTEXT_KEY) else None
-
-    def _observe(self, chunk: Any) -> None:
-        usage = chunk.get("usage") if isinstance(chunk, dict) else None
-        if usage:
-            self.usage = usage
+    def observe(self, chunk: CompletionChunk) -> CompletionChunk:
+        if self.continuous and chunk.get("usage"):
+            self.usage = chunk["usage"]
+        if "prompt_logprobs" in chunk:
+            # Hold scores outside the parser so buffering cannot drop them
+            # and splitting a raw chunk cannot duplicate them.
+            chunk = chunk.copy()
+            scores = chunk.pop("prompt_logprobs")
+            if not self.sent_prompt_logprobs and self.prompt_logprobs is None:
+                self.prompt_logprobs = scores
+        return chunk
 
     def track(self, chunks: Iterator[CompletionChunk]) -> Iterator[CompletionChunk]:
         try:
             for chunk in chunks:
-                self._observe(chunk)
-                yield chunk
+                yield self.observe(chunk)
         finally:
             close = getattr(chunks, "close", None)
             if close is not None:
@@ -371,31 +371,28 @@ class _UsageTracker:
     ) -> AsyncGenerator[CompletionChunk, None]:
         try:
             async for chunk in chunks:
-                self._observe(chunk)
-                yield chunk
+                yield self.observe(chunk)
         finally:
             await chunks.aclose()
 
-    def stamp(self, chunk: ChatCompletionChunk) -> ChatCompletionChunk:
-        if chunk.get("choices") and chunk.get("usage") is None and self.usage:
+    def stamp(
+        self,
+        chunk: ChatCompletionChunk,
+        first_usage: Optional[CompletionUsage] = None,
+    ) -> ChatCompletionChunk:
+        if self.prompt_logprobs is not None and chunk.get("choices"):
+            chunk["prompt_logprobs"] = self.prompt_logprobs
+            self.prompt_logprobs = None
+            self.sent_prompt_logprobs = True
+        if self.usage and chunk.get("choices") and chunk.get("usage") is None:
             usage = ChatModelMixin._sanitize_usage(copy.deepcopy(self.usage))
             if usage is not None:
                 chunk["usage"] = usage
+        # A parser can buffer the first update, so continuous counters may be
+        # newer than the initial snapshot used for Anthropic message_start.
+        if first_usage is not None and chunk.get("usage") is None:
+            chunk["usage"] = first_usage
         return chunk
-
-
-def _stamp_usage(
-    tracker: Optional[_UsageTracker],
-    chunk: ChatCompletionChunk,
-    first_usage: Optional[CompletionUsage] = None,
-) -> ChatCompletionChunk:
-    # A parser can buffer the first update, so continuous counters may be
-    # newer than the initial snapshot used for Anthropic message_start.
-    if tracker is not None:
-        chunk = tracker.stamp(chunk)
-    if first_usage is not None and chunk.get("usage") is None:
-        chunk["usage"] = first_usage
-    return chunk
 
 
 def with_continuous_usage(
@@ -1422,8 +1419,8 @@ class ChatModelMixin:
         is_first_chunk = True
         started_indices: Set[int] = set()
         fallback_chunk: Optional[CompletionChunk] = None
-        tracker = _UsageTracker.from_context(ctx)
-        if tracker is not None:
+        tracker = _StreamMetadata(ctx)
+        if tracker.continuous:
             chunks = tracker.track(chunks)
         if reasoning_parse:
             chunks = reasoning_parse.prepare_reasoning_content_sync(chunks)
@@ -1476,8 +1473,8 @@ class ChatModelMixin:
                 if token is not None:
                     chat_context_var.reset(token)
             if pending is not None:
-                yield _stamp_usage(tracker, pending)
-            yield _stamp_usage(tracker, r)
+                yield tracker.stamp(pending)
+            yield tracker.stamp(r)
 
     @classmethod
     def _tools_to_messages_for_deepseek(
@@ -1524,8 +1521,8 @@ class ChatModelMixin:
         is_first_chunk = True
         started_indices: Set[int] = set()
         fallback_chunk: Optional[CompletionChunk] = None
-        tracker = _UsageTracker.from_context(ctx)
-        if tracker is not None:
+        tracker = _StreamMetadata(ctx)
+        if tracker.continuous:
             chunks = tracker.atrack(chunks)
         upstream_chunks = chunks
         try:
@@ -1547,7 +1544,7 @@ class ChatModelMixin:
                             chunk, fallback_chunk, reasoning_parser, texts_by_index
                         )
                         if pending is not None:
-                            yield _stamp_usage(tracker, pending)
+                            yield tracker.stamp(pending)
                 else:
                     if choices[0].get("text"):
                         full_text += choices[0]["text"]  # type: ignore
@@ -1564,7 +1561,7 @@ class ChatModelMixin:
                             chat_chunk["usage"] = first_usage
                     fallback_chunk = chunk
                     is_first_chunk = False
-                yield _stamp_usage(tracker, chat_chunk)
+                yield tracker.stamp(chat_chunk)
             logger.debug("Chat finished, output: %s", full_text)
         finally:
             # async for does not close its iterator when this conversion
@@ -2314,24 +2311,30 @@ class ChatModelMixin:
         previous_tools_texts = [""]
         tool_call_state: Dict[str, Any] = {"seen": False}
         fallback_chunk: Optional[CompletionChunk] = None
-        tracker = _UsageTracker.from_context(ctx)
-        if tracker is not None:
-            chunks = tracker.track(chunks)
+        tracker = _StreamMetadata(ctx)
         if self.reasoning_parser:
             set_context()
-            chunks = self.reasoning_parser.prepare_reasoning_content_sync(chunks)
+            # Observe the raw stream before a reasoning parser can replace a
+            # chunk. Without a parser we can observe it directly in the loop.
+            chunks = self.reasoning_parser.prepare_reasoning_content_sync(
+                tracker.track(chunks)
+            )
         choice_chunk_idx = 0
         first_usage = None
         for completion_chunk in chunks:
             set_context()
+            if not self.reasoning_parser:
+                completion_chunk = tracker.observe(completion_chunk)
             if not completion_chunk.get("choices"):
                 if completion_chunk.get("usage") is not None:
                     yield self._get_usage_chat_completion_chunk(
                         completion_chunk, fallback_chunk
                     )
                 else:
-                    yield self._get_final_chat_completion_chunk(
-                        completion_chunk, fallback_chunk
+                    yield tracker.stamp(
+                        self._get_final_chat_completion_chunk(
+                            completion_chunk, fallback_chunk
+                        )
                     )
                 continue
 
@@ -2349,7 +2352,7 @@ class ChatModelMixin:
             if reasoning_chunk is not None:
                 if isinstance(self.reasoning_parser, MuseReasoningParser):
                     reasoning_chunk["choices"][0]["logprobs"] = None
-                yield _stamp_usage(tracker, reasoning_chunk, first_usage)
+                yield tracker.stamp(reasoning_chunk, first_usage)
                 first_usage = None
             if tool_chunk is None:
                 continue
@@ -2361,7 +2364,7 @@ class ChatModelMixin:
                 tool_call_state=tool_call_state,
                 tools=tools,
             ):
-                yield _stamp_usage(tracker, processed_chunk, first_usage)
+                yield tracker.stamp(processed_chunk, first_usage)
                 first_usage = None
 
     async def _async_to_tool_completion_chunks(
@@ -2381,26 +2384,28 @@ class ChatModelMixin:
         tool_call_state: Dict[str, Any] = {"seen": False}
         full_text = ""
         fallback_chunk: Optional[CompletionChunk] = None
-        tracker = _UsageTracker.from_context(ctx)
-        if tracker is not None:
-            chunks = tracker.atrack(chunks)
-        upstream_chunks = chunks
+        tracker = _StreamMetadata(ctx)
+        upstream_chunks = tracker.atrack(chunks) if self.reasoning_parser else chunks
         try:
             if self.reasoning_parser:
                 set_context()
                 chunks = self.reasoning_parser.prepare_reasoning_content_streaming(
-                    chunks
+                    upstream_chunks
                 )
             async for completion_chunk in chunks:
                 set_context()
+                if not self.reasoning_parser:
+                    completion_chunk = tracker.observe(completion_chunk)
                 if not completion_chunk.get("choices"):
                     if completion_chunk.get("usage") is not None:
                         yield self._get_usage_chat_completion_chunk(
                             completion_chunk, fallback_chunk
                         )
                     else:
-                        yield self._get_final_chat_completion_chunk(
-                            completion_chunk, fallback_chunk
+                        yield tracker.stamp(
+                            self._get_final_chat_completion_chunk(
+                                completion_chunk, fallback_chunk
+                            )
                         )
                     continue
 
@@ -2420,7 +2425,7 @@ class ChatModelMixin:
                 if reasoning_chunk is not None:
                     if isinstance(self.reasoning_parser, MuseReasoningParser):
                         reasoning_chunk["choices"][0]["logprobs"] = None
-                    yield _stamp_usage(tracker, reasoning_chunk, first_usage)
+                    yield tracker.stamp(reasoning_chunk, first_usage)
                     first_usage = None
                 if tool_chunk is None:
                     continue
@@ -2432,7 +2437,7 @@ class ChatModelMixin:
                     tool_call_state=tool_call_state,
                     tools=tools,
                 ):
-                    yield _stamp_usage(tracker, processed_chunk, first_usage)
+                    yield tracker.stamp(processed_chunk, first_usage)
                     first_usage = None
             logger.debug("Chat finished, output: %s", full_text)
         finally:
