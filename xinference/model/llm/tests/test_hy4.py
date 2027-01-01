@@ -125,9 +125,11 @@ async def test_hy4_vllm_inputs(monkeypatch, tmp_path, thinking):
 
 
 @pytest.mark.parametrize(
-    "effort,enabled", [("high", True), ("no_think", False), ("none", False)]
+    "effort,enabled",
+    [(None, True), ("high", True), ("no_think", False), ("none", False)],
 )
-def test_hy4_schema_thinking(monkeypatch, effort, enabled):
+@pytest.mark.parametrize("fmt", ["json_schema", "json_object"])
+def test_hy4_schema_thinking(monkeypatch, effort, enabled, fmt):
     from types import SimpleNamespace
 
     from ..vllm import core
@@ -150,6 +152,10 @@ def test_hy4_schema_thinking(monkeypatch, effort, enabled):
         },
         "chat_template_kwargs": {"reasoning_effort": effort},
     }
+    if fmt == "json_object":
+        config["response_format"] = {"type": fmt}
+    if effort is None:
+        config.pop("chat_template_kwargs")
     model._prepare_openai_json_thinking(config, anthropic=False)
     assert config.get("_structured_reasoning", False) is enabled
 
@@ -845,11 +851,14 @@ async def test_hy4_assistant_prefill(hy4_engine, stream, tools, show, prefill):
     [("vllm", False), ("sglang", False), ("vllm", True), ("sglang", True)],
 )
 @pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("anthropic", [False, True])
 async def test_hy4_engine_json_preserves_literal_tool_tags(
-    engine, native, stream, hy4_json_config, hy4_engine
+    engine, native, stream, hy4_json_config, hy4_engine, anthropic
 ):
     from ..core import chat_context_var
 
+    if anthropic:
+        hy4_json_config["_anthropic_request"] = True
     if native:
         fmt = hy4_json_config.pop("response_format")["type"]
         if engine == "sglang":
@@ -1440,6 +1449,7 @@ def test_hy4_transformers_assistant_prefill(
 @pytest.mark.parametrize("expose", [False, True])
 def test_hy4_constrained_prefill(hy4_direct, mode, stream, opened, expose):
     import json
+    from copy import deepcopy
 
     import torch
 
@@ -1474,6 +1484,7 @@ def test_hy4_constrained_prefill(hy4_direct, mode, stream, opened, expose):
         }
     else:
         config["response_format"] = {"type": mode}
+    original = deepcopy(config)
     parts = ["plan", "</think:opensource>"] if opened else []
     parts.append('[{"name":"time","arguments":{}}]' if forced else '{"answer":42}')
     hy4_direct._start_streaming_thread = Mock(return_value=iter(parts))
@@ -1488,7 +1499,7 @@ def test_hy4_constrained_prefill(hy4_direct, mode, stream, opened, expose):
     assert render.call_count == 1
     assert render.call_args.kwargs["enable_thinking"] is False
     assert render.call_args.kwargs["reasoning_effort"] == "no_think"
-    assert context["enable_thinking"] is False
+    assert config == original
     assert hy4_direct._json_processor.call_args.args[1] is opened
     messages = [c["delta" if stream else "message"] for c in choices]
     reasoning = "".join(m.get("reasoning_content") or "" for m in messages)
@@ -1500,3 +1511,244 @@ def test_hy4_constrained_prefill(hy4_direct, mode, stream, opened, expose):
     else:
         content = "".join(m.get("content") or "" for m in messages)
         assert json.loads(content) == {"answer": 42}
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_hy4_null_thinking(enabled):
+    parser = ReasoningParser(
+        reasoning_content=True,
+        enable_thinking=enabled,
+        allow_disable_thinking=True,
+        reasoning_start_tag="<think:opensource>",
+        reasoning_end_tag="</think:opensource>",
+    )
+    config = {
+        "chat_template_kwargs": {"enable_thinking": None, "reasoning_effort": "high"}
+    }
+    ctx = ChatModelMixin._get_chat_template_kwargs_from_generate_config(config, parser)
+    assert ctx["enable_thinking"] is enabled
+    assert ctx["reasoning_effort"] == ("high" if enabled else "no_think")
+
+
+def test_hy4_vllm_runtime_version(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+
+    from ..vllm.core import VLLMMultiModel
+
+    model = object.__new__(VLLMMultiModel)
+    model.model_family = get_llm_family_by_name("Hy4")
+    monkeypatch.setitem(sys.modules, "vllm", SimpleNamespace(__version__="0.34.0"))
+    with pytest.raises(ValueError, match="Hy4 requires vLLM >= 0.35.0"):
+        model.load()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("engine", ["sglang"])
+async def test_hy4_anthropic_invalid_image_tool(engine, hy4_engine):
+    from ....core.exceptions import InvalidModelRequestError
+
+    config = {
+        "tools": TOOLS,
+        "tool_choice": {"type": "function", "function": {"name": "missing"}},
+        "_anthropic_request": True,
+    }
+    messages = [
+        {
+            "role": "user",
+            "content": [{"type": "image_url", "image_url": {"url": "image"}}],
+        }
+    ]
+    with pytest.raises(InvalidModelRequestError):
+        await hy4_engine.async_prepare_anthropic_request(messages, config)
+    with pytest.raises(InvalidModelRequestError):
+        await hy4_engine.async_chat(messages, config)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("engine", ["sglang"])
+@pytest.mark.parametrize(
+    "mode", ["json_object", "json_schema", "anthropic", "required", "anthropic_forced"]
+)
+@pytest.mark.parametrize("opened", [False, True])
+@pytest.mark.parametrize("plugin", [False, True])
+async def test_hy4_sglang_structured_prefill(
+    engine, hy4_engine, mode, opened, plugin, monkeypatch
+):
+    import sys
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from ..core import chat_context_var
+
+    model = hy4_engine
+    model._model_config = {"reasoning_parser": "xinference_test"}
+    model._active_request_ids = set()
+    if not plugin:
+        model._model_config = {}
+    monkeypatch.setitem(
+        sys.modules,
+        "sglang.srt.managers.io_struct",
+        SimpleNamespace(
+            GenerateReqInput=SimpleNamespace(
+                __dataclass_fields__={"require_reasoning": None}
+            )
+        ),
+    )
+    config = {
+        "response_format": {
+            "type": "json_schema",
+            "json_schema": {"name": "answer", "schema": {"type": "object"}},
+        }
+    }
+    forced = mode in ("required", "anthropic_forced")
+    if mode == "json_object":
+        config = {
+            "response_format": {"type": "json_object"},
+            "chat_template_kwargs": {"enable_thinking": True},
+        }
+    elif mode == "anthropic":
+        config["_anthropic_request"] = True
+    elif mode == "required":
+        config = {"tools": TOOLS, "tool_choice": "required"}
+    elif mode == "anthropic_forced":
+        config.update(_anthropic_request=True, tools=TOOLS, tool_choice="required")
+    messages = [{"role": "user", "content": "time?"}]
+    if not opened or mode == "anthropic_forced":
+        prefill = "<think:opensource>partial" if opened else "OK"
+        messages.append({"role": "assistant", "content": prefill})
+        config.setdefault("chat_template_kwargs", {})["raw_last_assistant"] = True
+    answer = '[{"name":"time","arguments":{}}]' if forced else "{}"
+    model._non_stream_generate = AsyncMock(
+        return_value={
+            "text": ("plan</think:opensource>" if opened else "") + answer,
+            "meta_info": {
+                "prompt_tokens": 12,
+                "completion_tokens": 1,
+                "finish_reason": {"type": "stop"},
+            },
+        }
+    )
+    token = chat_context_var.set({})
+    try:
+        if opened and not plugin:
+            with pytest.raises(NotImplementedError, match="cannot combine structured"):
+                await model.async_chat(messages, config)
+            model._non_stream_generate.assert_not_awaited()
+            return
+        result = await model.async_chat(messages, config)
+    finally:
+        chat_context_var.reset(token)
+    params = model._non_stream_generate.call_args.kwargs
+    assert params.get("require_reasoning") is (opened if plugin else None)
+    assert params["json_schema"]
+    message = result["choices"][0]["message"]
+    if forced:
+        assert message["tool_calls"][0]["function"]["name"] == "time"
+    else:
+        assert message["content"] == answer
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("engine", ["vllm", "sglang"])
+@pytest.mark.parametrize("stream", [False, True])
+async def test_hy4_hidden_json_reasoning(engine, hy4_engine, stream, monkeypatch):
+    from types import SimpleNamespace
+
+    from ..core import chat_context_var
+    from ..vllm import core
+
+    if engine == "vllm":
+        monkeypatch.setattr(core, "StructuredOutputsParams", object)
+        hy4_engine._structured_outputs_config = Mock(
+            return_value=SimpleNamespace(reasoning_parser="xinference_test")
+        )
+    _mock_hy4_generation(hy4_engine, 'plan</think:opensource>{"answer":42}', stream)
+    config = {
+        "stream": stream,
+        "response_format": {"type": "json_object"},
+        "chat_template_kwargs": {"enable_thinking": True, "reasoning_content": False},
+    }
+    token = chat_context_var.set({})
+    try:
+        result = await hy4_engine.async_chat(
+            [{"role": "user", "content": "json"}], config
+        )
+        messages = (
+            [c["delta"] async for chunk in result for c in chunk["choices"]]
+            if stream
+            else [result["choices"][0]["message"]]
+        )
+    finally:
+        chat_context_var.reset(token)
+    assert "".join(m.get("content") or "" for m in messages) == '{"answer":42}'
+    assert not any(m.get("reasoning_content") for m in messages)
+
+
+@pytest.mark.parametrize("engine", ["vllm"])
+@pytest.mark.parametrize("enabled", [False, True])
+@pytest.mark.parametrize(
+    "choice", ["required", {"type": "function", "function": {"name": "time"}}]
+)
+def test_hy4_vllm_forced_null_thinking(
+    engine, hy4_engine, enabled, choice, monkeypatch
+):
+    from types import SimpleNamespace
+
+    from ..vllm import core
+
+    monkeypatch.setattr(core, "StructuredOutputsParams", object)
+    hy4_engine._structured_outputs_config = Mock(
+        return_value=SimpleNamespace(reasoning_parser="xinference_test")
+    )
+    hy4_engine.prepare_parse_reasoning_content(True, enable_thinking=enabled)
+    config = {
+        "tools": TOOLS,
+        "tool_choice": choice,
+        "chat_template_kwargs": {"enable_thinking": None},
+    }
+    prepared = hy4_engine._prepare_openai_forced_tool_config(config)
+    assert prepared["chat_template_kwargs"]["enable_thinking"] is enabled
+    assert prepared.get("_structured_reasoning", False) is enabled
+    assert config["chat_template_kwargs"]["enable_thinking"] is None
+
+
+@pytest.mark.parametrize("engine", ["vllm"])
+@pytest.mark.parametrize(
+    "prefill,opened",
+    [
+        (None, False),
+        ("OK", False),
+        ("<think:opensource>partial", True),
+        ("<think:opensource>done</think:opensource>OK", False),
+    ],
+)
+@pytest.mark.parametrize("history", [False, True])
+def test_hy4_vllm_reasoning_boundary(engine, hy4_engine, prefill, opened, history):
+    from types import SimpleNamespace
+
+    from ..utils import hy4_prompt_is_closed
+
+    def encode(text, **kwargs):
+        return list(map(ord, text))
+
+    parser = hy4_engine.reasoning_parser
+    parser.bind_tokenizer(SimpleNamespace(encode=encode))
+    messages = [
+        {"role": "user", "content": "<think:opensource>quoted" if history else "json"}
+    ]
+    context = {
+        "enable_thinking": True,
+        "raw_last_assistant": True,
+        "add_generation_prompt": prefill is not None,
+    }
+    if prefill is not None:
+        messages.append({"role": "assistant", "content": prefill})
+    prompt = hy4_engine.get_full_context(
+        messages, hy4_engine.model_family.chat_template, **context
+    )
+    config = {"response_format": {"type": "json_object"}, "_structured_reasoning": True}
+    rendered = hy4_engine._prepare_structured_reasoning_prompt(prompt, config, context)
+    assert rendered == prompt
+    assert hy4_prompt_is_closed(rendered, parser) is not opened
+    assert parser.is_reasoning_end(encode(rendered)) is not opened

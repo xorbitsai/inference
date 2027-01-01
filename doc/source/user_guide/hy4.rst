@@ -106,6 +106,13 @@ For forced tool calls on vLLM, SGLang and Transformers, omit
 matching tool declaration and cannot be combined with ``json_object`` or
 ``json_schema`` output.
 
+For OpenAI ``response_format`` requests using ``json_object`` or ``json_schema``,
+vLLM and SGLang inherit the model's thinking setting. With thinking enabled,
+the engine must support applying the JSON constraint after reasoning ends.
+If the runtime lacks this support, set
+``chat_template_kwargs={"enable_thinking": False}`` to constrain the answer
+from the first token.
+
 Request structured JSON separately. With automatic tool selection, the
 Hy4 vLLM, SGLang and Transformers adapters remove tool definitions before
 rendering the prompt and disable tool parsing for JSON output. This also

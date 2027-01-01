@@ -6,7 +6,7 @@ from . import register_tool_parser
 from .abstract_tool_parser import (
     ToolParser,
     find_outside_tagged_values,
-    output_truncated_var,
+    flush_with_finish_reason,
     prompt_opens_reasoning_var,
     request_tool_state_var,
     request_tools_var,
@@ -177,13 +177,8 @@ class Hy4ToolParser(ToolParser):
             or None
         )
 
-    def flush_streaming_tool_calls(
-        self, text: str, finish_reason: str
-    ) -> list[ToolEvent]:
+    @flush_with_finish_reason
+    def flush_streaming_tool_calls(self, text: str) -> list[ToolEvent]:
         # A missing value terminator can hide a complete sibling until EOF.
         # Return both text and calls in their original order.
-        token = output_truncated_var.set(finish_reason == "length")
-        try:
-            return self._stream(text, len(text), True)
-        finally:
-            output_truncated_var.reset(token)
+        return self._stream(text, len(text), True)

@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import contextlib
 import copy
 import functools
 import importlib.util
@@ -949,22 +950,38 @@ class ChatModelMixin:
             return self._build_from_raw_template(messages, chat_template, **kwargs)
 
     @staticmethod
+    async def _stream_without_reasoning(
+        chunks: AsyncGenerator[ChatCompletionChunk, None],
+    ) -> AsyncGenerator[ChatCompletionChunk, None]:
+        async with contextlib.aclosing(chunks):
+            async for chunk in chunks:
+                for choice in chunk["choices"]:
+                    choice["delta"].pop("reasoning_content", None)
+                yield chunk
+
+    @staticmethod
     def get_json_schema_thinking_context(
         config: Dict[str, Any], family: Optional[str]
     ) -> Optional[dict]:
-        if (
-            not (is_deepseek_v41_family(family) or family == "Hy4")
-            or (config.get("response_format") or {}).get("type") != "json_schema"
-        ):
+        fmt = (config.get("response_format") or {}).get("type")
+        if family == "Hy4":
+            if fmt not in ("json_schema", "json_object"):
+                return None
+        elif not is_deepseek_v41_family(family) or fmt != "json_schema":
             return None
         # Read the caller's controls without the model's launch defaults.
         context = (
             ChatModelMixin._get_chat_template_kwargs_from_generate_config(config) or {}
         )
+        if family == "Hy4" and context.get("enable_thinking") is None:
+            context.pop("enable_thinking", None)
         thinking = context.get("enable_thinking", context.get("thinking"))
         effort = context.get("reasoning_effort")
         if thinking is False or effort in ("none", "no_think"):
             return None
+        # Hy4 inherits the launch default, resolved by the model worker.
+        if family == "Hy4":
+            return context
         return context if thinking is True or effort is not None else None
 
     @staticmethod
@@ -985,6 +1002,12 @@ class ChatModelMixin:
                     )
             if isinstance(kwargs, dict):
                 kwargs = dict(kwargs)
+                hy4 = (
+                    getattr(reasoning_parser, "reasoning_start_tag", None)
+                    == "<think:opensource>"
+                )
+                if hy4 and kwargs.get("enable_thinking") is None:
+                    kwargs.pop("enable_thinking", None)
                 if reasoning_parser and "enable_thinking" not in kwargs:
                     thinking = kwargs.get("thinking")
                     kwargs["enable_thinking"] = (
@@ -992,11 +1015,7 @@ class ChatModelMixin:
                         if isinstance(thinking, bool)
                         else reasoning_parser.enable_thinking
                     )
-                if (
-                    reasoning_parser
-                    and getattr(reasoning_parser, "reasoning_start_tag", None)
-                    == "<think:opensource>"
-                ):
+                if hy4:
                     enabled = kwargs["enable_thinking"] and kwargs.get(
                         "reasoning_effort"
                     ) not in ("none", "no_think")

@@ -42,7 +42,7 @@ class StrictToolArgumentsError(RuntimeError):
 def omit_hy4_json_tools(
     config: Dict[str, Any], model_family: Any, *, native_json: bool
 ) -> None:
-    """After forced tool dispatch, treat XML tags in Hy4 JSON as literal data."""
+    """Drop automatic tools before rendering Hy4 JSON prompts to avoid parsing literal XML."""
     if (
         config.get("tools")
         and getattr(model_family, "tool_parser", None) == "hy4"
@@ -94,8 +94,11 @@ def validate_forced_tool_choice(config: Dict[str, Any]) -> None:
     _select_forced_tools(tools, config.get("tool_choice"))
 
 
-def validate_hy4_forced_tools(config: Dict[str, Any]) -> None:
-    if (config.get("response_format") or {}).get("type") in (
+def validate_hy4_forced_tools(
+    config: Dict[str, Any], *, anthropic: bool = False
+) -> None:
+    # Anthropic forced tool selection takes precedence over output_config.format.
+    if not anthropic and (config.get("response_format") or {}).get("type") in (
         "json_object",
         "json_schema",
     ):

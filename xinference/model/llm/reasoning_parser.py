@@ -69,6 +69,14 @@ class ReasoningParser:
         self._end_token_ids = tuple(
             tokenizer.encode(self.reasoning_end_tag, add_special_tokens=False)
         )
+        if self.reasoning_start_tag == "<think:opensource>":
+            # Match prompt_opens_reasoning without decoding a long Hy4 prompt.
+            self._hy4_turn_ids = tuple(
+                tokenizer.encode("<｜hy_start:opensource｜>", add_special_tokens=False)
+            )
+            self._hy4_end_ids = tuple(
+                tokenizer.encode("<｜hy_end:opensource｜>", add_special_tokens=False)
+            )
         unknown = getattr(tokenizer, "unk_token_id", None)
         if (
             not self._start_token_ids
@@ -82,8 +90,10 @@ class ReasoningParser:
             )
 
     @staticmethod
-    def _last_token_marker(ids: Sequence[int], marker: Tuple[int, ...]) -> int:
-        for index in range(len(ids) - len(marker), -1, -1):
+    def _last_token_marker(
+        ids: Sequence[int], marker: Tuple[int, ...], *, after: int = -1
+    ) -> int:
+        for index in range(len(ids) - len(marker), after, -1):
             if all(ids[index + offset] == token for offset, token in enumerate(marker)):
                 return index
         return -1
@@ -91,6 +101,19 @@ class ReasoningParser:
     def is_reasoning_end(self, input_ids: Sequence[int]) -> bool:
         """Inspect the latest marker, including the generation prompt prefix."""
         start = self._last_token_marker(input_ids, self._start_token_ids)
+        if self.reasoning_start_tag == "<think:opensource>":
+            # A raw assistant prefill need not contain either thinking marker.
+            # Only boundaries after the last opening can close this block.
+            if start < 0:
+                return len(input_ids) > 0
+            return any(
+                self._last_token_marker(input_ids, marker, after=start) >= 0
+                for marker in (
+                    self._end_token_ids,
+                    self._hy4_turn_ids,
+                    self._hy4_end_ids,
+                )
+            )
         end = self._last_token_marker(input_ids, self._end_token_ids)
         return end >= 0 and end > start
 
