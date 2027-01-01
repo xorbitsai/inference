@@ -51,6 +51,7 @@ def adapter(request):
 
     model = object.__new__(request.param)
     model.model_uid = "temperature-test"
+    model.model_family = SimpleNamespace(stop=None)
     model.reasoning_parser = None
     model.tool_parser = None
     model._pytorch_model_config = {}
