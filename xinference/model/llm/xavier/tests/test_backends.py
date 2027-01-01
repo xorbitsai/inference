@@ -371,7 +371,7 @@ def page_storage(page_bytes=8, remote_capacity=None):
     storage._page_bytes = page_bytes
     storage._layout_type = lambda shapes, dtypes: (shapes, dtypes)
     storage._layout = storage._layout_type([torch.Size([page_bytes])], [torch.uint8])
-    storage._key = lambda key: ("object", key)
+    storage._key = lambda key, page_bytes=None: ("object", key)
     storage._l1_owners_of = lambda reserved: dict.fromkeys(reserved, 0)
     storage._remote_lock = threading.Lock()
     storage._evicting_remote = None
@@ -621,7 +621,7 @@ def test_storage_adapter_releases_every_successful_read_lock(case):
     storage = module._LMCacheStorage.__new__(module._LMCacheStorage)
     storage._closed = threading.Event()
     storage._remote_keys = None
-    storage._key = lambda key: key
+    storage._key = lambda key, page_bytes=None: key
     storage._layout = None
     storage._page_bytes = 16
     storage._alignment = 1
@@ -711,7 +711,7 @@ def test_lmcache_copy_failure_keeps_read_lock_until_other_copies_finish(monkeypa
     storage = LMCacheStorage.__new__(LMCacheStorage)
     storage._closed = threading.Event()
     storage._remote_keys = None
-    storage._key = lambda key: key
+    storage._key = lambda key, page_bytes=None: key
     storage._layout = None
     storage._page_bytes = 16
     storage._alignment = 1
@@ -1530,7 +1530,7 @@ def test_storage_adapter_borrows_pages_within_budget(budget):
     storage = LMCacheStorage.__new__(LMCacheStorage)
     storage._closed = threading.Event()
     storage._remote_keys = None
-    storage._key = lambda key: key
+    storage._key = lambda key, page_bytes=None: key
     storage._layout = None
     storage._page_bytes = 16
     storage._alignment = 1

@@ -715,3 +715,27 @@ msgstr "MLX 使用支持 Xavier 交接的副本策略时，请设置 ``enable_xa
 #: ../../source/user_guide/vllm_enhancement.rst
 msgid "Size ``xavier_cache_bytes`` for the distinct pages of all resident prompt prefixes on the departing replica and any pages reserved by other handoffs. Each 64-token page costs ``256 * num_layers * num_kv_heads * head_dim`` bytes, even for a partial page. Limit each replica's local cache with ``prompt_cache_size`` (default 2 entries) and ``prompt_cache_bytes`` (no byte limit by default)."
 msgstr "设置 ``xavier_cache_bytes`` 时，需计入待移除副本本地所有驻留提示词前缀的缓存页，以及其他交接已预留的页。相同的页只计一次。每页容纳 64 个 token，占用 ``256 * num_layers * num_kv_heads * head_dim`` 字节，未满一页也按整页计算。可通过 ``prompt_cache_size`` （默认 2 条）和 ``prompt_cache_bytes`` （默认不限字节数）限制每个副本的本地缓存。"
+
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid "S3, Redis, Valkey and Aerospike"
+msgstr "S3、Redis、Valkey 和 Aerospike"
+
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid "Choose one remote L2 backend for ordinary replicas or prefill history. In the LMCache launch example, replace the entire ``xavier_cache_backend_config`` with ``config`` below. Autoscaling still requires ``filesystem``."
+msgstr "为普通副本或预填充历史缓存选择一个远程 L2 后端。将 LMCache 启动示例中的 ``xavier_cache_backend_config`` 整体替换为下方的 ``config``。自动扩缩容仍需使用 ``filesystem``。"
+
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid "On the Linux storage host, install ``awscrt`` and ``boto3`` for S3. Use the AWS credential chain and include the bucket in the hostname. For an HTTP endpoint, set ``disable_tls=True`` in ``s3_config``."
+msgstr "使用 S3 时，在 Linux 存储主机上安装 ``awscrt`` 和 ``boto3``，使用 AWS 凭证链，并在主机名中包含存储桶名称。如果端点使用 HTTP，请在 ``s3_config`` 中设置 ``disable_tls=True``。"
+
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid "Redis uses LMCache’s native ``lmcache_redis`` extension. For clusters or TLS, use ``valkey`` with ``valkey-glide-sync>=2.3.0`` and set ``cluster_mode`` or ``tls_enable``. Aerospike requires the C client and LMCache built with ``BUILD_AEROSPIKE=1``."
+msgstr "Redis 使用 LMCache 的原生扩展 ``lmcache_redis``。如需集群或 TLS，请使用 ``valkey``，安装 ``valkey-glide-sync>=2.3.0`` 并设置 ``cluster_mode`` 或 ``tls_enable``。Aerospike 需要 C 客户端和使用 ``BUILD_AEROSPIKE=1`` 编译的 LMCache。"
+
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid "Keep credentials out of launch parameters. For password authentication, set the matching endpoint and credentials in the storage process environment. The endpoint must match the launch settings. Valkey authentication requires LMCache 0.5.8 or later within the supported range. For Aerospike authentication, set both the username and password."
+msgstr "不要在启动参数中传入凭证。使用密码认证时，请在存储进程的环境变量中设置端点和凭证。端点必须与启动参数中的设置一致。 Valkey 认证要求在支持的版本范围内使用 LMCache 0.5.8 或更高版本。使用 Aerospike 认证时，请同时设置用户名和密码。"
+
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid "``storage_bytes`` and ``cpu_bytes`` limit the pages tracked per actor. Configure quotas and expiration on the storage service. Shutdown attempts to delete only the actor’s own objects. Relaunching creates a new namespace and cannot reuse old objects."
+msgstr "``storage_bytes`` 和 ``cpu_bytes`` 共同限制每个 actor 跟踪的页面数量。请在存储服务端设置配额和过期策略。关闭时，actor 只会尝试删除自己的对象。重新启动部署会创建新的命名空间，无法复用旧对象。"

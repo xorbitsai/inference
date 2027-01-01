@@ -53,6 +53,7 @@ logger = logging.getLogger(__name__)
 
 _L1_CHUNK_BYTES = 64 << 20  # LazyMemoryAllocator.PIN_CHUNK_SIZE
 _MIN_PRIVATE_L1_BYTES = 1 << 30
+_REMOTE_DELETE_BATCH = 256
 
 # Restored pages are copied out of LMCache in chunks of about this size, by up
 # to this many threads. One thread copies at about 1.5 GB/s into fresh memory,
@@ -236,6 +237,90 @@ class _FilesystemHandoffGuard:
             return completions
 
 
+def _remote_adapter_config(config: dict) -> Any:
+    """Load only the selected adapter in the storage actor's environment."""
+    backend = config["l2_backend"]
+    setup = dict(config[f"{backend}_config"])
+    try:
+        if backend == "mooncake":
+            requirement = "LMCache built with BUILD_MOONCAKE=1 and the Mooncake SDK"
+            from lmcache.lmcache_mooncake import LMCacheMooncakeClient  # noqa: F401
+            from lmcache.v1.distributed.l2_adapters.mooncake_store_l2_adapter import (
+                MooncakeStoreL2AdapterConfig,
+            )
+
+            return MooncakeStoreL2AdapterConfig(setup_config=setup)
+        if backend == "s3":
+            requirement = "awscrt and boto3 for AWS credential resolution"
+            import boto3  # noqa: F401
+            from lmcache.v1.distributed.l2_adapters.s3_l2_adapter import (
+                S3L2AdapterConfig,
+            )
+
+            return S3L2AdapterConfig.from_dict(setup)
+        if backend == "redis":
+            requirement = "LMCache with the native lmcache_redis extension"
+            from lmcache.lmcache_redis import LMCacheRedisClient  # noqa: F401
+            from lmcache.v1.distributed.l2_adapters.resp_l2_adapter import (
+                RESPL2AdapterConfig,
+            )
+
+            _check_auth_endpoint("RESP", setup, ("host", "port"))
+            return RESPL2AdapterConfig.from_dict(setup)
+        if backend == "valkey":
+            requirement = "valkey-glide-sync>=2.3.0"
+            import glide_sync  # noqa: F401
+            from lmcache.v1.distributed.l2_adapters.valkey_l2_adapter import (
+                ValkeyL2AdapterConfig,
+            )
+
+            _check_auth_endpoint("VALKEY", setup, ("startup_nodes",))
+            # Unlike the native connectors, Glide takes credentials only in
+            # the adapter config. Never copy them back into the launch data.
+            setup["username"] = os.environ.get("LMCACHE_VALKEY_USERNAME", "")
+            setup["password"] = os.environ.get("LMCACHE_VALKEY_PASSWORD", "")
+            # Older LMCache releases pass the password as Glide's username.
+            if setup["password"] and Version(version("lmcache")) < Version("0.5.8"):
+                raise RuntimeError(
+                    "Valkey authentication requires LMCache >=0.5.8,<0.6"
+                )
+            return ValkeyL2AdapterConfig.from_dict(setup)
+        if backend == "aerospike":
+            requirement = (
+                "LMCache built with BUILD_AEROSPIKE=1 and the Aerospike C client"
+            )
+            from lmcache.lmcache_aerospike import LMCacheAerospikeClient  # noqa: F401
+            from lmcache.v1.distributed.l2_adapters.aerospike_l2_adapter import (
+                AerospikeL2AdapterConfig,
+            )
+
+            _check_auth_endpoint("AEROSPIKE", setup, ("hosts",))
+            return AerospikeL2AdapterConfig.from_dict(setup)
+    except (ImportError, OSError) as error:
+        raise RuntimeError(
+            f"Xavier LMCache {backend} storage requires {requirement}. "
+            f"Import failed: {type(error).__name__}: {error}"
+        ) from error
+    raise ValueError(f"Unsupported Xavier LMCache remote L2 backend: {backend}")
+
+
+def _check_auth_endpoint(prefix: str, setup: dict, fields: Tuple[str, ...]) -> None:
+    # The launch request selects a destination. Only send storage-host
+    # credentials to the endpoint configured alongside them by the operator.
+    username = os.environ.get(f"LMCACHE_{prefix}_USERNAME")
+    password = os.environ.get(f"LMCACHE_{prefix}_PASSWORD")
+    if not username and not password:
+        return
+    if not password or (prefix == "AEROSPIKE" and not username):
+        raise ValueError(f"Incomplete LMCACHE_{prefix} credentials")
+    for field in fields:
+        variable = f"LMCACHE_{prefix}_{field.upper()}"
+        if os.environ.get(variable) != str(setup[field]):
+            raise ValueError(
+                f"Authenticated {prefix} requires {field} to match {variable}"
+            )
+
+
 class _LMCacheStorage:
     """The version-specific LMCache API is confined to this adapter."""
 
@@ -279,7 +364,7 @@ class _LMCacheStorage:
         self._closed = threading.Event()
         self._disk_path = None
         self._filesystem_guard: Optional[_FilesystemHandoffGuard] = None
-        self._remote_keys: Optional[OrderedDict[int, None]] = None
+        self._remote_keys: Optional[OrderedDict[int, int]] = None
         self._remote_scale_in: Counter[int] = Counter()
         self._remote_lock = threading.Lock()
         self._delete_future: Optional[Future] = None
@@ -313,20 +398,7 @@ class _LMCacheStorage:
             )
             adapter.eviction_config = EvictionConfig("LRU")
         else:
-            try:
-                from lmcache.lmcache_mooncake import LMCacheMooncakeClient  # noqa: F401
-                from lmcache.v1.distributed.l2_adapters.mooncake_store_l2_adapter import (
-                    MooncakeStoreL2AdapterConfig,
-                )
-            except (ImportError, OSError) as error:
-                raise RuntimeError(
-                    "Xavier LMCache Mooncake storage requires LMCache built with "
-                    "BUILD_MOONCAKE=1 and compatible Mooncake headers/libraries. "
-                    f"Import failed: {type(error).__name__}: {error}"
-                ) from error
-            adapter = MooncakeStoreL2AdapterConfig(
-                setup_config=config["mooncake_config"]
-            )
+            adapter = _remote_adapter_config(config)
             self._remote_keys = OrderedDict()
             allocation = (page_bytes + 4095) // 4096 * 4096
             self._remote_capacity = (
@@ -382,7 +454,7 @@ class _LMCacheStorage:
                 self._filesystem_guard.protect_eviction_selection(state.eviction_policy)
         if self._remote_keys is not None:
             self._delete_executor = ThreadPoolExecutor(
-                max_workers=1, thread_name_prefix="xavier-mooncake-evict"
+                max_workers=1, thread_name_prefix="xavier-lmcache-evict"
             )
 
     def _settle_l1_memory(self) -> None:
@@ -406,19 +478,38 @@ class _LMCacheStorage:
         assert self._remote_keys is not None
         deadline = time.monotonic() + self._read_timeout
         while any(
-            state["pending_keys_count"] or state["in_flight_task_count"]
+            state["pending_keys_count"]
+            or state.get("queued_keys_count", 0)
+            or state["in_flight_task_count"]
             for state in self.manager.report_status()["store_controllers"].values()
         ):
             if time.monotonic() >= deadline:
-                raise TimeoutError("Mooncake writes did not drain before cleanup")
+                raise TimeoutError("LMCache writes did not drain before cleanup")
             time.sleep(0.05)
         for _, adapter in self.manager.l2_adapters():
-            adapter.delete([self._key(key) for key in keys])
+            # S3 and Valkey submit one request per object. Bound the number
+            # of outstanding requests even when closing a large deployment.
+            for start in range(0, len(keys), _REMOTE_DELETE_BATCH):
+                batch = keys[start : start + _REMOTE_DELETE_BATCH]
+                with self._remote_lock:
+                    objects = [
+                        self._key(key, self._remote_keys[key])
+                        for key in batch
+                        if key in self._remote_keys
+                    ]
+                # A store can be between the queue and the in-flight counter.
+                # Retire its L1 source without forcing a lock, so a late PUT
+                # cannot recreate the object after DELETE.
+                while self.manager.delete_l1_keys(objects)[1]:
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError("LMCache pages still locked during cleanup")
+                    time.sleep(0.05)
+                adapter.delete(objects)
         with self._remote_lock:
             for key in keys:
                 self._remote_keys.pop(key, None)
 
-    def _admit_remote(self, key: int) -> Tuple[bool, bool]:
+    def _admit_remote(self, key: int, size: int) -> Tuple[bool, bool]:
         """Return admission and whether this call created an ownership record."""
         if self._remote_keys is None:
             return True, False
@@ -435,7 +526,7 @@ class _LMCacheStorage:
                             self._delete_future.result()
                         except Exception:
                             logger.warning(
-                                "Mooncake cache eviction failed", exc_info=True
+                                "Remote LMCache eviction failed", exc_info=True
                             )
                     victim = next(
                         (
@@ -454,7 +545,7 @@ class _LMCacheStorage:
                     )
                 # Keep both remote ownership tracking and pending deletions bounded.
                 return False, False
-            self._remote_keys[key] = None
+            self._remote_keys[key] = size
             return True, True
 
     def _evict_remote(self, key: int) -> None:
@@ -464,9 +555,15 @@ class _LMCacheStorage:
             with self._remote_lock:
                 self._evicting_remote = None
 
-    def _key(self, key: int):
+    def _key(self, key: int, page_bytes: Optional[int] = None):
+        # LMCache groups asynchronous stores by (model_name, kv_rank).
+        # Native connectors such as Redis require one size per batch, even
+        # when the caller published the different pools in separate calls.
+        namespace = self._namespace
+        if page_bytes is not None and page_bytes != self._page_bytes:
+            namespace = f"{namespace}-{page_bytes}"
         digest = hashlib.sha256(str(key).encode("ascii")).digest()
-        return self._key_type(chunk_hash=digest, model_name=self._namespace, kv_rank=0)
+        return self._key_type(chunk_hash=digest, model_name=namespace, kv_rank=0)
 
     async def lock_scale_in_pages(
         self, keys: List[int], *, probe_only: bool = False
@@ -646,9 +743,9 @@ class _LMCacheStorage:
                 raise ValueError("Xavier LMCache page differs from its KV schema")
         admitted = []
         for key, parts in pages:
-            ok, new_remote_key = self._admit_remote(key)
+            ok, new_remote_key = self._admit_remote(key, size)
             if ok:
-                admitted.append((key, self._key(key), parts, new_remote_key))
+                admitted.append((key, self._key(key, size), parts, new_remote_key))
         if not admitted:
             return []
         reserved = self.manager.reserve_write(
@@ -733,7 +830,7 @@ class _LMCacheStorage:
         ``holds`` releases them. The caller owns that hold from the moment it
         is appended, even if this call raises afterwards.
         """
-        object_keys = [self._key(key) for key in keys]
+        object_keys = [self._key(key, page_bytes) for key in keys]
         size = self._page_bytes if page_bytes is None else page_bytes
         spec = self._spec_type(
             [self._group_type(object_keys, 0, self._page_layout(size))],
@@ -794,8 +891,8 @@ class _LMCacheStorage:
         )
         if self._remote_keys is not None:
             with self._remote_lock:
-                for key in absent:
-                    self._remote_keys.pop(key, None)
+                # A transient remote failure may look like a miss. Keep
+                # ownership for eviction and graceful cleanup in that case.
                 for key in pages:
                     if key in self._remote_keys:
                         self._remote_keys.move_to_end(key)
@@ -922,7 +1019,7 @@ class _LMCacheStorage:
                     self._remove_remote(list(self._remote_keys))
                 except Exception:
                     logger.warning(
-                        "Mooncake cleanup failed; remaining objects are subject to store eviction",
+                        "Remote LMCache cleanup failed, objects may remain in storage",
                         exc_info=True,
                     )
                 # Detach through LMCache's public lifecycle API. Controllers may
@@ -933,7 +1030,9 @@ class _LMCacheStorage:
                             descriptor.index, timeout=self._read_timeout
                         )
                     except Exception:
-                        logger.warning("Mooncake adapter drain failed", exc_info=True)
+                        logger.warning(
+                            "Remote LMCache adapter drain failed", exc_info=True
+                        )
         finally:
             self.manager.close()
         # The directory is private to this deployment/storage instance and cannot be

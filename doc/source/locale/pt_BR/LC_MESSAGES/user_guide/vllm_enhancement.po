@@ -809,3 +809,27 @@ msgstr "Para políticas de réplicas do MLX com transferência de cache pelo Xav
 #: ../../source/user_guide/vllm_enhancement.rst
 msgid "Size ``xavier_cache_bytes`` for the distinct pages of all resident prompt prefixes on the departing replica and any pages reserved by other handoffs. Each 64-token page costs ``256 * num_layers * num_kv_heads * head_dim`` bytes, even for a partial page. Limit each replica's local cache with ``prompt_cache_size`` (default 2 entries) and ``prompt_cache_bytes`` (no byte limit by default)."
 msgstr "Ao dimensionar ``xavier_cache_bytes``, conte uma única vez cada página dos prefixos de prompts ainda presentes no cache local da réplica a ser removida e inclua as páginas reservadas por outras transferências. Cada página de 64 tokens ocupa ``256 * num_layers * num_kv_heads * head_dim`` bytes, mesmo quando parcialmente preenchida. Limite o cache local de cada réplica com ``prompt_cache_size`` (2 entradas por padrão) e ``prompt_cache_bytes`` (sem limite de bytes por padrão)."
+
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid "S3, Redis, Valkey and Aerospike"
+msgstr "S3, Redis, Valkey e Aerospike"
+
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid "Choose one remote L2 backend for ordinary replicas or prefill history. In the LMCache launch example, replace the entire ``xavier_cache_backend_config`` with ``config`` below. Autoscaling still requires ``filesystem``."
+msgstr "Escolha um backend L2 remoto para réplicas comuns ou para o histórico de prefill. No exemplo de inicialização do LMCache, substitua todo o valor de ``xavier_cache_backend_config`` pela variável ``config`` definida abaixo. O escalonamento automático ainda exige ``filesystem``."
+
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid "On the Linux storage host, install ``awscrt`` and ``boto3`` for S3. Use the AWS credential chain and include the bucket in the hostname. For an HTTP endpoint, set ``disable_tls=True`` in ``s3_config``."
+msgstr "Para usar o S3, instale ``awscrt`` e ``boto3`` no host de armazenamento Linux. Use a cadeia de credenciais da AWS e inclua o nome do bucket no nome do host. Para um endpoint HTTP, defina ``disable_tls=True`` em ``s3_config``."
+
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid "Redis uses LMCache’s native ``lmcache_redis`` extension. For clusters or TLS, use ``valkey`` with ``valkey-glide-sync>=2.3.0`` and set ``cluster_mode`` or ``tls_enable``. Aerospike requires the C client and LMCache built with ``BUILD_AEROSPIKE=1``."
+msgstr "O Redis usa a extensão nativa ``lmcache_redis`` do LMCache. Para usar clusters ou TLS, escolha ``valkey`` com ``valkey-glide-sync>=2.3.0`` e defina ``cluster_mode`` ou ``tls_enable``. O Aerospike requer o cliente C e o LMCache compilado com ``BUILD_AEROSPIKE=1``."
+
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid "Keep credentials out of launch parameters. For password authentication, set the matching endpoint and credentials in the storage process environment. The endpoint must match the launch settings. Valkey authentication requires LMCache 0.5.8 or later within the supported range. For Aerospike authentication, set both the username and password."
+msgstr "Não inclua credenciais nos parâmetros de inicialização. Para autenticação por senha, defina o endpoint e as credenciais nas variáveis de ambiente do processo de armazenamento. O endpoint deve corresponder ao configurado na inicialização. A autenticação do Valkey exige uma versão compatível do LMCache a partir da 0.5.8. Para a autenticação do Aerospike, defina o nome de usuário e a senha."
+
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid "``storage_bytes`` and ``cpu_bytes`` limit the pages tracked per actor. Configure quotas and expiration on the storage service. Shutdown attempts to delete only the actor’s own objects. Relaunching creates a new namespace and cannot reuse old objects."
+msgstr "``storage_bytes`` e ``cpu_bytes`` limitam o número de páginas que cada ator monitora. Configure as cotas e a expiração no serviço de armazenamento. Ao encerrar, cada ator tenta excluir apenas os próprios objetos. Uma nova inicialização cria um novo namespace e não permite reutilizar os objetos anteriores."

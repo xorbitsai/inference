@@ -821,3 +821,27 @@ msgstr "Für MLX-Replikatrichtlinien mit Xavier-Übergabe setzen Sie ``enable_xa
 #: ../../source/user_guide/vllm_enhancement.rst
 msgid "Size ``xavier_cache_bytes`` for the distinct pages of all resident prompt prefixes on the departing replica and any pages reserved by other handoffs. Each 64-token page costs ``256 * num_layers * num_kv_heads * head_dim`` bytes, even for a partial page. Limit each replica's local cache with ``prompt_cache_size`` (default 2 entries) and ``prompt_cache_bytes`` (no byte limit by default)."
 msgstr "Bemessen Sie ``xavier_cache_bytes`` für alle Seiten der lokal gespeicherten Prompt-Präfixe des zu entfernenden Replikats sowie für die von anderen Übergaben reservierten Seiten. Zählen Sie jede Seite nur einmal. Eine Seite für 64 Tokens belegt auch bei teilweiser Nutzung ``256 * num_layers * num_kv_heads * head_dim`` Byte. Begrenzen Sie den lokalen Cache pro Replikat mit ``prompt_cache_size`` (standardmäßig 2 Einträge) und ``prompt_cache_bytes`` (standardmäßig kein Byte-Limit)."
+
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid "S3, Redis, Valkey and Aerospike"
+msgstr "S3, Redis, Valkey und Aerospike"
+
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid "Choose one remote L2 backend for ordinary replicas or prefill history. In the LMCache launch example, replace the entire ``xavier_cache_backend_config`` with ``config`` below. Autoscaling still requires ``filesystem``."
+msgstr "Wählen Sie für reguläre Replikate oder den Prefill-Verlauf ein entferntes L2-Backend. Ersetzen Sie im LMCache-Startbeispiel den gesamten Wert von ``xavier_cache_backend_config`` durch das unten definierte ``config``. Die automatische Skalierung erfordert weiterhin ``filesystem``."
+
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid "On the Linux storage host, install ``awscrt`` and ``boto3`` for S3. Use the AWS credential chain and include the bucket in the hostname. For an HTTP endpoint, set ``disable_tls=True`` in ``s3_config``."
+msgstr "Installieren Sie für S3 ``awscrt`` und ``boto3`` auf dem Linux-Speicherhost. Verwenden Sie die AWS-Anmeldeinformationskette und geben Sie den Bucket-Namen im Hostnamen an. Setzen Sie für einen HTTP-Endpunkt in ``s3_config`` die Option ``disable_tls=True``."
+
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid "Redis uses LMCache’s native ``lmcache_redis`` extension. For clusters or TLS, use ``valkey`` with ``valkey-glide-sync>=2.3.0`` and set ``cluster_mode`` or ``tls_enable``. Aerospike requires the C client and LMCache built with ``BUILD_AEROSPIKE=1``."
+msgstr "Redis verwendet die native LMCache-Erweiterung ``lmcache_redis``. Für Cluster oder TLS verwenden Sie ``valkey`` mit ``valkey-glide-sync>=2.3.0`` und setzen ``cluster_mode`` oder ``tls_enable``. Aerospike benötigt den C-Client und eine mit ``BUILD_AEROSPIKE=1`` erstellte LMCache-Version."
+
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid "Keep credentials out of launch parameters. For password authentication, set the matching endpoint and credentials in the storage process environment. The endpoint must match the launch settings. Valkey authentication requires LMCache 0.5.8 or later within the supported range. For Aerospike authentication, set both the username and password."
+msgstr "Übergeben Sie keine Anmeldedaten als Startparameter. Legen Sie bei der Passwortauthentifizierung den passenden Endpunkt und die Anmeldedaten in den Umgebungsvariablen des Speicherprozesses fest. Der Endpunkt muss mit den Starteinstellungen übereinstimmen. Für die Valkey-Authentifizierung benötigen Sie eine unterstützte LMCache-Version ab 0.5.8. Geben Sie für die Aerospike-Authentifizierung sowohl Benutzernamen als auch Passwort an."
+
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid "``storage_bytes`` and ``cpu_bytes`` limit the pages tracked per actor. Configure quotas and expiration on the storage service. Shutdown attempts to delete only the actor’s own objects. Relaunching creates a new namespace and cannot reuse old objects."
+msgstr "``storage_bytes`` und ``cpu_bytes`` begrenzen die Anzahl der Seiten, die jeder Akteur verwaltet. Konfigurieren Sie Kontingente und Ablaufzeiten im Speicherdienst. Beim Beenden versucht jeder Akteur, nur seine eigenen Objekte zu löschen. Ein Neustart erzeugt einen neuen Namensraum und kann alte Objekte nicht wiederverwenden."

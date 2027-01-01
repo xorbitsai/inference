@@ -2,9 +2,14 @@
 # Licensed under the Apache License, Version 2.0.
 # CI: linux
 
+import json
+import os
 import sys
+import time
 from collections import OrderedDict, namedtuple
+from pathlib import Path
 from types import SimpleNamespace
+from uuid import uuid4
 
 import pytest
 import torch
@@ -78,6 +83,87 @@ def test_storage_selection_preserves_filesystem_defaults():
         )
 
 
+_REMOTE_CONFIGS = {
+    "s3": dict(
+        s3_endpoint="s3://bucket.s3.us-west-2.amazonaws.com",
+        s3_region="us-west-2",
+        s3_num_io_threads=4,
+        s3_prefer_http2=False,
+    ),
+    "redis": dict(host="redis", port=6379, num_workers=2),
+    "valkey": dict(
+        startup_nodes="first:6379,second:6379",
+        cluster_mode=True,
+        tls_enable=True,
+        ttl_seconds=3600,
+    ),
+    "aerospike": dict(hosts="server:3000", namespace="cache", default_ttl_seconds=0),
+}
+
+
+def remote_options(backend, **overrides):
+    config = {
+        "l2_backend": backend,
+        "storage_bytes": 4096,
+        "cpu_bytes": 4096,
+        f"{backend}_config": {**_REMOTE_CONFIGS[backend], **overrides},
+    }
+    return config
+
+
+@pytest.mark.parametrize(
+    "backend, invalid",
+    [
+        ("s3", dict(s3_endpoint="https://host/bucket")),
+        ("s3", dict(s3_endpoint="s3://user:password@bucket.s3.host")),
+        ("s3", dict(s3_endpoint="bucket.example.com:65536")),
+        ("s3", dict(s3_region=" ")),
+        ("s3", dict(s3_num_io_threads=True)),
+        ("s3", dict(disable_tls="false")),
+        ("s3", dict(aws_secret_access_key="secret")),
+        ("redis", dict(host="redis://example")),
+        ("redis", dict(port=65536)),
+        ("redis", dict(port=False)),
+        ("redis", dict(num_workers=0)),
+        ("redis", dict(password="secret")),
+        ("valkey", dict(startup_nodes="host:6379,missing-port")),
+        ("valkey", dict(cluster_mode=False)),
+        ("valkey", dict(database_id=0)),
+        ("valkey", dict(ttl_seconds=-1)),
+        ("valkey", dict(request_timeout=float("nan"))),
+        ("valkey", dict(tls_enable=1)),
+        ("aerospike", dict(hosts="server:0")),
+        ("aerospike", dict(default_ttl_seconds=-1)),
+        ("aerospike", dict(write_timeout_ms=0)),
+        ("aerospike", dict(namespace="")),
+    ],
+)
+def test_invalid_remote_options(backend, invalid):
+    with pytest.raises(ValueError) as error:
+        normalize_cache_backend("lmcache", remote_options(backend, **invalid))
+    assert "secret" not in str(error.value)
+
+
+@pytest.mark.parametrize("backend", _REMOTE_CONFIGS)
+def test_remote_requires_one_matching_setup_and_budget(backend):
+    config = remote_options(backend)
+    for missing in ("storage_bytes", f"{backend}_config"):
+        with pytest.raises(ValueError):
+            normalize_cache_backend(
+                "lmcache", {k: v for k, v in config.items() if k != missing}
+            )
+    for invalid in (
+        dict(disk_path="/cache"),
+        dict(disk_bytes=4096),
+        dict(mooncake_config={}),
+        dict(storage_bytes=True),
+        {f"{backend}_config": {}},
+        {f"{backend}_config": {"type": "plugin"}},
+    ):
+        with pytest.raises(ValueError):
+            normalize_cache_backend("lmcache", {**config, **invalid})
+
+
 @pytest.fixture
 def storage_runtime(monkeypatch):
     """Exercise our real adapter constructor without native optional libraries."""
@@ -129,6 +215,9 @@ def storage_runtime(monkeypatch):
             assert index == 0
             self.attached = False
 
+        def delete_l1_keys(self, keys):
+            return len(keys), 0
+
         def delete(self, keys):
             self.deleted.extend(keys)
             for key in keys:
@@ -161,6 +250,24 @@ def storage_runtime(monkeypatch):
         "lmcache.lmcache_mooncake": dict(LMCacheMooncakeClient=object),
         "lmcache.lmcache_fs": dict(LMCacheFSClient=object),
     }
+    for backend, module, cls in (
+        ("redis", "resp", "RESPL2AdapterConfig"),
+        ("valkey", "valkey", "ValkeyL2AdapterConfig"),
+        ("aerospike", "aerospike", "AerospikeL2AdapterConfig"),
+        ("s3", "s3", "S3L2AdapterConfig"),
+    ):
+        modules[f"lmcache.v1.distributed.l2_adapters.{module}_l2_adapter"] = {
+            cls: SimpleNamespace(
+                from_dict=lambda opts, name=backend: config(name=name, **opts)
+            )
+        }
+    modules["lmcache.lmcache_redis"] = dict(LMCacheRedisClient=object)
+    modules["lmcache.lmcache_aerospike"] = dict(LMCacheAerospikeClient=object)
+    modules["glide_sync"] = {}
+    modules["boto3"] = {}
+    for prefix in ("RESP", "VALKEY", "AEROSPIKE"):
+        for field in ("USERNAME", "PASSWORD"):
+            monkeypatch.delenv(f"LMCACHE_{prefix}_{field}", raising=False)
     for name, attrs in modules.items():
         monkeypatch.setitem(sys.modules, name, SimpleNamespace(**attrs))
     monkeypatch.setattr(lmcache, "check_lmcache_available", lambda: None)
@@ -293,6 +400,192 @@ def test_mooncake_uses_native_l2_without_requiring_filesystem_extension(
     finally:
         second.close()
     assert not pool
+
+
+@pytest.mark.parametrize("backend", _REMOTE_CONFIGS)
+def test_remote_storage_uses_selected_adapter_and_isolates_keys(
+    storage_runtime, monkeypatch, backend
+):
+    pool, managers = storage_runtime
+    for module in ("lmcache.lmcache_fs", "lmcache.lmcache_mooncake"):
+        monkeypatch.setitem(sys.modules, module, None)
+    _, config = normalize_cache_backend("lmcache", remote_options(backend))
+    first = lmcache._LMCacheStorage(config, "first", 16)
+    second = lmcache._LMCacheStorage(config, "second", 16)
+    page = torch.arange(16, dtype=torch.uint8)
+    try:
+        adapter = managers[0].options.l2_adapter_config.args[0][0]
+        assert adapter.name == backend
+        for key, value in _REMOTE_CONFIGS[backend].items():
+            assert getattr(adapter, key) == value
+        assert first.store(1, page) and second.store(1, page + 1)
+        first.close()
+        assert list(pool) == [second._key(1)]
+        assert not managers[0].attached
+        assert torch.equal(pool[second._key(1)], page + 1)
+    finally:
+        second.close()
+    assert not pool
+
+
+def test_remote_batches_separate_page_sizes_and_drain_locked_writes(storage_runtime):
+    pool, _ = storage_runtime
+    _, config = normalize_cache_backend("lmcache", remote_options("redis"))
+    storage = lmcache._LMCacheStorage(config, "mixed", 16)
+    sizes = [16, 8]
+    attempts = []
+
+    def retire(objects):
+        attempts.append(set(objects))
+        return (1, 1) if len(attempts) == 1 else (1, 0)
+
+    storage.manager.delete_l1_keys = retire
+    try:
+        for key, size in enumerate(sizes):
+            page = torch.zeros(size, dtype=torch.uint8)
+            assert storage.store_pages([(key, [page])], page_bytes=size) == [key]
+        keys = set(pool)
+        assert len({key.model_name for key in keys}) == 2
+        assert keys == {storage._key(0), storage._key(1, 8)}
+    finally:
+        storage.close()
+    assert attempts == [keys, keys]
+    assert not pool
+
+
+def test_remote_miss_keeps_ownership_for_batched_cleanup(storage_runtime, monkeypatch):
+    pool, _ = storage_runtime
+    monkeypatch.setattr(lmcache, "_REMOTE_DELETE_BATCH", 2)
+    _, config = normalize_cache_backend(
+        "lmcache", {**remote_options("s3"), "storage_bytes": 16384}
+    )
+    storage = lmcache._LMCacheStorage(config, "test", 16)
+    manager = storage.manager
+    batches = []
+    delete = manager.delete
+
+    def record_delete(keys):
+        batches.append(len(keys))
+        delete(keys)
+
+    manager.delete = record_delete
+    empty = SimpleNamespace(get_indices_list=lambda: [])
+    manager.submit_prefetch_task = lambda spec: 1
+    manager.wait_prefetch_status = lambda handle, timeout: True
+    manager.query_prefetch_status = lambda handle: SimpleNamespace(
+        hit_cells=[empty], found_cells=[empty], l1_hit_count=0, l2_hit_count=0
+    )
+    try:
+        for key in range(5):
+            assert storage.store(key, torch.zeros(16, dtype=torch.uint8))
+        assert storage.load([1]) == ({}, {1}, 0, 0)
+    finally:
+        storage.close()
+    assert batches == [2, 2, 1] and not pool
+
+
+@pytest.mark.parametrize(
+    "backend, prefix, endpoint",
+    [
+        ("redis", "RESP", dict(HOST="redis", PORT="6379")),
+        ("valkey", "VALKEY", dict(STARTUP_NODES="first:6379,second:6379")),
+        ("aerospike", "AEROSPIKE", dict(HOSTS="server:3000")),
+    ],
+)
+def test_storage_credentials_stay_on_configured_host(
+    storage_runtime, monkeypatch, backend, prefix, endpoint
+):
+    config = remote_options(backend)
+    monkeypatch.setattr(lmcache, "version", lambda name: "0.5.8")
+    monkeypatch.setenv(f"LMCACHE_{prefix}_USERNAME", "test")
+    monkeypatch.setenv(f"LMCACHE_{prefix}_PASSWORD", "example-password")
+    for name in endpoint:
+        monkeypatch.setenv(f"LMCACHE_{prefix}_{name}", "other")
+    with pytest.raises(ValueError, match="to match LMCACHE_"):
+        lmcache._remote_adapter_config(config)
+    for name, value in endpoint.items():
+        monkeypatch.setenv(f"LMCACHE_{prefix}_{name}", value)
+    adapter = lmcache._remote_adapter_config(config)
+    if backend == "valkey":
+        assert adapter.password == "example-password"
+    assert config == remote_options(backend)
+
+
+def test_old_valkey_client_rejects_auth_only(storage_runtime, monkeypatch):
+    monkeypatch.setattr(lmcache, "version", lambda name: "0.5.7")
+    config = remote_options("valkey")
+    assert lmcache._remote_adapter_config(config).password == ""
+    monkeypatch.setenv("LMCACHE_VALKEY_STARTUP_NODES", "first:6379,second:6379")
+    monkeypatch.setenv("LMCACHE_VALKEY_PASSWORD", "example-password")
+    with pytest.raises(RuntimeError, match="Valkey authentication requires"):
+        lmcache._remote_adapter_config(config)
+
+
+@pytest.mark.parametrize(
+    "backend, module, requirement",
+    [
+        ("s3", "boto3", "boto3"),
+        ("redis", "lmcache.lmcache_redis", "lmcache_redis"),
+        ("valkey", "glide_sync", "valkey-glide-sync"),
+        ("aerospike", "lmcache.lmcache_aerospike", "BUILD_AEROSPIKE=1"),
+    ],
+)
+def test_remote_missing_dependency(
+    storage_runtime, monkeypatch, backend, module, requirement
+):
+    monkeypatch.setitem(sys.modules, module, None)
+    with pytest.raises(RuntimeError, match=requirement):
+        lmcache._remote_adapter_config(remote_options(backend))
+
+
+@pytest.mark.parametrize("backend", _REMOTE_CONFIGS)
+def test_real_remote_roundtrip_and_cleanup(backend):
+    """Point the variable at a JSON file containing the adapter's connection settings."""
+    variable = f"XINFERENCE_TEST_LMCACHE_{backend.upper()}_CONFIG"
+    path = os.environ.get(variable)
+    if not path:
+        pytest.skip(f"requires {variable} and a running service")
+    _, config = normalize_cache_backend(
+        "lmcache",
+        {
+            "l2_backend": backend,
+            f"{backend}_config": json.loads(Path(path).read_text()),
+            "cpu_bytes": 16 << 20,
+            "storage_bytes": 32 << 20,
+        },
+    )
+    namespace = f"xavier-{uuid4().hex}"
+    page = torch.arange(256 << 10, dtype=torch.uint8)
+    storage = lmcache._LMCacheStorage(config, namespace, page.numel())
+    try:
+        assert storage.store(1, page)
+        small = page[:8192]
+        assert storage.store_pages([(2, [small])], page_bytes=small.numel()) == [2]
+        keys = [storage._key(1), storage._key(2, small.numel())]
+        ((_, adapter),) = storage.manager.l2_adapters()
+        deadline = time.monotonic() + 10
+        # Queue depth alone can reach zero before the adapter submits a PUT.
+        while (
+            adapter.get_usage().total_bytes_used < page.numel() + small.numel()
+            or storage.manager.delete_l1_keys(keys)[1]
+        ):
+            assert time.monotonic() < deadline, "LMCache write did not drain"
+            time.sleep(0.05)
+        for key, expected in ((1, page), (2, small)):
+            pages, absent, l1, l2 = storage.load([key, 3], page_bytes=expected.numel())
+            assert (l1, l2) == (0, 1) and absent == {3}
+            assert torch.equal(pages[key], expected)
+    finally:
+        storage.close()
+
+    # Reopen just this test's namespace to check remote deletion.
+    probe = lmcache._LMCacheStorage(config, namespace, page.numel())
+    try:
+        for key, expected in ((1, page), (2, small)):
+            pages, absent, _, _ = probe.load([key], page_bytes=expected.numel())
+            assert not pages and absent == {key}
+    finally:
+        probe.close()
 
 
 def test_remote_eviction_bounds_ownership_and_allows_later_admission(storage_runtime):

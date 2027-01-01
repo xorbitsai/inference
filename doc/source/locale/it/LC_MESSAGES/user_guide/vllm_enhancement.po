@@ -809,3 +809,27 @@ msgstr "Per le politiche di replica MLX con passaggio della cache tramite Xavier
 #: ../../source/user_guide/vllm_enhancement.rst
 msgid "Size ``xavier_cache_bytes`` for the distinct pages of all resident prompt prefixes on the departing replica and any pages reserved by other handoffs. Each 64-token page costs ``256 * num_layers * num_kv_heads * head_dim`` bytes, even for a partial page. Limit each replica's local cache with ``prompt_cache_size`` (default 2 entries) and ``prompt_cache_bytes`` (no byte limit by default)."
 msgstr "Per dimensionare ``xavier_cache_bytes``, conta una sola volta ogni pagina dei prefissi dei prompt ancora presenti nella cache locale della replica da rimuovere e includi le pagine riservate da altri trasferimenti. Ogni pagina da 64 token occupa ``256 * num_layers * num_kv_heads * head_dim`` byte, anche se parzialmente piena. Limita la cache locale di ogni replica con ``prompt_cache_size`` (2 voci per impostazione predefinita) e ``prompt_cache_bytes`` (nessun limite di byte per impostazione predefinita)."
+
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid "S3, Redis, Valkey and Aerospike"
+msgstr "S3, Redis, Valkey e Aerospike"
+
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid "Choose one remote L2 backend for ordinary replicas or prefill history. In the LMCache launch example, replace the entire ``xavier_cache_backend_config`` with ``config`` below. Autoscaling still requires ``filesystem``."
+msgstr "Scegliere un backend L2 remoto per le repliche ordinarie o la cronologia di prefill. Nell’esempio di avvio di LMCache, sostituire l’intero valore di ``xavier_cache_backend_config`` con la variabile ``config`` definita di seguito. La scalabilità automatica richiede ancora ``filesystem``."
+
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid "On the Linux storage host, install ``awscrt`` and ``boto3`` for S3. Use the AWS credential chain and include the bucket in the hostname. For an HTTP endpoint, set ``disable_tls=True`` in ``s3_config``."
+msgstr "Per S3, installare ``awscrt`` e ``boto3`` sull’host di archiviazione Linux. Utilizzare la catena di credenziali AWS e includere il nome del bucket nel nome host. Per un endpoint HTTP, impostare ``disable_tls=True`` in ``s3_config``."
+
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid "Redis uses LMCache’s native ``lmcache_redis`` extension. For clusters or TLS, use ``valkey`` with ``valkey-glide-sync>=2.3.0`` and set ``cluster_mode`` or ``tls_enable``. Aerospike requires the C client and LMCache built with ``BUILD_AEROSPIKE=1``."
+msgstr "Redis utilizza l’estensione nativa ``lmcache_redis`` di LMCache. Per i cluster o TLS, utilizzare ``valkey`` con ``valkey-glide-sync>=2.3.0`` e impostare ``cluster_mode`` o ``tls_enable``. Aerospike richiede il client C e una versione di LMCache compilata con ``BUILD_AEROSPIKE=1``."
+
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid "Keep credentials out of launch parameters. For password authentication, set the matching endpoint and credentials in the storage process environment. The endpoint must match the launch settings. Valkey authentication requires LMCache 0.5.8 or later within the supported range. For Aerospike authentication, set both the username and password."
+msgstr "Non includere le credenziali nei parametri di avvio. Per l’autenticazione con password, impostare l’endpoint e le credenziali nelle variabili d’ambiente del processo di archiviazione. L’endpoint deve corrispondere a quello configurato all’avvio. L’autenticazione Valkey richiede una versione supportata di LMCache a partire dalla 0.5.8. Per l’autenticazione Aerospike, impostare sia il nome utente sia la password."
+
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid "``storage_bytes`` and ``cpu_bytes`` limit the pages tracked per actor. Configure quotas and expiration on the storage service. Shutdown attempts to delete only the actor’s own objects. Relaunching creates a new namespace and cannot reuse old objects."
+msgstr "``storage_bytes`` e ``cpu_bytes`` limitano il numero di pagine monitorate da ciascun attore. Configurare le quote e la scadenza nel servizio di archiviazione. Alla chiusura, ogni attore tenta di eliminare solo i propri oggetti. Al riavvio viene creato un nuovo spazio dei nomi e non è possibile riutilizzare gli oggetti precedenti."

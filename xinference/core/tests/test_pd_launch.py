@@ -1668,12 +1668,12 @@ async def test_nvidia_mlx_rejects_unsupported_launch_before_allocation(
         worker.launch_builtin_model.assert_not_awaited()
 
 
-@pytest.fixture(params=["filesystem", "mooncake"])
+@pytest.fixture(params=["filesystem", "mooncake", "s3", "redis", "valkey", "aerospike"])
 def lmcache_launch_options(request):
     options = {"cpu_bytes": 8192}
     if request.param == "filesystem":
         options.update(disk_bytes=32768, disk_path="/cache")
-    else:
+    elif request.param == "mooncake":
         options.update(
             l2_backend="mooncake",
             storage_bytes=32768,
@@ -1685,6 +1685,15 @@ def lmcache_launch_options(request):
                 "global_segment_size": "0",
             },
         )
+    else:
+        setup = {
+            "s3": dict(s3_endpoint="bucket.s3.example.com", s3_region="us-east-1"),
+            "redis": dict(host="redis", port=6379),
+            "valkey": dict(startup_nodes="valkey:6379"),
+            "aerospike": dict(hosts="aerospike:3000"),
+        }[request.param]
+        options.update(l2_backend=request.param, storage_bytes=32768)
+        options[f"{request.param}_config"] = setup
     return options
 
 
@@ -1996,7 +2005,7 @@ async def test_cross_engine_cache_rejects_invalid_launch_without_side_effects(
 @pytest.mark.parametrize("prefill", ["vLLM", "SGLang", "TRT-LLM", "MLX"])
 @pytest.mark.parametrize("decode", ["vLLM", "SGLang", "TRT-LLM", "MLX"])
 async def test_pd_history_attaches_only_to_prefill_and_cleans_up(
-    launch_runtime, prefill, decode
+    launch_runtime, prefill, decode, lmcache_launch_options
 ):
     supervisor, workers, actors, destroy = launch_runtime
     kwargs = launch_kwargs()
@@ -2010,7 +2019,7 @@ async def test_pd_history_attaches_only_to_prefill_and_cleans_up(
         kwargs["xavier_cache_bytes"] = 16384
     if (prefill, decode) != ("MLX", "MLX"):
         kwargs["xavier_gpu_cache_bytes"] = 0
-    options = {"cpu_bytes": 8192, "disk_path": "/cache", "disk_bytes": 32768}
+    options = lmcache_launch_options
     await supervisor.launch_builtin_model(
         **kwargs, xavier_cache_backend="lmcache", xavier_cache_backend_config=options
     )
