@@ -197,6 +197,85 @@ def handoff_engine(monkeypatch):
     return kv_handoff_engine
 
 
+def _attention_groups(h):
+    import torch
+    from vllm.v1.kv_cache_interface import KVCacheGroup
+
+    def spec(size):
+        return h.AttentionSpec(
+            block_size=size, num_kv_heads=1, head_size=64, dtype=torch.float16
+        )
+
+    return [
+        KVCacheGroup.from_layers(
+            {"layer": h.FullAttentionManager.layer_config(spec(32))}
+        ),
+        KVCacheGroup.from_layers(
+            {
+                "sliding": h.SlidingWindowManager.layer_config(
+                    spec(64), sliding_window=512
+                )
+            }
+        ),
+    ]
+
+
+def test_handoff_scheduler_group_geometry(handoff_engine, monkeypatch, tmp_path):
+    h = handoff_engine
+    if not h._LAYER_CONFIGS:
+        pytest.skip("Requires vLLM 0.35+ layer configs")
+    from vllm.v1.core.sched.scheduler import Scheduler
+    from vllm.v1.engine.core import EngineCore
+    from vllm.v1.kv_cache_interface import KVCacheGroup
+
+    groups = _attention_groups(h)
+    ring = h.CircularBufferManager.layer_config(groups[0].kv_cache_specs["layer"])
+    groups.append(KVCacheGroup.from_layers({"ring": ring}))
+    launch = {}
+    path = generation(tmp_path, launch, None)
+    config = SimpleNamespace(
+        additional_config=launch["additional_config"],
+        scheduler_config=SimpleNamespace(async_scheduling=False),
+        cache_config=SimpleNamespace(prefix_caching_hash_algo="sha256"),
+        parallel_config=SimpleNamespace(
+            tensor_parallel_size=2,
+            pipeline_parallel_size=2,
+            decode_context_parallel_size=1,
+        ),
+        model_config=SimpleNamespace(
+            max_model_len=4096,
+            dtype="auto",
+            hf_config=SimpleNamespace(to_json_string=lambda use_diff: "{}"),
+        ),
+        max_in_flight_tokens=128,
+        kv_transfer_config=None,
+    )
+
+    def init(self, **kwargs):
+        self.kv_cache_config = SimpleNamespace(kv_cache_groups=groups)
+        self.kv_cache_manager = SimpleNamespace(
+            block_pool=SimpleNamespace(
+                blocks=range(512), hash_block_size=32, num_hash_lookahead_tokens=0
+            ),
+            watermark_blocks=7,
+        )
+
+    monkeypatch.setattr(Scheduler, "__init__", init)
+    monkeypatch.setattr(EngineCore, "xinference_kv_overlap", None, raising=False)
+    scheduler = h.HandoffScheduler(vllm_config=config, block_size=32)
+    ready = json.loads((path / "ready.json").read_text())
+    assert ready["geometry"]["groups"] == [[32, None], [64, 512], [32, None]]
+    assert ready["geometry"]["group_types"] == [
+        "full_attention",
+        "sliding_window",
+        "circular_buffer",
+    ]
+    assert ready["geometry"]["private_groups"] == [2]
+    assert scheduler._group_capacities == (128, 11, 1)
+    assert ready["minimum"] == scheduler.partition.minimum == 128 + 11 + 1 + 7
+    assert ready["ranks"] == 4
+
+
 @pytest.mark.parametrize("asynchronous", [True, False])
 def test_handoff_uses_resolved_scheduler(
     handoff_engine, monkeypatch, tmp_path, asynchronous
@@ -922,6 +1001,11 @@ def test_flashinfer_warmup_preserves_all_pages(
         kernel_block_sizes=[16, 16],
         kv_caches_by_layer={"layer": cache, "sliding": sliding},
     )
+
+    if handoff_engine._LAYER_CONFIGS:
+        worker.model_runner.kv_cache_config.kv_cache_groups = _attention_groups(
+            handoff_engine
+        )
 
     def warmup(self):
         tables.append_block_ids(0, ([1, 2], [1, 2]), overwrite=True)

@@ -1128,11 +1128,12 @@ def test_cpu_snapshots_store_full_and_sliding_groups(
     if vllm.__version__.split("+")[0] not in ("0.35.0", "0.36.0"):
         pytest.skip("Requires vLLM 0.35/0.36 KV cache groups")
     from vllm.distributed.kv_transfer.kv_connector.v1.base import KVConnectorRole
+    from vllm.v1.core.kv_cache_manager import KVCacheManager
     from vllm.v1.core.single_type_kv_cache_manager import (
         FullAttentionManager,
         SlidingWindowManager,
     )
-    from vllm.v1.kv_cache_interface import AttentionSpec, KVCacheGroup
+    from vllm.v1.kv_cache_interface import AttentionSpec, KVCacheConfig, KVCacheGroup
 
     from ..v1_connector import XavierConnector, XavierConnectorMetadata
 
@@ -1147,7 +1148,7 @@ def test_cpu_snapshots_store_full_and_sliding_groups(
         KVCacheGroup.from_layers({"full": full}),
         KVCacheGroup.from_layers({"window": window}),
     ]
-    caches = SimpleNamespace(num_blocks=8, kv_cache_groups=groups)
+    caches = KVCacheConfig(num_blocks=128, kv_cache_tensors=[], kv_cache_groups=groups)
     if full_size != window_size:
         for role in (KVConnectorRole.SCHEDULER, KVConnectorRole.WORKER):
             with pytest.raises(ValueError, match=r"one block size.*\[16, 32\]"):
@@ -1161,6 +1162,109 @@ def test_cpu_snapshots_store_full_and_sliding_groups(
         instance._add_store_request(meta, "r", tokens, [[1, 2], [3, 4]])
         (store,) = meta.store_requests
         assert store.block_ids_by_group == [[1, 2], [3, 4]]
+
+        # Let vLLM evict a window block between prefill chunks. The delta
+        # names only new blocks, so the old allocation still looks valid.
+        manager = KVCacheManager(
+            caches,
+            max_model_len=1024,
+            scheduler_block_size=full_size,
+            hash_block_size=full_size,
+        )
+        instance.bind_kv_cache_manager(manager)
+        first = 512 + full_size
+        tokens = list(range(first + full_size + 1))
+        allocate = manager.coordinator.allocate_new_blocks
+        allocate("long", first, first)
+        instance._chunked_prefill["long"] = (
+            list(manager.get_block_ids("long")),
+            tokens,
+        )
+        manager.remove_skipped_blocks("long", first)
+        delta = allocate("long", len(tokens), len(tokens))
+        current = manager.get_block_ids("long")
+        assert current[1][0] == 0
+        step = SimpleNamespace(
+            scheduled_new_reqs=[],
+            num_scheduled_tokens={"long": len(tokens) - first},
+            scheduled_cached_reqs=SimpleNamespace(
+                req_ids=["long"],
+                num_computed_tokens=[first],
+                new_block_ids=[tuple([b.block_id for b in group] for group in delta)],
+            ),
+        )
+        meta = XavierConnectorMetadata()
+        instance._build_store_meta(step, meta)
+        (remaining,) = meta.store_requests
+        assert remaining.block_ids_by_group == [ids[1:-1] for ids in current]
+        hashes = instance._build_xavier_hashes(tokens[:-1])
+        assert remaining.block_hashes == [key for key, _ in hashes[1:]]
+
+        # The shorter prompt needs a real first window block. It must miss.
+        instance._query_remote_blocks = AsyncMock(
+            side_effect=lambda req, keys: {
+                2: {(k, 7, pos) for k, pos in keys if k in remaining.block_hashes}
+            }
+        )
+        short = SimpleNamespace(
+            request_id="short", prompt_token_ids=tokens[: full_size + 1]
+        )
+        assert instance.get_num_new_matched_tokens(short, 0) == (0, False)
+        instance._query_remote_blocks.assert_awaited_once()
+        assert not instance._requests_need_load
+    finally:
+        instance.shutdown()
+
+
+def test_window_snapshots_keep_logical_positions_across_eviction(
+    connector_module, shared_config, monkeypatch
+):
+    monkeypatch.setattr(
+        connector_module.KVConnectorBase_V1,
+        "has_pending_push_work",
+        lambda self: False,
+        raising=False,
+    )
+    shared_config.parallel_config.tensor_parallel_size = 2
+    window = _spec()
+    window.sliding_window = 16
+    caches = _groups((["full"], _spec()), (["window"], window))
+    instance = connector_module.XavierConnector(shared_config, None, caches)
+    try:
+        tokens = list(range(49))
+        hashes = [key for key, _ in instance._build_xavier_hashes(tokens[:-1])]
+        meta = connector_module.XavierConnectorMetadata()
+        instance._add_store_request(meta, "r", tokens, [[1, 2, 3], [0, 5, 6]])
+        (store,) = meta.store_requests
+        assert store.block_hashes == hashes[1:]
+        assert store.block_ids_by_group == [[2, 3], [5, 6]]
+        # One more window position expired during decoding. The drain
+        # indexes the original hashes and the current allocation together.
+        request = SimpleNamespace(request_id="r", num_computed_tokens=48)
+        drain = instance._shard_drain_request(request, ([1, 2, 3], [0, 0, 6]))
+        assert drain == connector_module.XavierStoreRequest(
+            "r", [3], hashes[2:], [[3], [6]]
+        )
+        meta = connector_module.XavierConnectorMetadata()
+        instance._add_store_request(meta, "r", tokens, [[1, 2, 3], [0, 0, 0]])
+        assert not meta.store_requests
+        assert instance._shard_drain_request(request, ([1, 2, 3], [0, 0, 0])) is None
+
+        # Workers must never gather the null row, even with unfiltered metadata.
+        unsafe = connector_module.XavierStoreRequest(
+            "r", [1, 2, 3], hashes, [[1, 2, 3], [0, 5, 6]]
+        )
+        rows = {name: torch.arange(8).view(8, 1) for name in ("full", "window")}
+        instance._registered_kv_caches = rows
+        (batch,) = instance._cpu_export_batches([unsafe])
+        assert [
+            (name, keys, data.flatten().tolist()) for name, keys, data in batch[0]
+        ] == [("full", hashes[1:], [2, 3]), ("window", hashes[1:], [5, 6])]
+        instance._shard_rows = SimpleNamespace(caches=rows, row_bytes=16)
+        assert instance._shard_row_sources([unsafe], 1024) == (
+            hashes[1:],
+            {"full": [2, 3], "window": [5, 6]},
+        )
     finally:
         instance.shutdown()
 
