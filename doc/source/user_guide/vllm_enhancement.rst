@@ -77,7 +77,9 @@ model requirements and GPU history settings.
 
 .. versionchanged:: v4.3.0
 
-   Ordinary replicas that share CPU snapshots (``xavier_cache_bytes`` unset) can span several GPUs with tensor parallelism and serve multimodal models. Give every replica the same ``tensor_parallel_size`` and ``n_gpu``. Each TP rank stores and loads its own shard of a block; a block is shared once all of its shards are stored. Blocks that cover image placeholders are keyed by the image content. Only the cache groups that vLLM itself reuses for prefix hits are shared; vLLM rebuilds per-request state such as sliding windows. These cache groups must use one block size, so models that mix block sizes are rejected with TP>1 or multimodal inputs.
+   Ordinary replicas that share CPU snapshots (``xavier_cache_bytes`` unset) can span several GPUs with tensor parallelism and serve multimodal models. Give every replica the same ``tensor_parallel_size`` and ``n_gpu``. Each TP rank stores and loads its own shard of a block; a block is shared once all of its shards are stored. Blocks that cover image placeholders are keyed by the image content. Only the cache groups that vLLM itself reuses for prefix hits are shared. Shared groups must use the same block size when TP or PP exceeds one or inputs are multimodal. On vLLM 0.35 and 0.36, this rule also applies to single-GPU text models with prefix-cacheable sliding windows.
+
+   On vLLM 0.35 and 0.36, prefix-cacheable sliding windows require Xavier CPU snapshots on ordinary replicas (``hybrid`` role). Omit ``xavier_gpu_cache_bytes``. You can also set it to ``0`` for a single replica or when TP or PP exceeds 1. Xavier rejects P/D roles, positive GPU budgets and ``0`` on multiple unsharded replicas at launch.
 
    With vLLM >= ``0.34.0``, ordinary TP replicas with PP=1 can load resident peer GPU blocks through NIXL when ``xavier_gpu_cache_bytes`` is omitted, with CPU fallback. A positive ``xavier_gpu_cache_bytes`` retains independent GPU history and supports pipeline parallelism; its budget is divided across TP and PP ranks. NIXL requires Linux, NVIDIA GPUs and ``xoscar[nixl]>=0.11.1`` in worker and model environments. Reserve additional memory for transfer buffers and CUDA contexts.
 
@@ -173,6 +175,10 @@ MLX replicas
 MLX Xavier requires Apple silicon and ``mlx-lm>=0.31.2``. It supports unquantized, full-attention Qwen2, Qwen3 and Llama text models with one worker per replica. Weights and KV cache use FP16. Quantized weights or KV cache, rotating caches, hybrid attention, multimodal inputs, LoRA and speculative decoding are unsupported.
 
 ``xavier_cache_bytes`` bounds the shared CPU cache (default: 512 MiB). Each replica also owns its model and Metal KV cache. Ordinary replicas compute locally on a miss or unavailable storage; incompatible deployments cannot share pages. Returned usage reports reused tokens in ``prompt_tokens_details.cached_tokens``. Explicit prefill/decode roles enable MLX Xavier P/D automatically. For cross-engine reuse, use :ref:`xavier-cross-engine-sharing`.
+
+For MLX replica policies with Xavier handoff, use ``enable_xavier=True`` and native storage. Before removing a replica, Xavier reserves space in the shared CPU cache for all prefixes still in its local prompt cache and copies missing pages. Surviving and new replicas can reuse matching prefixes on demand. If capacity is insufficient or the transfer fails, the replica keeps serving. MLX handoff during scale-in does not support LMCache or P/D.
+
+Size ``xavier_cache_bytes`` for the distinct pages of all resident prompt prefixes on the departing replica and any pages reserved by other handoffs. Each 64-token page costs ``256 * num_layers * num_kv_heads * head_dim`` bytes, even for a partial page. Limit each replica's local cache with ``prompt_cache_size`` (default 2 entries) and ``prompt_cache_bytes`` (no byte limit by default).
 
 .. _xavier-cross-engine-sharing:
 

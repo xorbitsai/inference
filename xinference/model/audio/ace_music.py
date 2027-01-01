@@ -26,10 +26,9 @@ from typing import Any, AsyncGenerator, Optional
 
 from ...core.exceptions import InvalidModelRequestError
 from .ace_music_cache import lm_directory
+from .music_stream import MUSIC_CODECS
+from .music_stream import MusicStreamEncoder as _Encoder
 from .native_async import settle_request
-
-_RATE = 48000
-_CODECS = {"wav": "pcm_s16le", "flac": "flac", "mp3": "libmp3lame"}
 
 
 def _flag(name: str, value: Any) -> bool:
@@ -114,61 +113,6 @@ def _options(input: str, stream: bool, kwargs: dict) -> dict:
     if options.get("cfg_scale", 1.0) != 1.0:
         raise ValueError("ACE-Music-V1-Flash requires cfg_scale=1.0")
     return options
-
-
-class _AudioSink:
-    """Non-seekable FFmpeg output. Each drain continues the same container."""
-
-    def __init__(self) -> None:
-        self.data = bytearray()
-
-    def write(self, data: bytes) -> int:
-        self.data.extend(data)
-        return len(data)
-
-    def drain(self) -> bytes:
-        data = bytes(self.data)
-        self.data.clear()
-        return data
-
-
-class _Encoder:
-    def __init__(self, fmt: str):
-        self.output = None
-        self.sink = _AudioSink()
-        if fmt != "pcm":
-            import av
-
-            self.output = av.open(
-                self.sink, "w", format=fmt, options={"flush_packets": "1"}
-            )
-            self.stream = self.output.add_stream(_CODECS[fmt], rate=_RATE)
-            self.stream.layout = "stereo"
-            if fmt == "mp3":
-                self.stream.bit_rate = 320000
-
-    def encode(self, audio) -> bytes:
-        import numpy as np
-
-        if not np.isfinite(audio).all():
-            raise RuntimeError("Non-finite decoder PCM")
-        pcm = np.rint(audio * 32768).clip(-32768, 32767).astype("<i2")
-        if self.output is None:
-            return pcm.tobytes()
-        import av
-
-        frame = av.AudioFrame.from_ndarray(
-            pcm.reshape(1, -1), format="s16", layout="stereo"
-        )
-        frame.sample_rate = _RATE
-        self.output.mux(self.stream.encode(frame))
-        return self.sink.drain()
-
-    def finish(self) -> bytes:
-        if self.output is not None:
-            self.output.mux(self.stream.encode(None))
-            self.output.close()
-        return self.sink.drain()
 
 
 class AceMusicModel:
@@ -308,7 +252,7 @@ class AceMusicModel:
                 "Describe vocals in instruct and use speed=1.0"
             )
         fmt = (response_format or "wav").lower()
-        if fmt not in (*_CODECS, "pcm"):
+        if fmt not in (*MUSIC_CODECS, "pcm"):
             raise InvalidModelRequestError("Choose wav, flac, mp3 or pcm")
         try:
             options = _options(input, stream, kwargs)
@@ -427,5 +371,5 @@ class AceMusicModel:
                         yield tail
                     return
         finally:
-            if encoder is not None and encoder.output is not None:
-                encoder.output.close()
+            if encoder is not None:
+                encoder.close()
