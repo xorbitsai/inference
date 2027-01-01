@@ -40,6 +40,8 @@ def _client(api):
 @pytest.fixture
 def api(monkeypatch, tmp_path):
     monkeypatch.setenv("XINFERENCE_AUTH_ADVANCED", "false")
+    # Serving the API in-process must not unregister worker metrics for later tests.
+    monkeypatch.setenv("XINFERENCE_DISABLE_METRICS", "1")
     monkeypatch.setattr(restful_api, "XINFERENCE_HOME", str(tmp_path), raising=False)
     api = restful_api.RESTfulAPI("127.0.0.1:1", "127.0.0.1", 0)
     api.serve(server_factory=_DummyServer)
