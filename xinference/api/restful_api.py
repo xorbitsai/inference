@@ -4748,7 +4748,7 @@ class RESTfulAPI(CancelMixin):
                 request_id,
                 error_type="invalid_request_error",
             )
-        if kind == "multimodal_limit_exceeded":
+        if kind in ("multimodal_limit_exceeded", "invalid_model_request"):
             message = error.get("message")
             if not isinstance(message, str):
                 message = INVALID_MULTIMODAL_INPUT_DETAIL
@@ -8345,8 +8345,20 @@ class RESTfulAPI(CancelMixin):
                     media_counts,
                 )
 
+        from ..model.llm.tool_controls import is_forced_tool_choice
+
+        hy4_sglang = (
+            (model_family or desc.get("model_name")) == "Hy4"
+            and (desc.get("model_engine") or "").lower() == "sglang"
+            and (
+                is_forced_tool_choice(kwargs)
+                or (kwargs.get("response_format") or {}).get("type")
+                in ("json_object", "json_schema")
+            )
+        )
         if (
-            self._needs_vllm_forced_tool_preflight(desc, kwargs, is_vllm_backend)
+            hy4_sglang
+            or self._needs_vllm_forced_tool_preflight(desc, kwargs, is_vllm_backend)
             or (
                 controls_requested
                 and (kwargs.get("chat_template_kwargs") or {}).get("thinking_budget")
@@ -8354,16 +8366,29 @@ class RESTfulAPI(CancelMixin):
             )
             or (
                 self._is_vllm_reasoning_backend(desc, is_vllm_backend)
-                and ChatModelMixin.get_deepseek_v41_json_thinking_context(
+                and ChatModelMixin.get_json_schema_thinking_context(
                     kwargs, model_family
                 )
                 is not None
             )
         ):
             try:
+                preflight_config = kwargs
+                if hy4_sglang:
+                    # Only an assistant continuation can override the template default.
+                    assistant = (
+                        messages[-1]
+                        if messages and messages[-1].get("role") == "assistant"
+                        else None
+                    )
+                    preflight_config = {**kwargs, "_hy4_preflight_assistant": assistant}
                 prepared = self._load_reasoning_preflight(
-                    await model.prepare_reasoning_request(kwargs, **reservation_options)
+                    await model.prepare_reasoning_request(
+                        preflight_config, **reservation_options
+                    )
                 )
+                if hy4_sglang:
+                    prepared.pop("_hy4_preflight_assistant", None)
                 if "error" in prepared:
                     error = prepared["error"]
                     raise InferenceRequestRejected(
