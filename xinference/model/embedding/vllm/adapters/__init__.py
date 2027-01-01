@@ -21,6 +21,7 @@ from ...ovis_vl import is_ovis_vl_model
 from ...wemm import is_wemm_model
 from .base import EngineMatch, VLLMEmbeddingAdapter
 from .gemma import EmbeddingGemma2Adapter
+from .jina import JinaOmniAdapter
 from .openembed import OpenEmbedAdapter
 from .ovis import OvisVLAdapter
 from .qwen import Qwen3EmbeddingAdapter, Qwen3VLEmbeddingAdapter
@@ -28,6 +29,11 @@ from .wemm import WeMMAdapter
 
 _ADAPTERS: Tuple[Tuple[Callable[[str], bool], Type[VLLMEmbeddingAdapter]], ...] = (
     (lambda name: name == EMBEDDING_GEMMA2_NAME, EmbeddingGemma2Adapter),
+    (
+        lambda name: name
+        in {"jina-embeddings-v5.1-omni-nano", "jina-embeddings-v5.1-omni-small"},
+        JinaOmniAdapter,
+    ),
     (is_openembed_model, OpenEmbedAdapter),
     (is_ovis_vl_model, OvisVLAdapter),
     (is_wemm_model, WeMMAdapter),

@@ -1,0 +1,73 @@
+# GroovaMusic translations for Xinference.
+# This file is distributed under the same license as the Xinference package.
+msgid ""
+msgstr ""
+"Project-Id-Version: Xinference\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2027-01-01 07:44+0800\n"
+"PO-Revision-Date: 2027-01-01 07:44+0800\n"
+"Last-Translator: Xinference contributors\n"
+"Language: es\n"
+"Language-Team: es\n"
+"Plural-Forms: nplurals=3; plural=(n == 1 ? 0 : n != 0 && n % 1000000 == 0 ? "
+"1 : 2);\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=utf-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Generated-By: Babel 2.19.0\n"
+
+#: ../../source/models/builtin/audio/groovamusic.rst:5
+msgid "GroovaMusic"
+msgstr "GroovaMusic"
+
+#: ../../source/models/builtin/audio/groovamusic.rst:7
+msgid "**Model Name:** GroovaMusic"
+msgstr "**Nombre del modelo:** GroovaMusic"
+
+#: ../../source/models/builtin/audio/groovamusic.rst:8
+msgid "**Model Family:** groovamusic"
+msgstr "**Familia de modelos:** groovamusic"
+
+#: ../../source/models/builtin/audio/groovamusic.rst:9
+msgid "**Abilities:** ['text2music']"
+msgstr "**Capacidades:** ['text2music']"
+
+#: ../../source/models/builtin/audio/groovamusic.rst:10
+msgid "**Multilingual:** True"
+msgstr "**Multilingüe:** Sí"
+
+#: ../../source/models/builtin/audio/groovamusic.rst:13
+msgid "Specifications"
+msgstr "Especificaciones"
+
+#: ../../source/models/builtin/audio/groovamusic.rst:15
+msgid "**PyTorch model ID:** inclusionAI/GroovaMusic"
+msgstr "**ID del modelo para PyTorch:** inclusionAI/GroovaMusic"
+
+#: ../../source/models/builtin/audio/groovamusic.rst:16
+msgid "**SGLang model ID:** inclusionAI/GroovaMusic"
+msgstr "**ID del modelo para SGLang:** inclusionAI/GroovaMusic"
+
+#: ../../source/models/builtin/audio/groovamusic.rst:20
+msgid ""
+"For non-commercial academic research only. See :ref:`GroovaMusic license and"
+" usage <groovamusic_speech>`."
+msgstr ""
+"Solo para investigación académica sin fines comerciales. Consulte "
+":ref:`Licencia y uso de GroovaMusic <groovamusic_speech>`."
+
+#: ../../source/models/builtin/audio/groovamusic.rst:22
+msgid "Execute the following command to launch the model::"
+msgstr "Ejecute el siguiente comando para iniciar el modelo::"
+
+#: ../../source/models/builtin/audio/groovamusic.rst:27
+msgid "Available engines"
+msgstr "Motores disponibles"
+
+#: ../../source/models/builtin/audio/groovamusic.rst:29
+msgid "``PyTorch``"
+msgstr "``PyTorch``"
+
+#: ../../source/models/builtin/audio/groovamusic.rst:30
+msgid "``SGLang``"
+msgstr "``SGLang``"

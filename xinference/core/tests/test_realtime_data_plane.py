@@ -343,7 +343,9 @@ async def test_file_stream_retains_inference_lease(asynchronous, outcome):
     @request_limit
     async def file_request(self):
         return await self._call_wrapper_json(
-            async_stream if asynchronous else sync_stream, request_id="file-stream"
+            async_stream if asynchronous else sync_stream,
+            request_id="file-stream",
+            inference_execution_handle="exec-handle",
         )
 
     stream = await asyncio.create_task(file_request(actor))
@@ -356,6 +358,20 @@ async def test_file_stream_retains_inference_lease(asynchronous, outcome):
         with pytest.raises(RuntimeError, match="Rate limit"):
             await file_request(actor)
         if outcome == "cancel":
+            assert (
+                await actor.abort_request(
+                    "file-stream", block_duration=0, execution_handle="wrong-handle"
+                )
+                == "NO_OP"
+            )
+            assert actor._lock.locked()
+            assert not finished.is_set()
+            assert (
+                await actor.abort_request(
+                    "file-stream", block_duration=0, execution_handle="exec-handle"
+                )
+                == "DONE"
+            )
             for _ in range(3):
                 assert await actor.abort_request("file-stream") == "DONE"
         if outcome == "handler_cancel":

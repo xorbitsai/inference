@@ -426,6 +426,7 @@ class FakeModel:
         self.calls = []
         self.released = 0
         self.abort_request = AsyncMock(return_value="DONE")
+        self.is_vllm_backend = AsyncMock(return_value=False)
 
     async def chat(self, messages, kwargs, raw_params=None, request_id=None):
         self.calls.append((messages, kwargs, raw_params))
@@ -754,7 +755,14 @@ async def test_reject_ambiguous_tool_names(responses_effort, reverse):
 
 
 def test_custom_input_given_as_json_string_and_item_reference():
-    req = parse_responses_request({"model": "m", "input": "x", "tools": CODEX_TOOLS})
+    req = parse_responses_request(
+        {
+            "model": "m",
+            "input": "x",
+            "tools": CODEX_TOOLS,
+            "tool_choice": {"type": "custom", "name": "apply_patch"},
+        }
+    )
     response = chat_to_response(
         {
             "choices": [
@@ -1537,6 +1545,57 @@ async def test_responses_stream_lifecycle(monkeypatch, phase, stall_abort):
             pass
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("disconnect", [True, False])
+async def test_non_stream_disconnect_aborts_vllm_generation(monkeypatch, disconnect):
+    model = FakeModel()
+    model.is_vllm_backend = AsyncMock(return_value=True)
+    reply, started, release = model.chat, asyncio.Event(), asyncio.Event()
+
+    async def generate(*args, **kwargs):
+        started.set()
+        await release.wait()
+        return await reply(*args, **kwargs)
+
+    model.chat = AsyncMock(side_effect=generate)
+    if not disconnect:
+        release.set()
+    app = _make_app(monkeypatch, model)
+    body = json.dumps({"model": "m", "input": "ping"}).encode()
+    requests = [{"type": "http.request", "body": body, "more_body": False}]
+    sent = []
+
+    async def receive():
+        if requests:
+            return requests.pop()
+        await started.wait()
+        if not disconnect:
+            await asyncio.Event().wait()
+        return {"type": "http.disconnect"}
+
+    async def send(message):
+        sent.append(message)
+
+    scope = {
+        "type": "http",
+        "method": "POST",
+        "path": "/v1/responses",
+        "query_string": b"",
+        "headers": [(b"x-request-id", b"external")],
+    }
+    await asyncio.wait_for(app(scope, receive, send), 5)
+    if disconnect:
+        assert sent[0]["status"] == 499
+        request_id = model.chat.await_args.kwargs["request_id"]
+        assert request_id and request_id != "external"
+        model.abort_request.assert_awaited_once_with(request_id)
+    else:
+        assert sent[0]["status"] == 200
+        payload = json.loads(sent[1]["body"])
+        assert payload["output"][0]["content"][0]["text"] == "pong"
+        model.abort_request.assert_not_awaited()
+
+
 def test_malformed_tools_and_history_items():
     with pytest.raises(ResponsesProtocolError) as exc:
         parse_responses_request({"model": "m", "input": "x", "tools": {"a": 1}})
@@ -1630,6 +1689,15 @@ def test_image_tool_outputs_reach_the_model():
     [
         (None, "required"),
         ([], {"type": "function", "name": "call_control"}),
+        (CODEX_TOOLS, {"type": "custom", "name": "shell"}),
+        (
+            CODEX_TOOLS,
+            {
+                "type": "allowed_tools",
+                "mode": "auto",
+                "tools": [{"type": "function", "name": "apply_patch"}],
+            },
+        ),
         ([{"type": "web_search"}], {"type": "web_search"}),
         (
             [{"type": "web_search"}],
@@ -1641,7 +1709,7 @@ def test_image_tool_outputs_reach_the_model():
         ),
     ],
 )
-async def test_reject_tool_choice_without_callable_tools(
+async def test_reject_tool_choice_without_matching_tools(
     responses_effort, stream, tools, choice
 ):
     post, model, _ = responses_effort

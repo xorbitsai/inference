@@ -1068,7 +1068,233 @@ def test_single_worker_layer_names_are_unchanged(connector):
     assert connector._shard_args() == ()
 
 
-def test_only_prefix_cacheable_groups_are_shared(connector_module, shared_config):
+def _sliding_group(extra_retained_tokens=0):
+    window = _spec()
+    window.manager_cls = type("SlidingWindowManager", (), {})
+    window.manager_config = SimpleNamespace(
+        params=SimpleNamespace(extra_retained_tokens=extra_retained_tokens)
+    )
+    return window
+
+
+def test_sliding_snapshots_reject_extra_retained_tokens(
+    connector_module, shared_config
+):
+    window = _sliding_group(extra_retained_tokens=1)
+    caches = SimpleNamespace(num_blocks=8, kv_cache_groups=[window])
+    with pytest.raises(ValueError, match="extra_retained_tokens"):
+        connector_module.XavierConnector(shared_config, None, caches)
+
+
+@pytest.mark.parametrize(
+    "role,gpu_bytes,world_size,tp,pp,allowed",
+    [
+        ("hybrid", None, 3, 1, 1, True),
+        ("hybrid", 0, 2, 1, 1, True),
+        ("hybrid", 0, 3, 2, 1, True),
+        ("hybrid", 0, 3, 1, 2, True),
+        ("hybrid", 0, 3, 1, 1, False),
+        ("hybrid", 1024, 2, 2, 1, False),
+        ("prefill", None, 3, 1, 1, False),
+        ("decode", None, 3, 1, 1, False),
+    ],
+)
+def test_cacheable_sliding_group_requires_cpu_snapshots(
+    connector_module, shared_config, role, gpu_bytes, world_size, tp, pp, allowed
+):
+    shared_config.parallel_config.tensor_parallel_size = tp
+    shared_config.parallel_config.pipeline_parallel_size = pp
+    shared_config.kv_transfer_config.get_from_extra_config = lambda *a: {
+        "rank": 1,
+        "world_size": world_size,
+        "role": role,
+        "gpu_cache_bytes": gpu_bytes,
+    }
+    caches = SimpleNamespace(num_blocks=8, kv_cache_groups=[_sliding_group()])
+    if not allowed:
+        with pytest.raises(ValueError, match="omit xavier_gpu_cache_bytes"):
+            connector_module.XavierConnector(shared_config, None, caches)
+        return
+    instance = connector_module.XavierConnector(shared_config, None, caches)
+    try:
+        assert instance._shared_snapshots and instance._gpu_budget is None
+    finally:
+        instance.shutdown()
+
+
+def test_single_gpu_sliding_snapshots_require_one_block_size(
+    connector_module, shared_config
+):
+    full = _spec(block_size=32)
+    full.manager_cls = type("FullAttentionManager", (), {})
+    caches = SimpleNamespace(num_blocks=8, kv_cache_groups=[full, _sliding_group()])
+    with pytest.raises(ValueError, match=r"one block size.*\[16, 32\]"):
+        connector_module.XavierConnector(shared_config, None, caches)
+
+
+@pytest.mark.parametrize(
+    "tp,full_size,window_size,extra_retained_tokens",
+    [(2, 16, 16, 0), (1, 32, 32, 0), (1, 32, 16, 0), (1, 16, 16, 1)],
+)
+def test_cpu_snapshots_store_full_and_sliding_groups(
+    shared_config, tp, full_size, window_size, extra_retained_tokens
+):
+    vllm = pytest.importorskip("vllm")
+    if vllm.__version__.split("+")[0] not in ("0.35.0", "0.36.0"):
+        pytest.skip("Requires vLLM 0.35/0.36 KV cache groups")
+    from vllm.distributed.kv_transfer.kv_connector.v1.base import KVConnectorRole
+    from vllm.v1.core.kv_cache_manager import KVCacheManager
+    from vllm.v1.core.single_type_kv_cache_manager import (
+        FullAttentionManager,
+        SlidingWindowManager,
+    )
+    from vllm.v1.kv_cache_interface import AttentionSpec, KVCacheConfig, KVCacheGroup
+
+    from ..v1_connector import XavierConnector, XavierConnectorMetadata
+
+    shared_config.parallel_config.tensor_parallel_size = tp
+    shared_config.model_config.architecture = "Gemma3ForCausalLM"
+    spec = AttentionSpec(
+        block_size=window_size, num_kv_heads=1, head_size=64, dtype=torch.float16
+    )
+    full = FullAttentionManager.layer_config(replace(spec, block_size=full_size))
+    window = SlidingWindowManager.layer_config(
+        spec, sliding_window=512, extra_retained_tokens=extra_retained_tokens
+    )
+    groups = [
+        KVCacheGroup.from_layers({"full": full}),
+        KVCacheGroup.from_layers({"window": window}),
+    ]
+    caches = KVCacheConfig(num_blocks=128, kv_cache_tensors=[], kv_cache_groups=groups)
+    if extra_retained_tokens:
+        assert groups[1].prefix_cacheable
+        with pytest.raises(ValueError, match="extra_retained_tokens"):
+            XavierConnector(shared_config, KVConnectorRole.SCHEDULER, caches)
+        return
+    if full_size != window_size:
+        for role in (KVConnectorRole.SCHEDULER, KVConnectorRole.WORKER):
+            with pytest.raises(ValueError, match=r"one block size.*\[16, 32\]"):
+                XavierConnector(shared_config, role, caches)
+        return
+    instance = XavierConnector(shared_config, KVConnectorRole.SCHEDULER, caches)
+    try:
+        assert instance._block_size == full_size
+        meta = XavierConnectorMetadata()
+        tokens = list(range(2 * full_size + 1))
+        instance._add_store_request(meta, "r", tokens, [[1, 2], [3, 4]])
+        (store,) = meta.store_requests
+        assert store.block_ids_by_group == [[1, 2], [3, 4]]
+
+        # Let vLLM evict a window block between prefill chunks. The delta
+        # names only new blocks, so the old allocation still looks valid.
+        manager = KVCacheManager(
+            caches,
+            max_model_len=1024,
+            scheduler_block_size=full_size,
+            hash_block_size=full_size,
+        )
+        instance.bind_kv_cache_manager(manager)
+        first = 512 + full_size
+        tokens = list(range(first + full_size + 1))
+        allocate = manager.coordinator.allocate_new_blocks
+        allocate("long", first, first)
+        instance._chunked_prefill["long"] = (
+            list(manager.get_block_ids("long")),
+            tokens,
+        )
+        manager.remove_skipped_blocks("long", first)
+        delta = allocate("long", len(tokens), len(tokens))
+        current = manager.get_block_ids("long")
+        assert current[1][0] == 0
+        step = SimpleNamespace(
+            scheduled_new_reqs=[],
+            num_scheduled_tokens={"long": len(tokens) - first},
+            scheduled_cached_reqs=SimpleNamespace(
+                req_ids=["long"],
+                num_computed_tokens=[first],
+                new_block_ids=[tuple([b.block_id for b in group] for group in delta)],
+            ),
+        )
+        meta = XavierConnectorMetadata()
+        instance._build_store_meta(step, meta)
+        (remaining,) = meta.store_requests
+        assert remaining.block_ids_by_group == [ids[1:-1] for ids in current]
+        hashes = instance._build_xavier_hashes(tokens[:-1])
+        assert remaining.block_hashes == [key for key, _ in hashes[1:]]
+
+        # The shorter prompt needs a real first window block. It must miss.
+        instance._query_remote_blocks = AsyncMock(
+            side_effect=lambda req, keys: {
+                2: {(k, 7, pos) for k, pos in keys if k in remaining.block_hashes}
+            }
+        )
+        short = SimpleNamespace(
+            request_id="short", prompt_token_ids=tokens[: full_size + 1]
+        )
+        assert instance.get_num_new_matched_tokens(short, 0) == (0, False)
+        instance._query_remote_blocks.assert_awaited_once()
+        assert not instance._requests_need_load
+    finally:
+        instance.shutdown()
+
+
+def test_window_snapshots_keep_logical_positions_across_eviction(
+    connector_module, shared_config, monkeypatch
+):
+    monkeypatch.setattr(
+        connector_module.KVConnectorBase_V1,
+        "has_pending_push_work",
+        lambda self: False,
+        raising=False,
+    )
+    shared_config.parallel_config.tensor_parallel_size = 2
+    window = _spec()
+    window.sliding_window = 16
+    caches = _groups((["full"], _spec()), (["window"], window))
+    instance = connector_module.XavierConnector(shared_config, None, caches)
+    try:
+        tokens = list(range(49))
+        hashes = [key for key, _ in instance._build_xavier_hashes(tokens[:-1])]
+        meta = connector_module.XavierConnectorMetadata()
+        instance._add_store_request(meta, "r", tokens, [[1, 2, 3], [0, 5, 6]])
+        (store,) = meta.store_requests
+        assert store.block_hashes == hashes[1:]
+        assert store.block_ids_by_group == [[2, 3], [5, 6]]
+        # One more window position expired during decoding. The drain
+        # indexes the original hashes and the current allocation together.
+        request = SimpleNamespace(request_id="r", num_computed_tokens=48)
+        drain = instance._shard_drain_request(request, ([1, 2, 3], [0, 0, 6]))
+        assert drain == connector_module.XavierStoreRequest(
+            "r", [3], hashes[2:], [[3], [6]]
+        )
+        meta = connector_module.XavierConnectorMetadata()
+        instance._add_store_request(meta, "r", tokens, [[1, 2, 3], [0, 0, 0]])
+        assert not meta.store_requests
+        assert instance._shard_drain_request(request, ([1, 2, 3], [0, 0, 0])) is None
+
+        # Workers must never gather the null row, even with unfiltered metadata.
+        unsafe = connector_module.XavierStoreRequest(
+            "r", [1, 2, 3], hashes, [[1, 2, 3], [0, 5, 6]]
+        )
+        rows = {name: torch.arange(8).view(8, 1) for name in ("full", "window")}
+        instance._registered_kv_caches = rows
+        (batch,) = instance._cpu_export_batches([unsafe])
+        assert [
+            (name, keys, data.flatten().tolist()) for name, keys, data in batch[0]
+        ] == [("full", hashes[1:], [2, 3]), ("window", hashes[1:], [5, 6])]
+        instance._shard_rows = SimpleNamespace(caches=rows, row_bytes=16)
+        assert instance._shard_row_sources([unsafe], 1024) == (
+            hashes[1:],
+            {"full": [2, 3], "window": [5, 6]},
+        )
+    finally:
+        instance.shutdown()
+
+
+@pytest.mark.parametrize("layer_configs", [False, True])
+def test_only_prefix_cacheable_groups_are_shared(
+    connector_module, shared_config, layer_configs
+):
     # A ring buffer holds one block per request; vLLM rebuilds it and the
     # replayed sliding window after a prefix hit.
     caches = _groups(
@@ -1076,6 +1302,22 @@ def test_only_prefix_cacheable_groups_are_shared(connector_module, shared_config
         (["latent", "index"], _spec()),
         (["window"], _spec(prefix_cacheable=False, block_size=32)),
     )
+    if layer_configs:
+        for group, manager in zip(
+            caches.kv_cache_groups,
+            ("CircularBufferManager", "FullAttentionManager", "SlidingWindowManager"),
+        ):
+            group.manager_cls = type(manager, (), {})
+            group.block_size = group.kv_cache_spec.block_size
+            group.prefix_cacheable = group.kv_cache_spec.prefix_cacheable
+            del group.kv_cache_spec
+        with pytest.raises(ValueError, match="Unsupported Xavier"):
+            connector_module.XavierConnector(shared_config, None, caches)
+        shared_config.model_config.architecture = "DeepseekV41ForCausalLM"
+        caches.kv_cache_groups[2].prefix_cacheable = True
+        with pytest.raises(ValueError, match="Unsupported Xavier"):
+            connector_module.XavierConnector(shared_config, None, caches)
+        caches.kv_cache_groups[2].prefix_cacheable = False
     instance = connector_module.XavierConnector(shared_config, None, caches)
     try:
         shared = torch.zeros(8, 2, 4)

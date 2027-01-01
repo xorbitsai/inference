@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import contextlib
 import copy
 import functools
 import importlib.util
@@ -73,6 +74,7 @@ from .tool_parsers.abstract_tool_parser import (
 )
 from .tool_parsers.argument_stream import ArgumentStream
 from .tool_parsers.glm4_tool_parser import Glm4ToolParser
+from .tool_parsers.hy4_tool_parser import Hy4ToolParser
 from .tool_parsers.llama3_tool_parser import Llama3StreamState, Llama3ToolParser
 from .tool_parsers.qwen_tool_parser import QwenToolParser
 
@@ -266,6 +268,7 @@ GLM4_TOOL_CALL_FAMILY: Set[str] = set()
 LLAMA3_TOOL_CALL_FAMILY: Set[str] = set()
 QWEN_TOOL_CALL_FAMILY: Set[str] = set()
 GLM5_TOOL_CALL_FAMILY: Set[str] = set()
+HY4_TOOL_CALL_FAMILY: Set[str] = set()
 KIMI_K3_TOOL_CALL_FAMILY: Set[str] = set()
 MINICPM5_TOOL_CALL_FAMILY: Set[str] = set()
 MUSE_TOOL_CALL_FAMILY: Set[str] = set()
@@ -275,6 +278,7 @@ TOOL_CALL_FAMILIES_BY_PARSER_GROUP = {
     "gemma": GEMMA_TOOL_CALL_FAMILY,
     "glm4": GLM4_TOOL_CALL_FAMILY,
     "glm5": GLM5_TOOL_CALL_FAMILY,
+    "hy4": HY4_TOOL_CALL_FAMILY,
     "kimi-k3": KIMI_K3_TOOL_CALL_FAMILY,
     "llama3": LLAMA3_TOOL_CALL_FAMILY,
     "minicpm5": MINICPM5_TOOL_CALL_FAMILY,
@@ -282,7 +286,7 @@ TOOL_CALL_FAMILIES_BY_PARSER_GROUP = {
     "qwen": QWEN_TOOL_CALL_FAMILY,
 }
 CHAT_TEMPLATE_TOOL_PARSER_GROUPS = frozenset(
-    {"deepseek", "gemma", "glm5", "llama3", "minicpm5", "muse", "qwen"}
+    {"deepseek", "gemma", "glm5", "hy4", "llama3", "minicpm5", "muse", "qwen"}
 )
 MULTIMODAL_CHAT_TEMPLATE_TOOL_PARSER_GROUPS = CHAT_TEMPLATE_TOOL_PARSER_GROUPS - {
     "deepseek",
@@ -419,7 +423,28 @@ def prompt_opens_reasoning(
     if not isinstance(prompt, str):
         return False
     start = reasoning_parser.reasoning_start_tag.rstrip()
+    if start == "<think:opensource>":
+        # A raw assistant prefill may already contain part of the reasoning.
+        # Ignore markers in previous turns and in the current user message.
+        turn = prompt.rfind("<｜hy_start:opensource｜>")
+        if turn >= 0 and not prompt.startswith(
+            "<｜hy_start:opensource｜>assistant<｜hy_middle:opensource｜>", turn
+        ):
+            return False
+        offset = max(turn, 0)
+        return prompt.rfind(start, offset) > max(
+            prompt.rfind("</think:opensource>", offset),
+            prompt.rfind("<｜hy_end:opensource｜>", offset),
+        )
     return bool(start) and prompt.rstrip().endswith(start)
+
+
+def hy4_prompt_is_closed(prompt: Any, parser: Optional[ReasoningParser]) -> bool:
+    """Only override reasoning when the rendered Hy4 prompt is available."""
+    if getattr(parser, "reasoning_start_tag", None) != "<think:opensource>":
+        return False
+    text = prompt.get("prompt") if isinstance(prompt, dict) else prompt
+    return isinstance(text, str) and not prompt_opens_reasoning(text, parser)
 
 
 def with_prompt_reasoning(
@@ -588,6 +613,10 @@ class ChatModelMixin:
         compact = re.sub(r"\s*([|=])\s*", r"\1", chat_template)
         return (
             "tool_call.arguments|items" in compact
+            or (
+                "arguments=func['arguments']" in compact
+                and "arguments.items()" in compact
+            )
             or ("args=tc.function.arguments" in compact and "args.items()" in compact)
             or (
                 (
@@ -921,22 +950,38 @@ class ChatModelMixin:
             return self._build_from_raw_template(messages, chat_template, **kwargs)
 
     @staticmethod
-    def get_deepseek_v41_json_thinking_context(
+    async def _stream_without_reasoning(
+        chunks: AsyncGenerator[ChatCompletionChunk, None],
+    ) -> AsyncGenerator[ChatCompletionChunk, None]:
+        async with contextlib.aclosing(chunks):
+            async for chunk in chunks:
+                for choice in chunk["choices"]:
+                    choice["delta"].pop("reasoning_content", None)
+                yield chunk
+
+    @staticmethod
+    def get_json_schema_thinking_context(
         config: Dict[str, Any], family: Optional[str]
     ) -> Optional[dict]:
-        if (
-            not is_deepseek_v41_family(family)
-            or (config.get("response_format") or {}).get("type") != "json_schema"
-        ):
+        fmt = (config.get("response_format") or {}).get("type")
+        if family == "Hy4":
+            if fmt not in ("json_schema", "json_object"):
+                return None
+        elif not is_deepseek_v41_family(family) or fmt != "json_schema":
             return None
         # Read the caller's controls without the model's launch defaults.
         context = (
             ChatModelMixin._get_chat_template_kwargs_from_generate_config(config) or {}
         )
+        if family == "Hy4" and context.get("enable_thinking") is None:
+            context.pop("enable_thinking", None)
         thinking = context.get("enable_thinking", context.get("thinking"))
         effort = context.get("reasoning_effort")
-        if thinking is False or effort == "none":
+        if thinking is False or effort in ("none", "no_think"):
             return None
+        # Hy4 inherits the launch default, resolved by the model worker.
+        if family == "Hy4":
+            return context
         return context if thinking is True or effort is not None else None
 
     @staticmethod
@@ -957,12 +1002,26 @@ class ChatModelMixin:
                     )
             if isinstance(kwargs, dict):
                 kwargs = dict(kwargs)
+                hy4 = (
+                    getattr(reasoning_parser, "reasoning_start_tag", None)
+                    == "<think:opensource>"
+                )
+                if hy4 and kwargs.get("enable_thinking") is None:
+                    kwargs.pop("enable_thinking", None)
                 if reasoning_parser and "enable_thinking" not in kwargs:
                     thinking = kwargs.get("thinking")
                     kwargs["enable_thinking"] = (
                         thinking
                         if isinstance(thinking, bool)
                         else reasoning_parser.enable_thinking
+                    )
+                if hy4:
+                    enabled = kwargs["enable_thinking"] and kwargs.get(
+                        "reasoning_effort"
+                    ) not in ("none", "no_think")
+                    kwargs.update(
+                        enable_thinking=enabled,
+                        reasoning_effort="high" if enabled else "no_think",
                     )
                 if reasoning_parser and not reasoning_parser.allow_disable_thinking:
                     kwargs["enable_thinking"] = True
@@ -1598,6 +1657,16 @@ class ChatModelMixin:
             "usage": completion["usage"],
         }
 
+    def _tool_prompt_opens_reasoning(self) -> bool:
+        context = chat_context_var.get({})
+        if PROMPT_OPENS_REASONING_CONTEXT_KEY in context:
+            return bool(context[PROMPT_OPENS_REASONING_CONTEXT_KEY])
+        return (
+            isinstance(self.tool_parser, Hy4ToolParser)
+            and self.reasoning_parser is not None
+            and self.reasoning_parser.is_enable_thinking()
+        )
+
     def _post_process_completion_chunk(self, *args, **kwargs):
         """Keep the single-result contract for one-shot callers such as ChatGLM."""
         chunks = self._post_process_completion_chunks(
@@ -1636,8 +1705,7 @@ class ChatModelMixin:
             self.reasoning_parser and self.reasoning_parser.check_content_parser()
         )
         prompt_reasoning_token = prompt_opens_reasoning_var.set(
-            not reasoning_stripped
-            and bool(chat_context_var.get({}).get(PROMPT_OPENS_REASONING_CONTEXT_KEY))
+            not reasoning_stripped and self._tool_prompt_opens_reasoning()
         )
         try:
             if isinstance(self.tool_parser, Glm4ToolParser) and "name" in c:
@@ -2011,8 +2079,7 @@ class ChatModelMixin:
         failed_contents = []
         token = request_tools_var.set(tools)
         prompt_reasoning_token = prompt_opens_reasoning_var.set(
-            not reasoning_stripped
-            and bool(chat_context_var.get({}).get(PROMPT_OPENS_REASONING_CONTEXT_KEY))
+            not reasoning_stripped and self._tool_prompt_opens_reasoning()
         )
         truncated_token = output_truncated_var.set(
             choice.get("finish_reason") == "length"
@@ -2525,6 +2592,28 @@ def strip_empty_stop_strings(
     if isinstance(stop, list):
         return [item for item in stop if item != ""]
     return stop
+
+
+def drop_repeated_bos(prompt: Any, tokenizer: Any) -> Any:
+    """Drop the BOS text of a rendered chat prompt if encoding adds it again.
+
+    Chat templates write the BOS token themselves, and engines encode the
+    rendered text with the tokenizer's default special tokens. Tokenizers that
+    add a BOS (Llama, Mistral, MiniCPM5) would start it with two.
+    """
+    bos_token = getattr(tokenizer, "bos_token", None)
+    if (
+        not isinstance(prompt, str)
+        or not isinstance(bos_token, str)
+        or not bos_token
+        or not prompt.startswith(bos_token)
+    ):
+        return prompt
+    bos_token_id = tokenizer.bos_token_id
+    # The "a" separates the BOS from an EOS with the same id at the end.
+    if list(tokenizer.encode(bos_token + "a"))[:2] == [bos_token_id, bos_token_id]:
+        return prompt[len(bos_token) :]
+    return prompt
 
 
 def normalize_response_format(

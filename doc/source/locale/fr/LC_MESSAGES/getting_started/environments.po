@@ -754,3 +754,176 @@ msgstr ""
 "même utilisateur peut renouveler la session avec un jeton valide jusqu’à une "
 "heure après l’expiration de l’accès aux outils. La session est conservée en "
 "mémoire et doit être rouverte après le redémarrage de Xinference."
+
+#: ../../source/getting_started/environments.rst:456
+msgid "XINFERENCE_GATEWAY_CONFIG"
+msgstr "XINFERENCE_GATEWAY_CONFIG"
+
+#: ../../source/getting_started/environments.rst:458
+msgid "Path to a JSON file that maps aliases to OpenAI-compatible chat endpoints. Set the provider key on the API server and restart it after changes. Use HTTPS except for loopback tests. In this example, requests to ``/v1/chat/completions`` with ``model=\"external:deepseek\"`` send the conversation to DeepSeek and may incur charges. Restrict access to this alias with Xinference authentication."
+msgstr "Chemin du fichier JSON associant des alias aux points de terminaison de chat compatibles avec OpenAI. Définissez la clé du fournisseur sur le serveur API et redémarrez-le après chaque modification. Utilisez HTTPS sauf pour les tests sur l’interface de bouclage. Dans cet exemple, les requêtes à ``/v1/chat/completions`` avec ``model=\"external:deepseek\"`` envoient la conversation à DeepSeek et peuvent entraîner des frais. Limitez l’accès à cet alias via l’authentification Xinference."
+
+#: ../../source/getting_started/environments.rst:480
+msgid "With advanced authentication, administrators can also open **Providers** to test an endpoint, select or enter chat model IDs and assign aliases. Testing reads the model list without sending a chat request. Saving applies immediately on this API host. The server encrypts these settings in ``$XINFERENCE_HOME/gateway/providers.enc`` with a key derived from the authentication encryption secret. File aliases are read-only in the UI. External models reject requests that require ``cache_salt``."
+msgstr "Avec l’authentification avancée, les administrateurs peuvent ouvrir **Providers** pour tester un point de terminaison, choisir ou saisir des identifiants de modèles de chat et leur attribuer des alias. Le test lit la liste des modèles sans envoyer de requête de chat. L’enregistrement prend effet immédiatement sur cet hôte API. Le serveur chiffre les paramètres dans ``$XINFERENCE_HOME/gateway/providers.enc`` avec une clé dérivée de la clé de chiffrement de l’authentification. Les alias du fichier sont en lecture seule dans l’interface. Les modèles externes refusent les requêtes nécessitant ``cache_salt``."
+
+#: ../../source/getting_started/environments.rst:488
+msgid "Discovery excludes known non-chat models from the list and count. If the provider returns only model IDs, Xinference uses the built-in catalog and common naming patterns. Check unfamiliar IDs before adding them."
+msgstr "La liste et le décompte excluent les modèles connus pour ne pas prendre en charge la conversation. Si le fournisseur renvoie uniquement les identifiants des modèles, Xinference utilise le catalogue intégré et les conventions de nommage courantes. Vérifiez les identifiants inconnus avant de les ajouter."
+
+#: ../../source/getting_started/environments.rst:492
+msgid "The provider name is visible to users who can see the alias. Model Services and the model list and detail APIs use the name set in **Providers**. For a file alias, set the optional ``provider_name`` field to supply this display name."
+msgstr "Les utilisateurs qui voient l’alias voient aussi le nom du fournisseur. La page des services de modèles et les API de liste et de détail des modèles utilisent le nom défini dans **Providers**. Pour un alias défini dans un fichier, indiquez le nom à afficher dans le champ facultatif ``provider_name``."
+
+#: ../../source/getting_started/environments.rst:496
+msgid "An invalid configuration or missing API key prevents startup. If a file alias conflicts with an enabled alias in **Providers**, Xinference omits it from the model list and returns HTTP 409 for that ID. Disable or rename the stored alias to resolve the conflict."
+msgstr "Une configuration incorrecte ou une clé API manquante empêche le démarrage. Si un alias du fichier entre en conflit avec un alias actif dans **Providers**, cet identifiant disparaît de la liste des modèles et les requêtes renvoient HTTP 409. Désactivez ou renommez l’alias enregistré."
+
+#: ../../source/getting_started/environments.rst:501
+msgid "An enabled autostart entry reserves its model ID even before the model starts. At startup, Xinference logs any conflict with a file alias. It hides the conflicting ID from the model list and returns HTTP 409 for requests to that ID until you resolve the conflict."
+msgstr "Une entrée de démarrage automatique activée réserve l’identifiant du modèle avant même son lancement. Au démarrage, Xinference consigne tout conflit avec un alias du fichier de configuration. Tant que le conflit persiste, Xinference masque cet identifiant dans la liste des modèles et renvoie HTTP 409 pour les requêtes qui le ciblent."
+
+#: ../../source/getting_started/environments.rst:506
+msgid "Each API process shares a pool of 100 connections across external chat providers and keeps up to 20 idle connections. Requests wait up to 5 seconds for a connection from the pool before returning HTTP 504. Non-streaming responses larger than 8 MiB return HTTP 502."
+msgstr "Chaque processus de l’API partage un pool de 100 connexions entre les fournisseurs de chat externes et conserve jusqu’à 20 connexions inactives. Les requêtes attendent au maximum 5 secondes une connexion du pool avant de renvoyer HTTP 504. Les réponses sans diffusion en continu de plus de 8 Mio entraînent une erreur HTTP 502."
+
+#: ../../source/getting_started/environments.rst:511
+msgid "For external chat requests, the connection timeout is 10 seconds. The read timeout is 300 seconds of inactivity, including gaps between chunks. A timeout before the response starts returns HTTP 504. If streaming has already started, the stream ends early."
+msgstr "Pour les requêtes de chat externes, le délai de connexion est de 10 secondes. Le délai de lecture expire après 300 secondes d’inactivité, y compris entre deux blocs de données. Si le délai expire avant le début de la réponse, Xinference renvoie HTTP 504. Si la diffusion a déjà commencé, le flux s’interrompt prématurément."
+
+#: ../../source/getting_started/environments.rst:516
+msgid "Changing ``XINFERENCE_AUTH_ENCRYPTION_KEY`` makes ``providers.enc`` unreadable (HTTP 503). Restore the original key or move the file aside and reconfigure the providers."
+msgstr "Modifier ``XINFERENCE_AUTH_ENCRYPTION_KEY`` rend ``providers.enc`` illisible (HTTP 503). Rétablissez la clé d’origine ou déplacez le fichier et reconfigurez les fournisseurs."
+
+#: ../../source/getting_started/environments.rst:520
+msgid "Keep provider settings and startup aliases identical on all API servers sharing a supervisor. Xinference does not synchronize them across hosts."
+msgstr "Conservez les mêmes paramètres de fournisseurs et alias de démarrage sur tous les serveurs API partageant un superviseur. Xinference ne les synchronise pas entre les hôtes."
+
+#: ../../source/getting_started/environments.rst:523
+msgid "Administrators can list, create, test, update and delete providers using these endpoints. Use the current ``revision`` in the update body or delete query."
+msgstr "Ces points de terminaison permettent aux administrateurs de lister, créer, tester, modifier et supprimer des fournisseurs. Indiquez la ``revision`` actuelle dans le corps de la requête de mise à jour ou en paramètre de la requête de suppression."
+
+#: ../../source/getting_started/environments.rst:526
+msgid "These endpoints require advanced authentication and the ``admin`` scope. With advanced authentication disabled, they return HTTP 404."
+msgstr "Ces points de terminaison requièrent l’authentification avancée et la portée ``admin``. Si l’authentification avancée est désactivée, ils renvoient HTTP 404."
+
+#: ../../source/getting_started/environments.rst:529
+msgid "Create and update return the saved provider with ``id`` and ``revision``, without ``api_key``. Send the full ``models`` list on update. To reuse a stored key, keep ``base_url`` unchanged and omit ``api_key``. For discovery with a stored key, also supply ``id`` and ``revision``."
+msgstr "La création et la modification renvoient le fournisseur enregistré avec ``id`` et ``revision``, sans ``api_key``. Lors de la modification, envoyez la liste ``models`` complète. Pour réutiliser une clé enregistrée, conservez la même ``base_url`` et omettez ``api_key``. Pour rechercher les modèles avec cette clé, indiquez aussi ``id`` et ``revision``."
+
+#: ../../source/getting_started/environments.rst:567
+#: ../../source/getting_started/environments.rst:617
+msgid "Cause"
+msgstr "Cause"
+
+#: ../../source/getting_started/environments.rst:569
+msgid "Invalid JSON or a body that is not an object"
+msgstr "JSON non valide ou corps de requête autre qu’un objet"
+
+#: ../../source/getting_started/environments.rst:570
+msgid "Stale revision, missing provider or model ID conflict"
+msgstr "Révision obsolète, fournisseur introuvable ou conflit d’identifiant de modèle"
+
+#: ../../source/getting_started/environments.rst:571
+msgid "Invalid fields, missing revision on delete or new key required"
+msgstr "Champs non valides, révision manquante à la suppression ou nouvelle clé requise"
+
+#: ../../source/getting_started/environments.rst:572
+msgid "Discovery failed or the provider returned an invalid catalog"
+msgstr "Échec de la recherche ou catalogue non valide"
+
+#: ../../source/getting_started/environments.rst:573
+msgid "Provider storage or model ownership check unavailable"
+msgstr "Stockage des fournisseurs ou vérification de l’identifiant de modèle indisponible"
+
+#: ../../source/getting_started/environments.rst:574
+msgid "Provider discovery timed out"
+msgstr "Délai de recherche des modèles dépassé"
+
+#: ../../source/getting_started/environments.rst:577
+msgid "Local-first chat routing"
+msgstr "Routage des conversations avec priorité au modèle local"
+
+#: ../../source/getting_started/environments.rst:580
+msgid "With advanced authentication, administrators configure routes separately on each API host. Routes do not sync across hosts. Each route requires a local chat model UID, an enabled external alias in ``fallback`` and explicit consent (``allow_external`` must be ``true``). Sending conversations may incur charges."
+msgstr "Avec l’authentification avancée, les administrateurs configurent les routes séparément sur chaque hôte d’API. Les routes ne sont pas synchronisées entre les hôtes. Chaque route exige l’UID du modèle de conversation local, un alias externe actif dans ``fallback`` et un consentement explicite en fixant ``allow_external`` à ``true``. L’envoi des conversations peut entraîner des frais."
+
+#: ../../source/getting_started/environments.rst:595
+msgid "The route appears in ``/v1/models``. The caller needs access to the route, the local model and, for fallback, the external alias. Send the header ``X-Xinference-Local-Only: true`` to prevent external calls."
+msgstr "La route figure dans ``/v1/models``. L’appelant doit avoir accès à la route et au modèle local, ainsi qu’à l’alias externe en cas de basculement. Envoyez l’en-tête ``X-Xinference-Local-Only: true`` pour empêcher les appels externes."
+
+#: ../../source/getting_started/environments.rst:599
+msgid "Xinference uses the fallback when the primary is missing or loading. Set ``fallback_on_overload`` to ``true`` to include exhausted local capacity. Authorization and admission failures never trigger fallback. Once local inference starts, Xinference never replays the request, even if a stream fails."
+msgstr "Xinference utilise le modèle de secours si le modèle principal est absent ou en cours de chargement. Définissez ``fallback_on_overload`` sur ``true`` pour inclure les cas de saturation locale. Un refus d’autorisation ou d’admission ne déclenche jamais de basculement. Une fois l’inférence locale lancée, Xinference ne renvoie jamais la requête, même si le flux est interrompu."
+
+#: ../../source/getting_started/environments.rst:604
+msgid "Use ``GET /v1/routed_models`` to list configurations. Include the current ``revision`` in the full configuration for ``PUT`` or in the query for ``DELETE``. Both use ``/v1/routed_models/smart-chat`` in this example. Stale revisions return HTTP 409."
+msgstr "Utilisez ``GET /v1/routed_models`` pour lister les configurations. Indiquez la valeur actuelle de ``revision`` dans la configuration complète pour ``PUT`` ou dans les paramètres de requête pour ``DELETE``. Dans cet exemple, les deux opérations utilisent ``/v1/routed_models/smart-chat``. Une révision obsolète entraîne une réponse HTTP 409."
+
+#: ../../source/getting_started/environments.rst:609
+msgid "``PUT`` replaces the entire route. Omitting ``enabled`` resets it to ``true``. Omitting ``fallback_on_overload`` resets it to ``false``."
+msgstr "``PUT`` remplace toute la route. Si vous omettez ``enabled``, sa valeur redevient ``true``. Si vous omettez ``fallback_on_overload``, sa valeur redevient ``false``."
+
+#: ../../source/getting_started/environments.rst:612
+msgid "Requests with ``cache_salt`` can only run locally. An attempted fallback returns HTTP 400. With ``XINFERENCE_REQUIRE_CACHE_SALT=1``, external fallback is unavailable."
+msgstr "Les requêtes avec ``cache_salt`` s’exécutent uniquement en local. Toute tentative de basculement renvoie HTTP 400. Avec ``XINFERENCE_REQUIRE_CACHE_SALT=1``, le basculement externe est indisponible."
+
+#: ../../source/getting_started/environments.rst:619
+msgid "Invalid JSON or attempted fallback with cache isolation"
+msgstr "JSON invalide ou tentative de basculement avec isolation du cache"
+
+#: ../../source/getting_started/environments.rst:620
+msgid "Model ID conflict or stale revision"
+msgstr "Conflit d’identifiant de modèle ou révision obsolète"
+
+#: ../../source/getting_started/environments.rst:621
+msgid "Invalid route, missing consent or unknown fallback alias"
+msgstr "Route invalide, consentement manquant ou alias de secours inconnu"
+
+#: ../../source/getting_started/environments.rst:622
+msgid "Route storage, ownership check or fallback unavailable"
+msgstr "Stockage des routes, vérification de la propriété ou modèle de secours indisponible"
+
+#: ../../source/getting_started/environments.rst:625
+msgid "Ordered chat fallback"
+msgstr "Basculement séquentiel pour le chat"
+
+#: ../../source/getting_started/environments.rst:628
+msgid "Use ``fallback`` to try 2 to 8 distinct chat targets in order. You can mix local model UIDs and enabled external aliases. Set ``allow_external`` to ``true`` if any target is external."
+msgstr "Utilisez ``fallback`` pour essayer dans l’ordre 2 à 8 cibles de chat distinctes. Vous pouvez combiner des UID de modèles locaux et des alias externes activés. Si une cible est externe, définissez ``allow_external`` sur ``true``."
+
+#: ../../source/getting_started/environments.rst:639
+msgid "Call ``routed:team-chat`` through ``/v1/chat/completions``. The caller needs access to the route and each attempted target. Both ``X-Xinference-Local-Only: true`` and ``cache_salt`` skip external targets."
+msgstr "Appelez ``routed:team-chat`` via ``/v1/chat/completions``. Le client doit avoir accès à la route et à chaque cible essayée. Les options ``X-Xinference-Local-Only: true`` et ``cache_salt`` permettent chacune d’ignorer les cibles externes."
+
+#: ../../source/getting_started/environments.rst:643
+msgid "Local targets follow the same fallback rules as ``local_first``. Xinference skips unavailable aliases and tries the next target if it cannot establish a connection or obtain one from the pool."
+msgstr "Les cibles locales suivent les mêmes règles de basculement que ``local_first``. Xinference ignore les alias indisponibles et essaie la cible suivante s’il ne peut pas établir de connexion ou en obtenir une du pool."
+
+#: ../../source/getting_started/environments.rst:647
+msgid "Once a request may have reached a provider, Xinference stops switching targets. This includes HTTP errors, write or read timeouts and interrupted streams."
+msgstr "Dès que la requête a pu parvenir au fournisseur, Xinference cesse de changer de cible. Cela inclut les erreurs HTTP, les délais d’écriture ou de lecture dépassés et les interruptions de flux."
+
+#: ../../source/getting_started/environments.rst:650
+msgid "For requests with ``logit_bias``, ``fallback`` follows the configured order. Xinference forwards the parameter unchanged to a selected external target. If it selects a local model, it returns HTTP 501 and stops."
+msgstr "Pour les requêtes contenant ``logit_bias``, ``fallback`` suit l’ordre configuré. Xinference transmet le paramètre tel quel à la cible externe sélectionnée. Si un modèle local est sélectionné, Xinference renvoie HTTP 501 et s’arrête."
+
+#: ../../source/getting_started/environments.rst:654
+msgid "Inspect a routed chat request"
+msgstr "Examiner le routage d’une requête de chat"
+
+#: ../../source/getting_started/environments.rst:657
+msgid "For ``local_first`` and ``fallback``, inspect the response headers from ``/v1/chat/completions``. In this example a busy local model caused a switch to an external alias. The provider display name is optional. Decode percent escapes in the backend and provider values."
+msgstr "Pour ``local_first`` et ``fallback``, consultez les en-têtes de réponse de ``/v1/chat/completions``. Dans cet exemple, le modèle local était occupé et la requête a basculé vers un alias externe. Le nom affiché du fournisseur est facultatif. Décodez les valeurs du backend et du fournisseur encodées en pourcentage."
+
+#: ../../source/getting_started/environments.rst:671
+msgid "``primary`` means the first eligible target was selected. Otherwise the reason describes the last switch. Targets excluded by local-only or cache isolation rules do not count as attempts."
+msgstr "``primary`` indique que la première cible admissible a été sélectionnée. Sinon, la raison du dernier basculement est indiquée. Les cibles exclues par les règles de traitement local ou d’isolation du cache ne comptent pas comme tentatives."
+
+#: ../../source/getting_started/environments.rst:675
+msgid "Find ``X-Request-ID`` in the API host's ``routed_chat`` log to see the ordered attempts, outcome and elapsed time in milliseconds. This record excludes message content and credentials. Streaming duration includes generation. A stream can fail after HTTP 200. When OpenTelemetry is enabled, the request span also includes routing attributes and attempt events."
+msgstr "Recherchez la valeur de ``X-Request-ID`` dans le journal ``routed_chat`` de l’hôte API pour consulter les tentatives dans l’ordre, le résultat et la durée en millisecondes. Cette entrée exclut le contenu des messages et les identifiants de connexion. La durée du flux inclut la génération. Le flux peut échouer après HTTP 200. Si OpenTelemetry est activé, le span de la requête contient aussi les attributs de routage et les événements de chaque tentative."
+
+#: ../../source/getting_started/environments.rst:681
+msgid "With metrics enabled, query ``/metrics`` on the API host. Each request contributes one outcome and one duration. Each switch contributes one fallback. Model names and request IDs stay out of metric labels."
+msgstr "Si les métriques sont activées, interrogez ``/metrics`` sur l’hôte API. Chaque requête fournit un résultat et une durée. Chaque changement de cible compte pour un basculement. Les libellés des métriques excluent les noms de modèles et les identifiants de requêtes."

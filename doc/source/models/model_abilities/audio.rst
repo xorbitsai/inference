@@ -166,6 +166,7 @@ Music generation
 
 * :ref:`ACE-Music-V1-Flash <models_builtin_ace-music-v1-flash>` (Linux with NVIDIA CUDA)
 * :ref:`ACE-Step1.5 <models_builtin_ace-step1.5>`
+* :ref:`GroovaMusic <models_builtin_groovamusic>` (non-commercial academic research only)
 * :ref:`MiniMax-Music3 <models_builtin_minimax-music3>` (NVIDIA CUDA only)
 * :ref:`YuE2-3B <models_builtin_yue2-3b>` (NVIDIA CUDA with BF16 support only)
 
@@ -767,6 +768,95 @@ async clients accept these names through their existing ``**kwargs`` argument.
     )
     with open("ace-step.wav", "wb") as output:
         output.write(wav)
+
+
+.. _groovamusic_speech:
+
+GroovaMusic Usage
+~~~~~~~~~~~~~~~~~
+
+.. warning::
+
+   The `GroovaMusic Academic Research License <https://github.com/inclusionAI/GroovaMusic/blob/main/LICENSE.txt>`__
+   permits only non-commercial academic research. Run these examples in an
+   isolated environment. Production deployment and services that generate
+   music or audio for others are prohibited.
+
+Run Producer on Linux with an NVIDIA CUDA GPU. Choose native PyTorch or
+SGLang. SGLang requires FlashAttention 2 compatible with PyTorch and CUDA.
+On first launch, the worker downloads the weights from
+`Hugging Face <https://huggingface.co/inclusionAI/GroovaMusic>`__ at ``main``
+and caches a verified version of the official inference code from
+``codeload.github.com``.
+
+.. tabs::
+
+  .. code-tab:: bash PyTorch
+
+    xinference launch --model-name GroovaMusic --model-type audio \
+      --model-engine PyTorch --model-uid groova --enable-virtual-env \
+      --download_hub huggingface
+
+  .. code-tab:: bash SGLang
+
+    xinference launch --model-name GroovaMusic --model-type audio \
+      --model-engine SGLang --model-uid groova --enable-virtual-env \
+      --download_hub huggingface
+
+The ARM64 test on an NVIDIA GB10 used PyTorch ``2.11.0+cu130``, SGLang
+``0.5.13.post1``, Transformers ``5.8.1``, ``sglang-kernel==0.4.3`` and
+``flash-attn==2.8.3.post1``. Choose a FlashAttention 2 wheel that matches the
+worker's CPU and GPU architectures, Python ABI, PyTorch and CUDA. To use
+a local wheel, append ``--virtual-env-find-link /root/.xinference/wheels`` to
+the SGLang command. Replace the example path with an absolute directory
+readable by the worker. The default allowed directory is ``${XINFERENCE_HOME}/wheels``.
+
+With virtual environments enabled, GroovaMusic SGLang installs the
+FlashAttention 2 wheel through Find Links. The offline package mirror does not
+include this wheel. Configure the worker-local directory for both online and
+offline launches, or install a compatible wheel in the model virtual
+environment beforehand.
+
+Put lyrics in ``input`` and describe the music in ``instruct``. Producer receives
+these as ``lyrics`` and ``style_prompt``. Put section tags on separate lines.
+Set ``cot`` to ``true`` to plan an internal ABC score before synthesis.
+Planning is off by default.
+
+In REST requests, pass ``instruct`` and ``cot`` at the top level or encode
+them in the ``kwargs`` JSON string as shown below. Supply each option only once.
+
+.. tabs::
+
+  .. code-tab:: bash cURL
+
+    curl --fail-with-body http://127.0.0.1:9997/v1/audio/speech \
+      -H 'Content-Type: application/json' \
+      -d '{
+        "model": "groova",
+        "input": "[intro]\n[verse]\n纸船绕过青石桥\n[chorus]\n把一河星光寄到明早\n[outro]",
+        "response_format": "wav",
+        "kwargs": "{\"instruct\": \"轻快的中文民谣，女声，指弹吉他和手鼓\", \"cot\": true}"
+      }' --output river.wav
+
+  .. code-tab:: python Xinference Python Client
+
+    from contextlib import closing
+    from xinference.client import Client
+
+    model = Client("http://127.0.0.1:9997").get_model("groova")
+    stream = model.speech(
+        input="[verse]\nWe chalk a map across the quay\n[chorus]\nThe tide redraws a road to sea",
+        instruct="English folk duet with mandolin and gentle drums",
+        cot=False, stream=True, response_format="wav",
+    )
+    with closing(stream), open("tide.wav", "wb") as output:
+        for chunk in stream:
+            output.write(chunk)
+
+The REST endpoint defaults to ``wav`` and also accepts ``flac``, ``mp3`` and
+``pcm``. All formats preserve 48 kHz stereo. PCM uses interleaved signed
+16-bit little-endian samples. With ``stream=true``, Producer decodes audio
+as it generates the song. Write the chunks in order to a single file.
 
 
 .. _minimax_music3_speech:

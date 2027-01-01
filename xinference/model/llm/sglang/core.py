@@ -68,10 +68,12 @@ from ..reasoning_parser import ReasoningParser
 from ..tool_controls import (
     convert_forced_completion,
     is_forced_tool_choice,
+    omit_hy4_json_tools,
     prepare_forced_tools,
     single_tool_completion,
     single_tool_stream,
     stream_forced_completion,
+    validate_hy4_forced_tools,
 )
 from ..tool_parsers.muse_tool_parser import (
     is_muse_family,
@@ -86,7 +88,10 @@ from ..utils import (
     QWEN_TOOL_CALL_SYMBOLS,
     ChatModelMixin,
     continuous_usage_requested,
+    drop_repeated_bos,
     generate_completion_chunk,
+    hy4_prompt_is_closed,
+    prompt_opens_reasoning,
     with_continuous_usage,
     with_prompt_reasoning,
 )
@@ -211,6 +216,7 @@ SGLANG_SUPPORTED_CHAT_MODELS = [
     "Gemma3ForCausalLM",
     "DeepseekV2ForCausalLM",
     "DeepseekV3ForCausalLM",
+    "DeepseekV4ForCausalLM",
     "GlmMoeDsaForCausalLM",
     "Qwen3ForCausalLM",
     "Qwen3NextForCausalLM",
@@ -222,6 +228,7 @@ SGLANG_SUPPORTED_CHAT_MODELS = [
     MINICPM5_MOE_ARCHITECTURE,
 ]
 SGLANG_SUPPORTED_VISION_MODEL_LIST = [
+    "HYV4VLForConditionalGeneration",
     "GlmLoopForConditionalGeneration",
     "KimiK31ForConditionalGeneration",
     QWEN4_MOE_ARCHITECTURE,
@@ -269,6 +276,19 @@ def _image_data_url(path: str) -> str:
     mime = mimetypes.guess_type(path)[0] or "image/png"
     with open(path, "rb") as stream:
         return f"data:{mime};base64," + base64.b64encode(stream.read()).decode()
+
+
+def _hy4_runtime_error() -> Optional[str]:
+    # The 1.0.1 package contains the vision processor but only registers
+    # the text-only Hy4 and the separate Flash architecture.
+    try:
+        from sglang.srt.models.registry import ModelRegistry
+
+        if "HYV4VLForConditionalGeneration" in ModelRegistry.get_supported_archs():
+            return None
+    except (ImportError, OSError, AttributeError, RuntimeError):
+        pass
+    return "Hy4 requires a SGLang build with HYV4VLForConditionalGeneration"
 
 
 def _glm54_runtime_error() -> Optional[str]:
@@ -786,6 +806,7 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
         if self.model_family.has_architecture("BailingMoeV3ForCausalLM"):
             return LING3_FLASH_SGLANG_LAUNCH_TIMEOUT
         if self.model_family.has_architecture(
+            "DeepseekV4ForCausalLM",
             "DeepseekV41ForCausalLM",
             "GlmLoopForConditionalGeneration",
             "GlmMoeDsaForCausalLM",
@@ -984,6 +1005,9 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
             raise ValueError(
                 "Qwen4's native tokenizer requires XINFERENCE_TRUST_REMOTE_CODE=1"
             )
+        if self.model_family.has_architecture("HYV4VLForConditionalGeneration"):
+            model_config.setdefault("reasoning_content", True)
+            model_config.setdefault("enable_thinking", True)
         model_config.setdefault("reasoning_content", False)
         if self.model_family.has_architecture(
             "BailingMoeV3ForCausalLM", QWEN4_MOE_ARCHITECTURE
@@ -1624,6 +1648,12 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
         future.set_result("DONE")  # Retain success until the active stream is released.
         return "DONE"
 
+    def _is_hy4_json(self, config: Dict[str, Any]) -> bool:
+        family = getattr(self, "model_family", None)
+        return getattr(family, "tool_parser", None) == "hy4" and (
+            config.get("response_format") or {}
+        ).get("type") in ("json_schema", "json_object")
+
     def _validate_structured_reasoning(self, thinking: bool) -> None:
         if not thinking and not getattr(self, "_model_config", {}).get(
             "reasoning_parser"
@@ -1645,6 +1675,51 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
                 "it requires a reasoning parser and request-level reasoning constraints"
             )
 
+    def _validate_hy4_structured_reasoning(self, thinking: bool) -> None:
+        try:
+            self._validate_structured_reasoning(thinking)
+        except NotImplementedError as exc:
+            raise InvalidModelRequestError(
+                "Hy4 structured output requires SGLang request-level reasoning support. "
+                "Install a compatible reasoning plugin or set enable_thinking=false "
+                "and close any open assistant reasoning prefill."
+            ) from exc
+
+    def _preflight_hy4_reasoning(self, config: Dict, assistant: Optional[Dict]) -> None:
+        context = (
+            self._get_chat_template_kwargs_from_generate_config(
+                config, self.reasoning_parser
+            )
+            or {}
+        )
+        if assistant is not None:
+            # Render only the final turn. The Hy4 template never appends a
+            # generation prompt after an assistant message.
+            prompt = self.get_full_context(
+                self._transform_messages([assistant]),
+                self.model_family.chat_template,
+                **context,
+            )
+            thinking = prompt_opens_reasoning(prompt, self.reasoning_parser)
+        else:
+            thinking = bool(
+                context.get("add_generation_prompt", True)
+                and context.get("enable_thinking")
+            )
+        self._validate_hy4_structured_reasoning(thinking)
+
+    def prepare_reasoning_request(self, config: Dict) -> Dict:
+        config = dict(config)
+        assistant = config.pop("_hy4_preflight_assistant", None)
+        config = super().prepare_reasoning_request(config)
+        if getattr(getattr(self, "model_family", None), "tool_parser", None) == "hy4":
+            forced = is_forced_tool_choice(config)
+            if forced:
+                validate_hy4_forced_tools(config)
+            if forced or self._is_hy4_json(config):
+                self._preflight_hy4_reasoning(config, assistant)
+        return config
+
     def _validate_forced_tools(self, config: Dict) -> None:
         if is_forced_tool_choice(config):
             context = (
@@ -1662,14 +1737,31 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
                     raise ValueError(
                         "Forced tool choice is incompatible with manual thinking"
                     )
-                self._validate_structured_reasoning(True)
+                # Hy4 checks the final turn at preflight and the actual rendered
+                # prompt in async_generate, including calls made without REST.
+                family = getattr(self, "model_family", None)
+                if getattr(family, "tool_parser", None) != "hy4":
+                    self._validate_structured_reasoning(True)
 
     async def async_prepare_anthropic_request(self, messages: List[Dict], config: Dict):
         if is_muse_family(getattr(self, "model_family", None)):
             config = muse_anthropic_config(config)
+        hy4 = getattr(getattr(self, "model_family", None), "tool_parser", None) == "hy4"
+        if hy4 and is_forced_tool_choice(config):
+            validate_hy4_forced_tools(config, anthropic=True)
+        hy4_structured = hy4 and (
+            is_forced_tool_choice(config) or self._is_hy4_json(config)
+        )
+        if hy4_structured:
+            assistant = (
+                messages[-1]
+                if messages and messages[-1].get("role") == "assistant"
+                else None
+            )
+            self._preflight_hy4_reasoning(config, assistant)
         self._validate_forced_tools(config)
         self._apply_thinking_budget(dict(config))
-        if config.get("response_format"):
+        if config.get("response_format") and not hy4_structured:
             context = (
                 self._get_chat_template_kwargs_from_generate_config(
                     config, self.reasoning_parser
@@ -1823,18 +1915,37 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
             if anthropic:
                 config = muse_anthropic_config(config)
         self._apply_thinking_budget(config)
-        if anthropic and is_forced_tool_choice(config):
+        hy4 = getattr(getattr(self, "model_family", None), "tool_parser", None) == "hy4"
+        if hy4 and config.get("json_schema") is None:
+            # A null native field must not mask the generated tool schema.
+            config.pop("json_schema", None)
+        if is_forced_tool_choice(config) and (anthropic or hy4):
+            if hy4 and "json_schema" in config:
+                raise InvalidModelRequestError(
+                    "Forced tool choice cannot be combined with json_schema"
+                )
+            if hy4:
+                validate_hy4_forced_tools(config, anthropic=anthropic)
             return await self._forced_tool_chat(messages, config, request_id)
-        if muse:
+        if muse or hy4:
             native_schema = config.get("json_schema")
             if native_schema is not None and not (
                 isinstance(native_schema, dict)
                 or (isinstance(native_schema, str) and native_schema.strip())
             ):
                 raise InvalidModelRequestError(
-                    "Muse-Spark-Open requires a JSON schema object"
+                    "Hy4 requires a JSON schema object"
+                    if hy4
+                    else "Muse-Spark-Open requires a JSON schema object"
                 )
+            if hy4 and isinstance(native_schema, dict):
+                config["json_schema"] = json.dumps(native_schema)
+        hy4_json = self._is_hy4_json(config)
+        if muse:
             plain_json = not anthropic and (muse_json or native_schema is not None)
+        elif hy4:
+            # Preserve token-zero constraints for native json_schema requests.
+            plain_json = not anthropic and not hy4_json and native_schema is not None
         else:
             plain_json = not anthropic and (config.get("response_format") or {}).get(
                 "type"
@@ -1860,6 +1971,19 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
         if parser is not None:
             parser = parser.for_request(tools)
         context = {**context, "_anthropic_request": anthropic}
+        if hy4_json and parser and isinstance(prompt, str):
+            context["enable_thinking"] = prompt_opens_reasoning(prompt, parser)
+        if hy4_prompt_is_closed(prompt, parser):
+            context["enable_thinking"] = False
+            parser = None
+        hide_reasoning = bool(
+            hy4_json
+            and parser
+            and context.get("enable_thinking")
+            and not context.get("reasoning_content", parser.reasoning_content)
+        )
+        if hide_reasoning:
+            context["reasoning_content"] = True
         completion = await self.async_generate(
             prompt,
             image_data=images,
@@ -1878,6 +2002,8 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
                 chunks = self._async_to_chat_completion_chunks(
                     completion, parser, stream_ctx
                 )
+            if hide_reasoning:
+                chunks = self._stream_without_reasoning(chunks)
             return (
                 cast(
                     AsyncGenerator[ChatCompletionChunk, None],
@@ -1895,6 +2021,15 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
                 )
             finally:
                 chat_context_var.reset(token)
+        elif hy4_json:
+            token = chat_context_var.set(context)
+            try:
+                result = self._to_chat_completion(completion, parser)
+            finally:
+                chat_context_var.reset(token)
+            if hide_reasoning:
+                for choice in result["choices"]:
+                    choice["message"].pop("reasoning_content", None)
         else:
             result = self._to_chat_completion(completion, parser)
         transfer = cast(Dict[str, Any], completion).get("_pd_kv_transfer_params")
@@ -1982,6 +2117,7 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
 
         cache_session = config.pop(CACHE_SESSION_ARG, None)
         anthropic = config.pop("_anthropic_request", False)
+        hy4_json = self._is_hy4_json(config)
         transfer = config.pop("_pd_kv_transfer_params", None)
         pd: Any = getattr(self, "_xavier_handoff", None) or getattr(
             self, "_nixl_handoff", None
@@ -2057,11 +2193,18 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
         thinking = bool(
             parser and parser.reasoning_end_tag and parser.is_enable_thinking()
         )
+        if hy4_json and parser and isinstance(prompt, str):
+            thinking = prompt_opens_reasoning(prompt, parser)
         if thinking or tools or is_muse_family(getattr(self, "model_family", None)):
             sanitized_generate_config["skip_special_tokens"] = False
         if sanitized_generate_config.get("json_schema"):
-            if anthropic:
-                self._validate_structured_reasoning(thinking)
+            if anthropic or hy4_json:
+                if not hy4_json and hy4_prompt_is_closed(prompt, parser):
+                    thinking = False
+                if hy4_json:
+                    self._validate_hy4_structured_reasoning(thinking)
+                else:
+                    self._validate_structured_reasoning(thinking)
                 if getattr(self, "_model_config", {}).get("reasoning_parser"):
                     sanitized_generate_config["require_reasoning"] = thinking
             else:
@@ -2446,10 +2589,16 @@ class SGLANGChatModel(SGLANGModel):
             # different indexer layouts.
             if llm_family.model_name != "glm-5.3":
                 return False, "SGLang DSA support is limited to GLM-5.3"
-            if not _virtual_env_allows_missing_sglang():
-                installed = _get_sglang_version()
-                if installed is None or installed < Version("0.5.23"):
-                    return False, "GLM-5.3 requires SGLang >= 0.5.23"
+        if (
+            llm_family.has_architecture("GlmMoeDsaForCausalLM", "DeepseekV4ForCausalLM")
+            and not _virtual_env_allows_missing_sglang()
+        ):
+            installed = _get_sglang_version()
+            if installed is None or installed < Version("0.5.23"):
+                name = (
+                    "GLM-5.3" if llm_family.model_name == "glm-5.3" else "DeepSeek-V4"
+                )
+                return False, f"{name} requires SGLang >= 0.5.23"
         if "chat" not in llm_family.model_ability:
             return False, "SGLang chat engine requires chat ability"
         if llm_family.has_architecture(MINICPM5_MOE_ARCHITECTURE):
@@ -2522,11 +2671,25 @@ class SGLANGChatModel(SGLANGModel):
             in CHAT_TEMPLATE_TOOL_PARSER_GROUPS
         ):
             full_context_kwargs["tools"] = tools
-        if self.model_family.has_architecture(MINICPM5_MOE_ARCHITECTURE):
+        if self.model_family.has_architecture(
+            MINICPM5_MOE_ARCHITECTURE, "DeepseekV4ForCausalLM"
+        ):
             full_context_kwargs["tokenizer"] = self._get_tokenizer()
         full_prompt = self.get_full_context(
             messages, chat_template, **full_context_kwargs
         )
+        try:
+            tokenizer = full_context_kwargs.get("tokenizer")
+            if tokenizer is None and getattr(self, "_engine", None) is not None:
+                tokenizer = self._prefill_tokenizer
+                if tokenizer is None:
+                    async with self._prefill_tokenizer_lock:
+                        tokenizer = await self._cached_tokenizer()
+            # SGLang encodes the text with the tokenizer's default special tokens.
+            full_prompt = drop_repeated_bos(full_prompt, tokenizer)
+        except Exception:
+            # The SGLang server can encode the text without a tokenizer here.
+            logger.debug("Repeated BOS check unavailable", exc_info=True)
         generate_config = self._sanitize_chat_config(generate_config)
         return full_prompt, None, tools, chat_template_kwargs, generate_config
 
@@ -2541,6 +2704,13 @@ class SGLANGVisionModel(SGLANGModel):
         if error:
             raise ValueError(error)
         super().validate_launch(llm_family)
+        if (
+            llm_family.has_architecture("HYV4VLForConditionalGeneration")
+            and not _virtual_env_allows_missing_sglang()
+        ):
+            error = _hy4_runtime_error()
+            if error:
+                raise ValueError(error)
         if (
             llm_family.has_architecture("GlmLoopForConditionalGeneration")
             and not _virtual_env_allows_missing_sglang()
@@ -2560,6 +2730,10 @@ class SGLANGVisionModel(SGLANGModel):
                 )
 
     def load(self):
+        if self.model_family.has_architecture("HYV4VLForConditionalGeneration"):
+            error = _hy4_runtime_error()
+            if error:
+                raise ValueError(error)
         if self.model_family.has_architecture("GlmLoopForConditionalGeneration"):
             error = _glm54_runtime_error()
             if error:
@@ -2657,6 +2831,13 @@ class SGLANGVisionModel(SGLANGModel):
             return False, "SGLang vision engine requires CUDA GPUs"
         if not cls._is_linux():
             return False, "SGLang vision engine is only supported on Linux"
+        if (
+            llm_family.has_architecture("HYV4VLForConditionalGeneration")
+            and not _virtual_env_allows_missing_sglang()
+        ):
+            error = _hy4_runtime_error()
+            if error:
+                return False, error
         if llm_family.has_architecture("GlmLoopForConditionalGeneration"):
             if not _virtual_env_allows_missing_sglang():
                 error = _glm54_runtime_error()
@@ -2793,6 +2974,12 @@ class SGLANGVisionModel(SGLANGModel):
         if video_inputs:
             raise ValueError("Not support video input now.")
 
+        if generate_config:
+            omit_hy4_json_tools(
+                generate_config,
+                self.model_family,
+                native_json=generate_config.get("json_schema") is not None,
+            )
         tools = (
             list(generate_config.pop("tools", None) or []) if generate_config else None
         )

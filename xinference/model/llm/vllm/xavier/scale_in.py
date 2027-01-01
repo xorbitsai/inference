@@ -42,6 +42,7 @@ if hasattr(kv_cache_interface, "KVCacheLayerConfig"):
         CircularBufferManager,
         FullAttentionManager,
         MambaManager,
+        SlidingWindowManager,
     )
 else:
     from vllm.v1.kv_cache_interface import (
@@ -130,9 +131,16 @@ class ScaleInMultiprocExecutor(_RegisterExecutor, MultiprocExecutor):
                 )
             configs.append(config)
         widths = {config.worker_kv_bytes_per_block for config in configs}
+        if not grouped and kv_cache_configs:
+            # 0.36 reports the widest stage to every offload worker. Dense
+            # handoff still requires equal device block sizes before padding.
+            widths.update(
+                stage.bytes_per_block
+                for stage in getattr(kv_cache_configs[0], "pipeline_stages", ())
+            )
         if grouped and 0 not in widths:
-            # The scheduler sees only the first stage. Include every stage's
-            # KV and state placement in the shared cache identity.
+            # Include every stage's KV and state placement even when the
+            # scheduler sees only the first stage (vLLM 0.34 and 0.35).
             extra = self.vllm_config.kv_transfer_config.kv_connector_extra_config
             (tier,) = extra["secondary_tiers"]
             tier["model_hash"] = fingerprint_metadata(
@@ -187,6 +195,11 @@ def _copy_to_cpu(
     return len(results) == 1 and results[0].job_id == _COPY_JOB and results[0].success
 
 
+def _layer_specs(group):
+    # 0.35 keeps the complete set of specs even on a projected PP stage.
+    return getattr(group, "distinct_specs", group.kv_cache_specs.values())
+
+
 def _qwen_group_specs(group, qsa: bool):
     """Return all transferable layer specs, excluding QSA compressor scratch."""
     if hasattr(group, "kv_cache_spec"):  # vLLM 0.34
@@ -211,7 +224,7 @@ def _qwen_group_specs(group, qsa: bool):
             and not group.prefix_cacheable
         ):
             return ()
-        specs = group.kv_cache_specs.values()
+        specs = _layer_specs(group)
         if group.prefix_cacheable and specs:
             if group.manager_cls is FullAttentionManager and all(
                 type(spec) is AttentionSpec
@@ -276,6 +289,63 @@ def _qwen_groups(
     return sizes
 
 
+def _full_attention_group(group, hash_size: int) -> bool:
+    if hasattr(group, "kv_cache_spec"):
+        spec = group.kv_cache_spec
+        return (
+            isinstance(spec, FullAttentionSpec)
+            and spec.sliding_window is None
+            and spec.attention_chunk_size is None
+            and spec.block_size == hash_size
+        )
+    # From 0.35 the manager owns the policy and one group can mix layouts.
+    specs = _layer_specs(group)
+    return (
+        group.manager_cls is FullAttentionManager
+        and group.block_size == hash_size
+        and group.enable_kv_transfer
+        and not group.host_resident
+        and bool(specs)
+        and all(
+            type(spec) in (AttentionSpec, MLAAttentionSpec) and spec.cache_role is None
+            for spec in specs
+        )
+    )
+
+
+def _sparse_group(group, v41: bool) -> tuple[int, bool] | None:
+    """Return the reusable block size and whether this is a full MLA group."""
+    if hasattr(group, "kv_cache_spec"):
+        spec = group.kv_cache_spec
+        if (
+            v41
+            and isinstance(spec, (CircularBufferSpec, SlidingWindowMLASpec))
+            and not spec.prefix_cacheable
+        ):
+            return None
+        if type(spec) is MLAAttentionSpec:
+            if spec.sliding_window is None and spec.attention_chunk_size is None:
+                return spec.block_size, True
+        elif v41 and type(spec) is SlidingWindowMLASpec:
+            return spec.block_size, False
+    else:
+        if (
+            v41
+            and group.manager_cls in (CircularBufferManager, SlidingWindowManager)
+            and not group.prefix_cacheable
+        ):
+            return None
+        specs = _layer_specs(group)
+        if specs and all(type(spec) is MLAAttentionSpec for spec in specs):
+            if group.manager_cls is FullAttentionManager:
+                return group.block_size, any(
+                    spec.cache_role != SparseCacheRole.INDEXER for spec in specs
+                )
+            if v41 and group.manager_cls is SlidingWindowManager:
+                return group.block_size, False
+    raise ValueError("Unsupported sparse Xavier handoff group")
+
+
 def _handoff_groups(
     architecture: str, cache: KVCacheConfig, hash_size: int
 ) -> dict[int, int]:
@@ -283,13 +353,7 @@ def _handoff_groups(
     if architecture in QWEN_HYBRID_ARCHITECTURES:
         return _qwen_groups(architecture, cache, hash_size)
     if architecture not in _SPARSE_MODELS:
-        if (
-            len(groups) != 1
-            or not isinstance(groups[0].kv_cache_spec, FullAttentionSpec)
-            or groups[0].kv_cache_spec.sliding_window is not None
-            or groups[0].kv_cache_spec.attention_chunk_size is not None
-            or groups[0].kv_cache_spec.block_size != hash_size
-        ):
+        if len(groups) != 1 or not _full_attention_group(groups[0], hash_size):
             raise ValueError(
                 "Xavier handoff requires one full-attention KV group "
                 "with matching cache and hash block sizes"
@@ -300,28 +364,20 @@ def _handoff_groups(
     sizes = {}
     has_mla = False
     for group_id, group in enumerate(groups):
-        spec = group.kv_cache_spec
         # vLLM rebuilds the bounded SWA window on a hit. Compressor
         # scratch buffers also have no reusable prefix hash.
-        if (
-            v41
-            and isinstance(spec, (CircularBufferSpec, SlidingWindowMLASpec))
-            and not spec.prefix_cacheable
-        ):
+        layout = _sparse_group(group, v41)
+        if layout is None:
             continue
-        if type(spec) is MLAAttentionSpec:
-            if spec.sliding_window is not None or spec.attention_chunk_size is not None:
-                raise ValueError("Unsupported sparse Xavier handoff group")
-            has_mla = True
-        elif not (v41 and type(spec) is SlidingWindowMLASpec):
-            raise ValueError("Unsupported sparse Xavier handoff group")
+        block_size, full = layout
         if (
             not group.enable_kv_transfer
             or group.host_resident
-            or spec.block_size % hash_size
+            or block_size % hash_size
         ):
             raise ValueError("Unsupported sparse Xavier handoff group")
-        sizes[group_id] = spec.block_size
+        sizes[group_id] = block_size
+        has_mla |= full
     if not has_mla:
         raise ValueError("Missing MLA prefix group for Xavier handoff")
     return sizes

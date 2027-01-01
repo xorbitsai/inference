@@ -578,6 +578,18 @@ def hybrid_prefix_config():
     [
         ("0.34.0", None),
         ("0.34.0", "Qwen3_5ForConditionalGeneration"),
+        *[
+            (runtime, architecture)
+            for runtime in ("0.35.0", "0.36.0")
+            for architecture in (
+                None,
+                "DeepseekV41ForCausalLM",
+                "GlmMoeDsaForCausalLM",
+                "Qwen3_5ForConditionalGeneration",
+                "Qwen4ExpForConditionalGeneration",
+            )
+        ],
+        ("0.35.0+cu130", "Qwen3_5ForConditionalGeneration"),
         ("0.36.0+cu130", "Qwen4MoeForConditionalGeneration"),
     ],
 )
@@ -597,7 +609,7 @@ def test_replica_handoff_uses_only_shared_offload(
         pipeline_parallel_size=pp,
         create_model_config=lambda: SimpleNamespace(
             architecture=architecture,
-            is_hybrid=bool(architecture),
+            is_hybrid=bool(architecture and architecture.startswith("Qwen")),
             is_multimodal_model=True,
             multimodal_config=SimpleNamespace(language_model_only=True),
             compute_hash=lambda: "model-hash",
@@ -624,8 +636,9 @@ def test_replica_handoff_uses_only_shared_offload(
     transfer = args.kv_transfer_config
     assert transfer.kv_connector == "OffloadingConnector"
     assert transfer.kv_load_failure_policy == "recompute"
-    if runtime.startswith("0.36"):
-        assert transfer.kv_connector_extra_config["spec_name"] == "PaddedTieringSpec"
+    assert transfer.kv_connector_extra_config["spec_name"] == (
+        "PaddedTieringSpec" if runtime.startswith("0.36") else "TieringOffloadingSpec"
+    )
     assert (
         transfer.kv_connector_extra_config["xavier_scale_in_path"] == "/test/scale-in"
     )
@@ -640,13 +653,7 @@ def test_replica_handoff_uses_only_shared_offload(
     "runtime, architecture, text_only, overrides, error",
     [
         ("0.34.0", "OtherHybrid", True, {}, "supported Qwen"),
-        (
-            "0.36.0",
-            "Qwen4ExpForConditionalGeneration",
-            True,
-            {},
-            r"requires Qwen4MoeForConditionalGeneration .*Qwen4-35B-A3B.*0\.34\.x",
-        ),
+        ("0.36.0", "OtherHybrid", True, {}, "supported Qwen"),
         ("0.34.0", "Qwen3_5MoeForCausalLM", False, {}, "language_model_only"),
         (
             "0.34.0",
@@ -732,14 +739,12 @@ def test_scale_in_checkpoint_identity_survives_local_path_changes(
 @pytest.mark.parametrize(
     "vllm_version, overrides, error",
     [
-        ("0.31.0", {}, "requires vLLM >= 0.34.0"),
-        ("0.33.0", {}, "requires vLLM >= 0.34.0"),
-        (
-            "0.35.0",
-            {},
-            r"0\.34\.0, < 0\.35 or vLLM 0\.36\.0 for Qwen4MoeForConditionalGeneration",
-        ),
-        ("0.35.0rc1", {}, "requires vLLM >= 0.34.0, < 0.35"),
+        ("0.31.0", {}, "requires vLLM 0.34.x"),
+        ("0.33.0", {}, "requires vLLM 0.34.x"),
+        ("0.35.1", {}, r"0\.34\.x, 0\.35\.0 or 0\.36\.0"),
+        ("0.35.0rc1", {}, "requires vLLM 0.34.x"),
+        ("0.36.0rc1", {}, "requires vLLM 0.34.x"),
+        ("0.36.1", {}, "requires vLLM 0.34.x"),
         ("0.34.0", {"enable_prefix_caching": False}, "requires prefix caching"),
         ("0.34.0", {"data_parallel_size": 2}, "DP=PCP=DCP=1"),
         ("0.34.0", {"prefix_caching_hash_algo": "xxhash"}, "sha256 or sha256_cbor"),

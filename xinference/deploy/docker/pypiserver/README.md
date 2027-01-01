@@ -75,6 +75,11 @@ air-gapped.
    in total. Persistent hash mismatches fail the build. Source archive fallbacks
    preserve requested extras when fetching the built wheel's dependencies,
    including when the same base wheel is already in the mirror.
+   For Linux arm64, the mirror builds `minicpmo-utils` 1.0.5 and 1.0.6
+   from their source releases with a `+xinference.1` local version suffix
+   when selected. These builds use `decord2==3.4.0` for the `decord` module
+   on Linux arm64 because `decord==0.6.0` only ships Linux x86-64 wheels.
+   The MiniCPM-o `[all]` extra still includes the speech dependencies.
 3. **`selfcheck.py`** (a dedicated build stage) re-resolves every
    shared runtime constraint, index-compatible engine set, pin and direct wheel
    against the baked mirror alone (`--disable-fallback`). The selfcheck server

@@ -867,6 +867,8 @@ class XavierConnectorScheduler(KvCacheConnectorScheduler):
             else None
         )
         self._pending = {}
+        # Prompt snapshots guard admitted pages and seed the scale-in tracker.
+        self._prefixes: dict[int, tuple[list[int], list[str]]] = {}
         self._allocations = {}
         self._pd_requests = {}
         self._pd_sources = {}
@@ -879,6 +881,8 @@ class XavierConnectorScheduler(KvCacheConnectorScheduler):
             self._tracker = PageTracker(self.contract)
 
     def _forget_pending(self, request_id):
+        self._prefixes.pop(request_id, None)
+        self._allocations.pop(request_id, None)
         pending = self._pending.pop(request_id, None)
         if pending is not None and len(pending) == 4:
             self.client.release(pending[2])
@@ -907,7 +911,7 @@ class XavierConnectorScheduler(KvCacheConnectorScheduler):
                 state.engine_request_id = request_id
                 if self._history is not None:
                     return self._match_prefix(
-                        request, num_computed_tokens, self._history
+                        request, num_computed_tokens, self._history, state.tokens
                     )
                 return 0, False
             if num_computed_tokens:
@@ -923,47 +927,72 @@ class XavierConnectorScheduler(KvCacheConnectorScheduler):
             return 0, False  # TRT initialization requests do not share history.
         return self._match_prefix(request, num_computed_tokens, self.client)
 
-    def _match_prefix(self, request, num_computed_tokens, client):
+    def _match_prefix(self, request, num_computed_tokens, client, tokens=None):
         block = self.contract.block_size
         if num_computed_tokens % block:
             return 0, False
-        tokens = list(request.get_tokens(0))
-        # Leave at least the final prompt token for local logits computation.
-        keys = self._keys(tokens[: max(len(tokens) - 1, 0)])
+        request_id = request.request_id
+        if tokens is None:
+            tokens = request.get_tokens(0)
         start = num_computed_tokens // block
-        page_contract = getattr(client, "contract", self.contract)
-        page_bytes = page_contract.layer_nbytes * page_contract.num_layers
+        end = (len(tokens) - 1) // block
+        if start >= end:
+            return 0, False
+        # Hash all complete pages once, including a page ending at the last
+        # token. It can be published, but logits still require that token locally.
+        tokens = list(tokens)
+        keys = self._keys(tokens)
         if client.tensor_parallel_size > 1 or client.shared is not None:
             # Each rank reads its own shards: pin pages here, copy them later.
-            count, ticket, slots = client.pin_sharded_prefix(keys[start:])
+            count, ticket, slots = client.pin_sharded_prefix(keys[start:end])
             if count:
-                self._pending[request.request_id] = (
+                self._pending[request_id] = (
                     start,
                     keys[start : start + count],
                     ticket,
                     slots,
                 )
-            return count * block, False
-        pending_bytes = sum(
-            len(pending[1]) * page_bytes for pending in self._pending.values()
-        )
-        available = max(client.capacity_bytes - pending_bytes, 0) // page_bytes
-        pages = client.read_prefix(keys[start : start + available])
-        if pages:
-            self._pending[request.request_id] = (start, pages)
-        return len(pages) * block, False
+        else:
+            page_contract = getattr(client, "contract", self.contract)
+            page_bytes = page_contract.layer_nbytes * page_contract.num_layers
+            pending_bytes = sum(
+                len(pending[1]) * page_bytes for pending in self._pending.values()
+            )
+            available = max(client.capacity_bytes - pending_bytes, 0) // page_bytes
+            pages = client.read_prefix(keys[start : min(end, start + available)])
+            count = len(pages)
+            if pages:
+                self._pending[request_id] = (start, pages)
+        # Misses also need the keys when publishing newly computed pages.
+        self._prefixes[request_id] = (tokens, keys)
+        return count * block, False
 
     def update_state_after_alloc(self, request, block_ids):
-        state = self._pd_requests.get(request.request_id)
-        self._allocations[request.request_id] = (
-            (
-                []
-                if state is not None
-                and not (state.role == "prefill" and self._history is not None)
-                else self._keys(list(request.get_tokens(0)))
-            ),
-            list(block_ids),
-        )
+        request_id = request.request_id
+        state = self._pd_requests.get(request_id)
+        keys = []
+        if not self.client.pd_gpu or (
+            state is not None and state.role == "prefill" and self._history is not None
+        ):
+            tokens = list(request.get_tokens(0))
+            prefix = self._prefixes.pop(request_id, None)
+            if prefix is not None and prefix[0] == tokens:
+                keys = prefix[1]
+            else:
+                if state is not None and tuple(tokens) != state.tokens:
+                    self._forget_pending(request_id)
+                    raise ValueError("TRT-LLM P/D scheduler prompt differs")
+                if request_id in self._pending:
+                    self._forget_pending(request_id)
+                    raise ValueError(
+                        "TRT-LLM prompt changed after Xavier prefix admission"
+                    )
+                keys = self._keys(tokens)
+            # Retain the snapshot for reallocation of an admitted hit, or
+            # until the tracker validates the first forward's token delta.
+            if request_id in self._pending or self._tracker is not None:
+                self._prefixes[request_id] = (tokens, keys)
+        self._allocations[request_id] = (keys, list(block_ids))
 
     def build_connector_meta(self, scheduler_output):
         # Ranks copy pinned pages before the forward pass whose collectives
@@ -978,9 +1007,16 @@ class XavierConnectorScheduler(KvCacheConnectorScheduler):
             )
         metadata = XavierMetadata()
         if self._tracker is not None:
-            metadata.allocated, metadata.complete = self._tracker.update(
-                scheduler_output
-            )
+            try:
+                metadata.allocated, metadata.complete = self._tracker.update(
+                    scheduler_output, self._prefixes
+                )
+            except Exception:
+                # No worker will receive this batch's admitted pages.
+                for request in scheduler_output.new_requests:
+                    self._forget_pending(request.request_id)
+                    self._tracker.requests.pop(request.request_id, None)
+                raise
         # TRT omits newly suspended async loads from new_requests. Allocated
         # decode requests must still reach the worker to start their transfer.
         async_ids = {
@@ -999,6 +1035,7 @@ class XavierConnectorScheduler(KvCacheConnectorScheduler):
                 continue
             request_id = request.request_id
             pending = self._pending.pop(request_id, None)
+            self._prefixes.pop(request_id, None)
             keys, blocks = self._allocations.pop(request_id, ([], []))
             if not blocks:
                 blocks = list(request.new_block_ids)
@@ -1069,7 +1106,6 @@ class XavierConnectorScheduler(KvCacheConnectorScheduler):
         ticket = self._loading_pins.pop(request.request_id, None)
         if ticket is not None:
             self.client.release(ticket)
-        self._allocations.pop(request.request_id, None)
         self._pd_requests.pop(request.request_id, None)
         destination = self._pd_destinations.pop(request.request_id, None)
         if destination is not None:

@@ -208,3 +208,47 @@ async def test_consumer_close_before_first_read_stops_production(
         for stream in (consumer, barrier, *raw_streams):
             if stream is not None:
                 await _close(stream)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["read", "destroy"])
+async def test_abort_owns_async_stream_close(operation, monkeypatch):
+    actor, _ = _actor()
+    closing, release = asyncio.Event(), asyncio.Event()
+
+    async def chunks():
+        try:
+            yield b"first"
+            pytest.fail("read advanced an aborted generator")
+        finally:
+            closing.set()
+            await release.wait()
+
+    actor._request_streams = {}
+    actor._generators["uid"] = await actor._track_stream(chunks(), "request")
+    assert await actor.__xoscar_next__("uid") == b"first"
+    abort = asyncio.create_task(actor.abort_request("request", block_duration=0))
+    try:
+        await asyncio.wait_for(closing.wait(), 3)
+        # Resume cleanup only after the transport has joined the pending
+        # close. This forces the overlap without relying on task timing.
+        done = actor._request_streams["request"].done
+        wait_for_close = done.wait
+
+        async def join_close():
+            release.set()
+            await wait_for_close()
+
+        monkeypatch.setattr(done, "wait", join_close)
+        if operation == "read":
+            with pytest.raises(Exception, match="^StopIteration$"):
+                await asyncio.wait_for(actor.__xoscar_next__("uid"), 3)
+        else:
+            await asyncio.wait_for(actor.__xoscar_destroy_generator__("uid"), 3)
+        assert release.is_set()
+    finally:
+        release.set()
+        assert await asyncio.wait_for(abort, 3) == "DONE"
+    assert not actor._request_streams
+    assert not actor._generators
+    assert not actor._native_stream_next

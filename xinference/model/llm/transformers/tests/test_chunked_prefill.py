@@ -29,14 +29,17 @@ from typing import List
 import pytest
 import pytest_asyncio
 import torch
+from transformers import BatchEncoding
 from transformers.cache_utils import DynamicCache
 
 from .....api.tests.test_chat_stream_usage import _stream_completion
 from .....core.replica_load import EngineLoad, ReplicaLoad
+from .....types import LoRA
 from ....scheduler.batch import BatchScheduler
 from ....scheduler.chunked import ChunkedPrefillScheduler
 from ....scheduler.request import InferenceRequest
 from .. import prefill_sdpa as sdpa
+from ..chatglm import ChatglmPytorchChatModel
 from ._prefill_utils import (
     _config,
     _continuation_engine,
@@ -866,6 +869,115 @@ async def test_scalar_stop_token_id_keeps_batch_alive(monkeypatch, tmp_path, chu
     for result in (plain, other):
         assert result["choices"][0]["message"]["content"] == " ".join(tokens)
         assert result["choices"][0]["finish_reason"] == "length"
+
+
+@pytest.fixture
+def lora_model(monkeypatch, tmp_path):
+    """Load the same tiny model with the given LoRAs ("first" and "second")."""
+    from peft import LoraConfig, get_peft_model
+    from transformers import LlamaForCausalLM
+
+    torch.manual_seed(2)
+    for name in ("first", "second"):
+        lora_config = LoraConfig(
+            r=8, lora_alpha=64, target_modules=["q_proj", "v_proj", "up_proj"]
+        )
+        lora_config.init_lora_weights = False  # Random weights change the output.
+        lora = get_peft_model(LlamaForCausalLM(_llama_config()), lora_config)
+        lora.save_pretrained(tmp_path / name)
+
+    def load(*names, model_class=None, tokenizer=None, **overrides):
+        torch.manual_seed(3)
+        return _make_model(
+            monkeypatch,
+            tmp_path,
+            _config(**overrides),
+            tokenizer=tokenizer,
+            model_class=model_class,
+            peft_model=[LoRA(name, str(tmp_path / name)) for name in names],
+        )
+
+    return load
+
+
+async def _lora_answers(model, *requests):
+    """Serve ``(lora_name, max_tokens)`` requests together."""
+    results = await asyncio.gather(
+        *(
+            _chat(
+                model,
+                "lora test",
+                {"max_tokens": max_tokens, "temperature": 0.0, "lora_name": name},
+            )
+            for name, max_tokens in requests
+        ),
+        return_exceptions=True,
+    )
+    await model.stop_scheduler()
+    return [
+        (
+            str(result)
+            if isinstance(result, Exception)
+            else result["choices"][0]["message"]["content"].split()
+        )
+        for result in results
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("chunked", [False, True], ids=["batch", "chunked_prefill"])
+async def test_lora_name_selects_lora(lora_model, chunked):
+    """Requests served together run with the LoRA each of them names, or with
+    the first one if they name none."""
+    options = {"enable_chunked_prefill": chunked}
+    (first,) = await _lora_answers(lora_model("first", **options), (None, 8))
+    (second,) = await _lora_answers(lora_model("second", **options), (None, 8))
+    assert first != second
+
+    results = await _lora_answers(
+        lora_model("first", "second", **options),
+        ("second", 8),
+        ("first", 3),
+        (None, 8),
+        ("second", 5),
+        ("other", 8),
+        ("first", 8),
+    )
+
+    unknown = results.pop(4)
+    assert results == [second, first[:3], first, second[:5], first]
+    assert "LoRA `other` is not loaded" in unknown
+
+
+@pytest.mark.asyncio
+async def test_loras_do_not_share_a_prefix_cache(lora_model):
+    options = {"enable_prefix_cache": True, "prefix_cache_min_tokens": 2}
+    (second,) = await _lora_answers(lora_model("second", **options), (None, 8))
+    model = lora_model("first", "second", **options)
+    await _chat(model, "lora test", {"max_tokens": 1, "lora_name": "first"})
+    assert await _lora_answers(model, ("second", 8)) == [second]
+
+
+@pytest.mark.asyncio
+async def test_completion_does_not_switch_lora_of_glm_chats(lora_model):
+    """GLM chats call generate() themselves, always with the first LoRA."""
+    prompt = BatchEncoding({"input_ids": torch.tensor([[3, 10, 17]])})
+    tokenizer = _WordTokenizer()
+    tokenizer.apply_chat_template = lambda *args, **kwargs: prompt
+    model = lora_model(
+        "first", "second", model_class=ChatglmPytorchChatModel, tokenizer=tokenizer
+    )
+
+    def chat():
+        config = {"max_tokens": 8, "do_sample": False}
+        answer = model.chat([{"role": "user", "content": "hello"}], config)
+        return answer["choices"][0]["message"]["content"]
+
+    before = chat()
+    await model.generate("hello", {"max_tokens": 1, "lora_name": "second"})
+    after = chat()
+    await model.stop_scheduler()
+    assert after == before
 
 
 @pytest.mark.asyncio
