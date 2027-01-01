@@ -87,7 +87,7 @@ def generate_world_description(
 def match_world_model(
     model_name: str,
     download_hub: Optional[
-        Literal["huggingface", "modelscope", "openmind_hub", "csghub"]
+        Literal["auto", "huggingface", "modelscope", "openmind_hub", "csghub"]
     ] = None,
 ) -> WorldModelFamilyV1:
     from ..utils import download_from_modelscope
@@ -100,7 +100,7 @@ def match_world_model(
 
     model_families = BUILTIN_WORLD_MODELS[model_name]
     if download_hub == "modelscope" or (
-        download_hub is None and download_from_modelscope()
+        download_hub in (None, "auto") and download_from_modelscope()
     ):
         candidates = [x for x in model_families if x.model_hub == "modelscope"]
         if candidates:
@@ -160,7 +160,7 @@ def create_world_model_instance(
     model_uid: str,
     model_name: str,
     download_hub: Optional[
-        Literal["huggingface", "modelscope", "openmind_hub", "csghub"]
+        Literal["auto", "huggingface", "modelscope", "openmind_hub", "csghub"]
     ] = None,
     model_path: Optional[str] = None,
     model_engine: Optional[str] = None,

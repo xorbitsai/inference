@@ -11,6 +11,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+# CI: linux
 
 import asyncio
 import base64
@@ -993,3 +994,19 @@ async def test_world_runner_is_terminated_on_abort(tmp_path):
         await asyncio.wait_for(run_task, timeout=5)
     with model._process_lock:
         assert "abort-me" not in model._running_processes
+
+
+@pytest.mark.parametrize("download_hub", [None, "auto"])
+@pytest.mark.parametrize(
+    ("use_modelscope", "expected_hub"),
+    [(True, "modelscope"), (False, "huggingface")],
+)
+def test_match_world_model_auto_download_hub_respects_modelscope(
+    monkeypatch, download_hub, use_modelscope, expected_hub
+):
+    monkeypatch.setattr(
+        "xinference.model.utils.download_from_modelscope",
+        lambda: use_modelscope,
+    )
+    model_spec = match_world_model("Astra", download_hub)
+    assert model_spec.model_hub == expected_hub
