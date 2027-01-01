@@ -247,7 +247,7 @@ MiniCPM-o 5.5
 
 Use two GPUs on the same CUDA worker for the 35B-A3B BF16 model (for example, two H100 80 GB GPUs). Both engines split the Thinker across both GPUs and accept audio, images, video frames and interruptions.
 
-vLLM-Omni supports up to eight sessions with this preset. It accepts tools at session start. SGLang-Omni defaults to two sessions and supports ``input.text`` and ``session.update`` in chat mode. For tools, launch SGLang-Omni with ``sampling={"duplex_protocol": "fc"}`` instead. Neither tool mode accepts typed input.
+vLLM-Omni supports up to eight sessions with this preset. It accepts tools at session start. SGLang-Omni defaults to two sessions and supports ``input.text`` and ``session.update`` in chat mode. For tools, launch SGLang-Omni with ``sampling={"duplex_protocol": "fc"}`` instead. Neither tool mode accepts typed input. The fixed SGLang-Omni TP2 profile requires ``mps="off"`` and rejects ``stage_gpus``, ``cuda_ipc_pool_size_mb`` and ``stage_kv_cache_bytes``.
 
 .. code-block:: python
 
@@ -259,7 +259,7 @@ vLLM-Omni supports up to eight sessions with this preset. It accepts tools at se
 
 For W4A16 on the same two GPUs, set ``quantization="Int4"`` and choose ``model_format="gptq"`` (GPTQ), ``model_format="awq"`` (AWQ) or ``model_format="pytorch"`` (RTN). Only the routed experts are quantized. For legacy vision weights, vLLM-Omni needs about 4 GB of temporary disk space per replica until the model stops.
 
-The original RTN tokenizer lacks 24 duplex tokens. Xinference loads the processor and configuration from the official GPTQ repository on the same hub, keeping the RTN weights. When using ``model_path`` or deploying offline, set ``processor_path`` to a local copy of that processor and configuration. Include ``fc_protocol.py`` for vLLM-Omni tool calls.
+The original RTN tokenizer lacks 24 duplex tokens. Xinference loads the processor and configuration from the official GPTQ repository on the same hub, keeping the RTN weights. Download-only mode also caches these files for offline use. When using ``model_path``, set ``processor_path`` to a local copy of that processor and configuration. Include ``fc_protocol.py`` for vLLM-Omni tool calls.
 
 This GPTQ configuration ran a voice session on two RTX 3090 Ti GPUs with a 512 MiB Thinker KV cache. Test concurrency and call duration on your hardware.
 

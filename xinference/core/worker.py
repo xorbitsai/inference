@@ -6676,11 +6676,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             and (model_name == "MiniCPM-o-5.5" or "MiniCPMO" in (architectures or []))
         )
         if install_vocoder:
-            regular_packages = [
-                pkg
-                for pkg in regular_packages
-                if pkg.split(";", 1)[0].strip() != vocoder
-            ]
+            regular_packages.remove(vocoder)
         flash_attn_cuda_available = bool(flash_attn_packages) and (
             cls._is_cuda_device_available()
         )
@@ -8843,6 +8839,11 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
 
         if model_type == "llm":
             from ..model.llm.core import parse_bool_launch_arg
+
+            if model_name == "MiniCPM-o-5.5":
+                from ..model.llm.omni.minicpmo55 import rtn_processor_spec
+
+                add_spec(rtn_processor_spec(family, payload.get("processor_path")))
 
             if parse_bool_launch_arg(
                 payload.get("enable_mtp", False)

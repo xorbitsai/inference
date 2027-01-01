@@ -21,7 +21,7 @@ import json
 import tempfile
 from pathlib import Path
 
-from ...utils import ModelArtifactSource
+from ...utils import ModelArtifactSource, create_symlink
 from .core import OmniModel
 
 _PROCESSOR_FILES = [
@@ -42,25 +42,55 @@ _PROCESSOR_FILES = [
 ]
 
 
-def _duplex_processor(hub: str | None, processor_path: str | None) -> Path:
-    if processor_path:
-        return Path(processor_path).absolute()
+def rtn_processor_spec(family, processor_path: str | None):
+    """Resolve the companion for both download accounting and cache-only launches."""
     from ..llm_family import match_llm
 
-    if hub not in ("huggingface", "modelscope"):
-        raise ValueError("Specify processor_path for a local MiniCPM-o 5.5 processor")
+    spec = family.model_specs[0]
+    if (
+        family.model_name != "MiniCPM-o-5.5"
+        or spec.model_format != "pytorch"
+        or spec.quantization != "Int4"
+        or family._model_path_supplied
+        or spec.model_uri
+        or processor_path
+    ):
+        return None
     # The GPTQ release has the same embedding and output token rows as RTN,
     # and ships the complete duplex vocabulary. Never fetch a second set of weights.
-    source = ModelArtifactSource("modelscope" if hub == "modelscope" else "huggingface")
-    family = match_llm("MiniCPM-o-5.5", "gptq", 35, "Int4", download_hub=source.hub)
-    spec = family.model_specs[0] if family and family.model_specs else None
-    if not spec or not spec.model_id:
+    gptq = match_llm("MiniCPM-o-5.5", "gptq", 35, "Int4", download_hub=spec.model_hub)
+    if not gptq or not gptq.model_specs or not gptq.model_specs[0].model_id:
         raise ValueError("Cannot resolve MiniCPM-o 5.5 duplex processor")
-    return Path(
-        source.snapshot_download(
+    return gptq.model_specs[0]
+
+
+def _legacy_rtn(config: dict) -> bool:
+    return config.get("version") == "4.6" and config.get("vocab_size") == 248168
+
+
+def _cache_processor(root: Path, spec) -> Path:
+    from filelock import FileLock
+
+    # Keep only metadata links in the managed RTN cache. A second launch can
+    # then use the companion offline without consulting either hub's API.
+    cache = root.resolve() / ".xinference-processor" / spec.model_hub
+    required = (
+        "config.json",
+        "tokenizer.json",
+        "configuration_minicpmo.py",
+        "fc_protocol.py",
+    )
+    with FileLock(str(cache) + ".lock"):
+        if all((cache / name).is_file() for name in required):
+            return cache
+        snapshot = ModelArtifactSource(spec.model_hub).snapshot_download(
             spec.model_id, revision=spec.model_revision, allow_patterns=_PROCESSOR_FILES
         )
-    ).absolute()
+        create_symlink(snapshot, str(cache), allow_patterns=_PROCESSOR_FILES)
+        for name in required:
+            if not (cache / name).is_file():
+                raise FileNotFoundError(f"Missing {name} in {spec.model_id}")
+    return cache
 
 
 class MiniCPMO55Weights(OmniModel):
@@ -70,6 +100,16 @@ class MiniCPMO55Weights(OmniModel):
         "awq": ("Int4",),
         "gptq": ("Int4",),
     }
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        # Worker download-only requests construct this adapter but skip load().
+        spec = rtn_processor_spec(self.model_family, self.config.get("processor_path"))
+        if not spec:
+            return
+        root = Path(self.model_path)
+        if _legacy_rtn(json.loads((root / "config.json").read_bytes())):
+            self.config["processor_path"] = str(_cache_processor(root, spec))
 
     @classmethod
     def match_json(cls, llm_family, llm_spec, quantization):
@@ -90,11 +130,6 @@ class MiniCPMO55Weights(OmniModel):
             self._prepare_checkpoint(
                 Path(original),
                 view,
-                (
-                    None
-                    if self.model_family._model_path_supplied
-                    else self.model_spec.model_hub
-                ),
                 self.config.get("processor_path"),
             )
             self.model_path = str(view)
@@ -117,7 +152,6 @@ class MiniCPMO55Weights(OmniModel):
         cls,
         source: Path,
         view: Path,
-        hub: str | None,
         processor_path: str | None = None,
     ) -> None:
         """Adapt module names without editing the shared hub snapshot."""
@@ -140,10 +174,14 @@ class MiniCPMO55Weights(OmniModel):
         packed = [key for key in weights if key.endswith(".weight_packed")]
         if not packed or any(".mlp.experts." not in key for key in packed):
             raise ValueError("Expected MiniCPM-o 5.5 expert-only quantization")
-        if config.get("version") == "4.6" and config.get("vocab_size") == 248168:
+        if _legacy_rtn(config):
             # The initial RTN snapshot has a 248144-entry tokenizer and lacks
             # the composite Qwen3.5 text config required by the native engines.
-            processor = _duplex_processor(hub, processor_path)
+            if not processor_path:
+                raise ValueError(
+                    "Specify processor_path for a local MiniCPM-o 5.5 processor"
+                )
+            processor = Path(processor_path).absolute()
             config = json.loads((processor / "config.json").read_bytes())
             if (
                 config.get("vocab_size") != 248168
@@ -159,7 +197,7 @@ class MiniCPMO55Weights(OmniModel):
         quant["ignore"] = [r"re:^(?!.*\.mlp\.experts(?:\.|$)).*"]
         cls._prepare_vision(source, view, index)
         for path in source.absolute().iterdir():
-            if (view / path.name).exists():
+            if path.name == ".xinference-processor" or (view / path.name).exists():
                 continue
             if path.name == "assets" and not (path / "ref_audio_en.wav").is_file():
                 # Some releases ship only the original reference. Both native

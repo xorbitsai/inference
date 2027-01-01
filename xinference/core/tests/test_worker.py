@@ -1287,6 +1287,11 @@ def test_minicpmo55_vocoder_install_failure(monkeypatch, failure):
     from .. import virtual_env_manager
 
     def run(command, cancel_event):
+        assert (
+            command[command.index("--default-index") + 1]
+            == "https://mirror.test/simple"
+        )
+        assert command[command.index("--find-links") + 1] == "/wheels"
         return subprocess.CompletedProcess(
             command, int(command[-1] == failure), "build log", "failed token=private"
         )
@@ -1297,7 +1302,10 @@ def test_minicpmo55_vocoder_install_failure(monkeypatch, failure):
     monkeypatch.setattr(virtual_env_manager, "_run_post_install_command", run)
     with pytest.raises(RuntimeError) as exc:
         virtual_env_manager.install_minicpmo_vocoder(
-            DummyVirtualEnvManager(), "minicpmo-utils==2.0.2", {}, None
+            DummyVirtualEnvManager(),
+            "minicpmo-utils==2.0.2",
+            {"index_url": "https://mirror.test/simple", "find_links": ["/wheels"]},
+            None,
         )
     message = str(exc.value)
     assert failure in message and "build log" in message and "failed" in message
@@ -5765,6 +5773,26 @@ def test_resolve_llm_download_repositories_reports_spec_mismatch(
                 **overrides,
             }
         )
+
+
+@pytest.mark.parametrize("hub", ["huggingface", "modelscope"])
+def test_minicpmo55_processor_repositories(hub):
+    resolve = WorkerActor._resolve_model_download_repositories
+    payload = dict(
+        model_name="MiniCPM-o-5.5",
+        model_format="pytorch",
+        quantization="Int4",
+        download_hub=hub,
+    )
+    org = "openbmb" if hub == "huggingface" else "OpenBMB"
+    primary = {"model_hub": hub, "model_id": f"{org}/MiniCPM-o-5_5-int4"}
+    companion = {"model_hub": hub, "model_id": f"{org}/MiniCPM-o-5_5-GPTQ"}
+    assert resolve(payload) == [primary, companion]
+    assert resolve(dict(payload, processor_path="/processor")) == [primary]
+    assert resolve(dict(payload, model_path="/local")) == []
+    assert resolve(dict(payload, model_format="gptq")) == [companion]
+    assert len(resolve(dict(payload, model_format="awq"))) == 1
+    assert len(resolve(dict(payload, quantization="none"))) == 1
 
 
 def test_resolve_llm_download_repositories_includes_drafter(monkeypatch):

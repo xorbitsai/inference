@@ -201,8 +201,13 @@ class SGLangMiniCPMO55(MiniCPMO55Weights, SGLangOmniModel):
         devices = getattr(self.model_family, "accelerators", None)
         if (len(devices) if devices else self._get_cuda_count()) != 2:
             raise ValueError("MiniCPM-o-5.5 on SGLang-Omni requires n_gpu=2")
-        if "stage_gpus" in self.config:
-            raise ValueError("MiniCPM-o-5.5 uses fixed TP2 stage placement")
+        for key in ("stage_gpus", "cuda_ipc_pool_size_mb", "stage_kv_cache_bytes"):
+            if key in self.config:
+                raise ValueError(
+                    f"MiniCPM-o-5.5 uses a fixed TP2 profile without {key}"
+                )
+        if self.config.get("mps", "off") != "off":
+            raise ValueError("MiniCPM-o-5.5 requires mps='off' on SGLang-Omni")
         # As in upstream's TP2 profile, perception and speech share rank 0,
         # the Talker shares rank 1. Hybrid recurrent state cannot be restored
         # from the radix cache.
@@ -369,8 +374,11 @@ class SGLangSession(OmniSession):
 
     async def _insert(self, role: str, text: str) -> None:
         if self.model.update_instructions:
-            # The 5.5 runtime orders injections at the current audio boundary.
-            await self._submit_control(self.native.create_item, role, text)
+            # Queue at the current audio boundary. Waiting for audio to drain
+            # would hold the submission lock needed by interrupt() to cancel.
+            await self._submit_control(
+                lambda: self.native.create_item(role, text, wait=False)
+            )
             return
         # Wait for prior PCM outside the submission lock so a slow receipt
         # cannot block cancellation. Bound the whole wait, not each receipt.
