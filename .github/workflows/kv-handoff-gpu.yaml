@@ -1,0 +1,120 @@
+name: vLLM KV handoff
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, ready_for_review]
+    paths: &handoff_paths
+      - '.github/workflows/kv-handoff-gpu.yaml'
+      - 'xinference/core/model_generation.py'
+      - 'xinference/core/tests/test_model_generation_gpu.py'
+      - 'xinference/model/llm/vllm/core.py'
+      - 'xinference/model/llm/vllm/kv_handoff*.py'
+      - 'xinference/model/llm/vllm/xavier/transfer.py'
+      - 'xinference/model/llm/vllm/xavier/v1_connector.py'
+      - 'xinference/model/llm/xavier/backends/lmcache.py'
+  push:
+    branches: [main]
+    paths: *handoff_paths
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: Optional Linux runner label with two free NVIDIA GPUs
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  handoff:
+    # Keep PR code on the existing hosted T4. Set KV_HANDOFF_GPU_RUNNER to a
+    # two-GPU label for automatic post-merge TP and PP acceptance.
+    if: >-
+      (github.event_name == 'pull_request' && !github.event.pull_request.draft) ||
+      (github.event_name == 'push' && vars.KV_HANDOFF_GPU_RUNNER != '') ||
+      github.event_name == 'workflow_dispatch'
+    runs-on: ${{ github.event_name == 'pull_request' && 'gpu-t4' || inputs.runner || vars.KV_HANDOFF_GPU_RUNNER || 'gpu-t4' }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        vllm: ${{ fromJSON(github.event_name == 'pull_request' && '["0.36.0"]' || '["0.34.0","0.35.0","0.36.0"]') }}
+    env:
+      NO_WEB_UI: '1'
+      XINFERENCE_TEST_KV_HANDOFF: '1'
+      XINFERENCE_ALLOW_MULTI_REPLICA_PER_GPU: '1'
+      XINFERENCE_AUTH_ADVANCED: 'false'
+      MULTI_GPU: ${{ github.event_name != 'pull_request' && (inputs.runner != '' || vars.KV_HANDOFF_GPU_RUNNER != '') }}
+      VLLM_VERSION: ${{ matrix.vllm }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: false
+      - name: Prepare isolated engine environment
+        run: |
+          set -euo pipefail
+          nvidia-smi --query-gpu=name,memory.free,driver_version --format=csv
+          uv venv --python 3.12
+          source .venv/bin/activate
+          # LMCache 0.5.9 caps the telemetry API at 1.40. vLLM requires
+          # >=1.45.1. Use a matching API and exporter only in this test venv.
+          printf '%s\n' opentelemetry-api==1.45.3 opentelemetry-exporter-prometheus==0.66b3 > "$RUNNER_TEMP/otel.txt"
+          uv pip install --overrides "$RUNNER_TEMP/otel.txt" -e '.[dev]' "vllm==$VLLM_VERSION" lmcache==0.5.9
+          uv pip freeze > packages.txt
+          echo "$VIRTUAL_ENV/bin" >> "$GITHUB_PATH"
+      - name: Verify CUDA and stage Qwen3-0.6B
+        run: |
+          python - <<'PY'
+          import os
+          import torch
+          from huggingface_hub import snapshot_download
+          from xinference.model.llm.xavier.backends.lmcache import check_lmcache_available
+
+          required = 2 if os.environ["MULTI_GPU"] == "true" else 1
+          assert torch.cuda.device_count() >= required, f"Expected {required} visible GPUs"
+          check_lmcache_available()
+          model = snapshot_download("Qwen/Qwen3-0.6B", revision="c1899de289a04d12100db370d81485cdf75e47ca",
+                                    allow_patterns=["*.safetensors", "*.json", "*.txt"])
+          with open(os.environ["GITHUB_ENV"], "a") as output:
+              print(f"XINFERENCE_TEST_GENERATION_MODEL_PATH={model}", file=output)
+          PY
+      - name: Exercise disk recovery and live replacements
+        run: |
+          set -euo pipefail
+          run_case() {
+            local name="$1" node="$2"
+            python -m pytest -vv -rP --timeout=1200 --basetemp="logs/$name" --junitxml="$name.xml" "$node"
+            python - "$name.xml" <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+          cases = ET.parse(sys.argv[1]).findall(".//testcase")
+          assert cases and all(case.find("skipped") is None for case in cases), "GPU acceptance skipped"
+          PY
+          }
+          suite=xinference/core/tests/test_model_generation_gpu.py
+          mkdir -p logs
+          run_case disk xinference/model/llm/xavier/tests/test_backends.py::test_lmcache_real_disk_roundtrip
+          run_case shards "$suite::test_gpu_lmcache_shard_reregistration"
+          if [[ "$MULTI_GPU" == true ]]; then
+            export XINFERENCE_TEST_GENERATION_GPU=0,1
+            XINFERENCE_TEST_GENERATION_TP=2 XINFERENCE_TEST_GENERATION_PP=1 run_case tp2 "$suite::test_gpu_xavier_kv_handoff[local]"
+            XINFERENCE_TEST_GENERATION_TP=1 XINFERENCE_TEST_GENERATION_PP=2 run_case pp2 "$suite::test_gpu_xavier_kv_handoff[local]"
+          else
+            run_case single "$suite::test_gpu_kv_handoff[local]"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: kv-handoff-${{ matrix.vllm }}
+          retention-days: 7
+          path: |
+            packages.txt
+            *.xml
+            logs/**/result.json
+            logs/**/*.log
