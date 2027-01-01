@@ -2332,6 +2332,7 @@ async def test_single_vllm_lmcache_replica_uses_sharded_snapshots(
         ("vLLM", 2, {"xavier_cache_backend": "native", "xavier_cache_bytes": 8192}),
         ("SGLang", 1, {}),
         ("TRT-LLM", 2, {"xavier_cache_bytes": 16384}),
+        ("MLX", 2, {"model_format": "mlx"}),
     ]
     + [
         (
@@ -2373,6 +2374,17 @@ async def test_xavier_replica_handoff(
         await supervisor.launch_builtin_model(**kwargs)
     assert not actors
     provider.SUPPORTS_XAVIER_SCALE_IN = True
+    if engine == "MLX":
+        with pytest.raises(ValueError, match="native Xavier storage"):
+            await supervisor.launch_builtin_model(
+                **kwargs,
+                xavier_cache_backend="lmcache",
+                xavier_cache_backend_config={
+                    "disk_bytes": 32768,
+                    "disk_path": "/cache",
+                },
+            )
+        assert not actors
     if engine == "TRT-LLM" and options.get("xavier_cache_backend") == "lmcache":
         invalid = dict(
             kwargs,
@@ -2415,6 +2427,9 @@ async def test_xavier_replica_handoff(
         assert cache.constructor_kwargs["capacity_bytes"] == expected
     for worker in workers:
         worker.launch_rank0_model.assert_not_awaited()
+        assert (
+            "_xavier_cache_config" not in worker.launch_builtin_model.call_args.kwargs
+        )
         assert worker.launch_builtin_model.call_args.kwargs["xavier_config"] == {
             ("autoscaling_lmcache" if lmcache else "native_scale_in"): True,
             "cpu_prefix_cache": {

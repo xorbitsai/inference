@@ -40,6 +40,7 @@ from typing import (
     Callable,
     Dict,
     List,
+    Mapping,
     Optional,
     Tuple,
     Union,
@@ -1659,6 +1660,25 @@ def _audio_response_media_type(response_format: Optional[str]) -> str:
     return _AUDIO_RESPONSE_MEDIA_TYPES.get(
         normalized_format, "application/octet-stream"
     )
+
+
+def _apply_groovamusic_options(
+    body: SpeechRequest, fields: Mapping[str, Any], kwargs: Dict[str, Any]
+) -> None:
+    # SpeechRequest accepts coerced strings and booleans for legacy TTS clients.
+    if not isinstance(fields["input"], str):
+        raise InvalidModelRequestError("GroovaMusic input must be a lyrics string.")
+    if not isinstance(fields.get("stream", False), bool):
+        raise InvalidModelRequestError("GroovaMusic stream must be a boolean.")
+    if fields.get("response_format") is None:
+        body.response_format = "wav"
+    for name in ("instruct", "cot"):
+        if name in fields:
+            if name in kwargs:
+                raise InvalidModelRequestError(
+                    f"Provide {name} either at the top level or in kwargs, only once."
+                )
+            kwargs[name] = fields[name]
 
 
 def _encode_embeddings_base64(embedding: Union[bytes, str]) -> str:
@@ -6311,6 +6331,11 @@ class RESTfulAPI(CancelMixin):
                     raise HTTPException(status_code=400, detail="Invalid seed") from exc
             parsed_kwargs["seed"] = seed
         parsed_kwargs.pop("_speech_call_id", None)
+        for name in ("input", "voice", "speed", "stream", "response_format"):
+            if name in parsed_kwargs:
+                raise HTTPException(
+                    status_code=400, detail=f"Provide {name} at the top level."
+                )
         for field in ("source_audio_path", "prompt_audio_path"):
             if field in f or field in parsed_kwargs:
                 raise HTTPException(
@@ -6325,6 +6350,23 @@ class RESTfulAPI(CancelMixin):
         )
 
         try:
+            if (
+                "instruct" in f
+                or "cot" in f
+                or (
+                    "instruct" in parsed_kwargs
+                    and (
+                        f.get("response_format") is None
+                        or not isinstance(f["input"], str)
+                        or not isinstance(f.get("stream", False), bool)
+                    )
+                )
+            ):
+                description = await (await self._get_supervisor_ref()).describe_model(
+                    model_uid, selected_replica_uid=model.uid.decode()
+                )
+                if description.get("model_family") == "groovamusic":
+                    _apply_groovamusic_options(body, f, parsed_kwargs)
             if prompt_speech is not None:
                 parsed_kwargs["prompt_speech"] = await prompt_speech.read()
             if prompt_latent is not None:

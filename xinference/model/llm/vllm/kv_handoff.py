@@ -19,14 +19,18 @@ from contextlib import ExitStack
 from pathlib import Path
 from typing import Any, Dict, Optional
 
+SUPPORTED_VLLM_VERSIONS = ("0.34.0", "0.35.0", "0.36.0")
 PROTOCOL = 5
 MODULE = "xinference.model.llm.vllm.kv_handoff_engine"
 GENERATION_KEY = "xinference_kv_generation"
 
 
 def configure(config: Dict[str, Any], version: str) -> None:
-    if sys.platform != "linux" or version.split("+")[0] != "0.34.0":
-        raise ValueError("KV handoff requires Linux and vLLM 0.34.0")
+    if sys.platform != "linux" or version.split("+")[0] not in SUPPORTED_VLLM_VERSIONS:
+        versions = ", ".join(SUPPORTED_VLLM_VERSIONS)
+        raise ValueError(
+            f"KV handoff requires Linux and one of these vLLM versions: {versions}"
+        )
     size = config.get("kv_cache_memory_bytes")
     if size is not None and (type(size) is not int or size <= 0 or size % 1024):
         raise ValueError(

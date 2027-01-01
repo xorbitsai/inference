@@ -1040,6 +1040,10 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
             from ..model.llm.trt_llm.core import TRTLLMModel
 
             cast(TRTLLMModel, self._model).set_xavier_config(xavier_config)
+        elif xavier_config and _is_backend(self._model, "llm.mlx.core", "MLXModel"):
+            from ..model.llm.mlx.core import MLXModel
+
+            cast(MLXModel, self._model).set_xavier_config(xavier_config)
 
         if "_engine_load_reporter" in self.__dict__:
             self._engine_load_reporter.enable_engine_load_reporting()

@@ -300,15 +300,27 @@ msgid ""
 "rank stores and loads its own shard of a block; a block is shared once all "
 "of its shards are stored. Blocks that cover image placeholders are keyed by "
 "the image content. Only the cache groups that vLLM itself reuses for prefix "
-"hits are shared; vLLM rebuilds per-request state such as sliding windows. "
-"These cache groups must use one block size, so models that mix block sizes "
-"are rejected with TP>1 or multimodal inputs."
+"hits are shared. Shared groups must use the same block size when TP or PP "
+"exceeds one or inputs are multimodal. On vLLM 0.35 and 0.36, this rule also "
+"applies to single-GPU text models with prefix-cacheable sliding windows."
 msgstr ""
 "共享 CPU 快照的普通副本（未设置 ``xavier_cache_bytes``）可以通过张量并行跨多张 "
 "GPU，并可部署多模态模型。所有副本需使用相同的 ``tensor_parallel_size`` 和 ``n_gpu``。每个 TP rank "
 "存取各自的 block 分片；一个 block 的所有分片都存入后才会被共享。覆盖图片占位符的 block 以图片内容作为缓存键的一部分。只共享 "
-"vLLM 自身用于前缀命中的缓存组；滑动窗口等按请求的状态由 vLLM 重建。这些缓存组必须使用同一 block 大小，因此混用多种 block "
-"大小的模型在 TP>1 或多模态输入下会被拒绝。"
+"vLLM 自身用于前缀命中的缓存组。当 TP 或 PP 大于 1，或使用多模态输入时，所有共享缓存组的 block 大小必须相同。在 vLLM 0.35"
+" 和 0.36 中，如果滑动窗口支持前缀缓存，单卡文本模型也必须满足这一要求。"
+
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid ""
+"On vLLM 0.35 and 0.36, prefix-cacheable sliding windows require Xavier CPU "
+"snapshots on ordinary replicas (``hybrid`` role). Omit "
+"``xavier_gpu_cache_bytes``. You can also set it to ``0`` for a single "
+"replica or when TP or PP exceeds 1. Xavier rejects P/D roles, positive GPU "
+"budgets and ``0`` on multiple unsharded replicas at launch."
+msgstr ""
+"在 vLLM 0.35 和 0.36 中，支持前缀缓存的滑动窗口要求普通副本（``hybrid`` 角色）使用 Xavier CPU 快照。请省略 "
+"``xavier_gpu_cache_bytes``。如果只有一个副本，或 TP、PP 中至少有一个大于 1，也可以设为 ``0``。使用 P/D "
+"角色、设置正数 GPU 缓存预算，或在多个未分片的副本上设为 ``0``，都会导致启动失败。"
 
 #: ../../source/user_guide/vllm_enhancement.rst
 msgid ""
@@ -699,3 +711,11 @@ msgstr "缩容时，使用任一后端，vLLM 0.34.x、0.35.0 或 0.36.0 都能�
 
 msgid "For scale-in with either backend, use vLLM 0.34.x, 0.35.0 or 0.36.0 for Qwen3.5, Qwen3.6 and Qwen3.8 (including Flash-Next), and vLLM 0.36.0 for Qwen4-35B-A3B. Check the model environment version before launch. Enable hybrid KV cache management and prefix caching. Set ``language_model_only=True`` for multimodal checkpoints. Xavier preserves attention KV and aligned recurrent states, including the convolution state and indexer data where present. A missing state prevents reuse at that boundary."
 msgstr "两种后端都支持缩容交接。Qwen3.5、Qwen3.6 和 Qwen3.8（含 Flash-Next）使用 vLLM 0.34.x、0.35.0 或 0.36.0，Qwen4-35B-A3B 使用 vLLM 0.36.0。启动前请检查模型环境中的版本。启用混合 KV 缓存管理和前缀缓存。对多模态检查点设置 ``language_model_only=True``。Xavier 保留注意力 KV 和对齐的循环状态，模型有卷积状态和索引器数据时也一并保留。缺少状态时，该位置的前缀无法复用。"
+
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid "For MLX replica policies with Xavier handoff, use ``enable_xavier=True`` and native storage. Before removing a replica, Xavier reserves space in the shared CPU cache for all prefixes still in its local prompt cache and copies missing pages. Surviving and new replicas can reuse matching prefixes on demand. If capacity is insufficient or the transfer fails, the replica keeps serving. MLX handoff during scale-in does not support LMCache or P/D."
+msgstr "MLX 使用支持 Xavier 交接的副本策略时，请设置 ``enable_xavier=True`` 并使用原生存储。移除副本前，Xavier 会在共享 CPU 缓存中为该副本本地提示词缓存中仍驻留的所有前缀预留空间，并补齐缺失的缓存页。剩余副本和新增副本均可按需复用匹配的前缀。容量不足或传输失败时，原副本继续服务。MLX 缩容交接不支持 LMCache 或 P/D。"
+
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid "Size ``xavier_cache_bytes`` for the distinct pages of all resident prompt prefixes on the departing replica and any pages reserved by other handoffs. Each 64-token page costs ``256 * num_layers * num_kv_heads * head_dim`` bytes, even for a partial page. Limit each replica's local cache with ``prompt_cache_size`` (default 2 entries) and ``prompt_cache_bytes`` (no byte limit by default)."
+msgstr "设置 ``xavier_cache_bytes`` 时，需计入待移除副本本地所有驻留提示词前缀的缓存页，以及其他交接已预留的页。相同的页只计一次。每页容纳 64 个 token，占用 ``256 * num_layers * num_kv_heads * head_dim`` 字节，未满一页也按整页计算。可通过 ``prompt_cache_size`` （默认 2 条）和 ``prompt_cache_bytes`` （默认不限字节数）限制每个副本的本地缓存。"

@@ -1,0 +1,59 @@
+[
+  {
+    "version": 2,
+    "model_name": "GroovaMusic",
+    "model_family": "groovamusic",
+    "model_description": "GroovaMusic Producer generates 48 kHz stereo songs from a style description and structured lyrics, with optional ABC planning and streaming. The GroovaMusic Academic Research License permits non-commercial academic research only and prohibits production deployment and music generation services for others.",
+    "model_ability": [
+      "text2music"
+    ],
+    "multilingual": true,
+    "model_format": "pytorch",
+    "model_specs": [
+      {
+        "engine": "PyTorch",
+        "model_src": {
+          "huggingface": {
+            "model_id": "inclusionAI/GroovaMusic",
+            "model_revision": "main"
+          }
+        }
+      },
+      {
+        "engine": "SGLang",
+        "model_src": {
+          "huggingface": {
+            "model_id": "inclusionAI/GroovaMusic",
+            "model_revision": "main"
+          }
+        }
+      }
+    ],
+    "virtualenv": {
+      "packages": [
+        "torch==2.11.0 ; #engine# == \"PyTorch\" or #engine# == \"SGLang\"",
+        "transformers==5.3.0 ; #engine# == \"PyTorch\"",
+        "transformers==5.8.1 ; #engine# == \"SGLang\"",
+        "tokenizers==0.22.2",
+        "safetensors>=0.5.2,<1",
+        "pydantic>=2.10.5,<3",
+        "einops>=0.8.2,<1",
+        "numpy>=1.26.4,<2.6 ; #engine# == \"PyTorch\"",
+        "numpy>=1.26.4,<2.3 ; #engine# == \"SGLang\"",
+        "pandas<3 ; #engine# == \"SGLang\"",
+        "av==16.1.0",
+        "kernels==0.14.1 ; #engine# == \"SGLang\"",
+        "flash-attn==2.8.3.post1 ; #engine# == \"SGLang\"",
+        "sglang==0.5.13.post1 ; #engine# == \"SGLang\"",
+        "sglang-kernel==0.4.3 ; #engine# == \"SGLang\""
+      ],
+      "extra_index_url": [
+        "https://download.pytorch.org/whl/cu128",
+        "https://download.pytorch.org/whl/cu130"
+      ],
+      "index_strategy": "unsafe-best-match",
+      "no_build_isolation": true
+    },
+    "updated_at": 1798760499
+  }
+]

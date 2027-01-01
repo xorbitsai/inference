@@ -2334,10 +2334,12 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         requested_ips = [item for item in requested_ips if item]
         if not requested_ips:
             return False
-        current_ips = {
-            address.split(":")[0] for address in self._worker_address_to_worker
-        }
-        return not any(item in current_ips for item in requested_ips)
+        # Accept both a bare host and a full worker address, the same as
+        # _resolve_worker_addresses does for regular launches. Keep waiting
+        # until every entry resolves, since the launch fails if one is missing.
+        addresses = set(self._worker_address_to_worker)
+        hosts = {SupervisorActor._get_worker_host(address) for address in addresses}
+        return not all(item in addresses or item in hosts for item in requested_ips)
 
     async def _launch_autostart_model(self, launch: Dict[str, Any]) -> str:
         payload = dict(launch)
@@ -5193,10 +5195,13 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 or quantization not in (None, "none", "fp16", "bf16")
             ):
                 raise ValueError("MLX Xavier requires unquantized MLX text weights")
-            kwargs["_xavier_cache_config"] = {
-                "address": (service_address or model_service_address(self)),
-                "uid": f"xavier-cache-{model_uid}",
-            }
+            if policy is None:
+                kwargs["_xavier_cache_config"] = {
+                    "address": (service_address or model_service_address(self)),
+                    "uid": f"xavier-cache-{model_uid}",
+                }
+            elif cache_backend != "native":
+                raise ValueError("MLX replica handoff requires native Xavier storage")
         sglang_xavier = (
             (requested_xavier or pd_enabled)
             and transport_backend == "xavier"
@@ -5250,13 +5255,13 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             and not heterogeneous_cache
         )
         policy_xavier = policy is not None and (
-            enable_xavier or sglang_xavier or trt_xavier
+            enable_xavier or sglang_xavier or trt_xavier or mlx_xavier
         )
         replica_handoff = policy_xavier and not pd_enabled and n_worker == 1
         if policy_xavier and not replica_handoff:
             raise ValueError(
                 "Xavier with replica autoscaling requires ordinary single-worker "
-                "vLLM, SGLang or TRT-LLM replicas"
+                "vLLM, SGLang, TRT-LLM or MLX replicas"
             )
         if replica_handoff:
             control = self._controller_control
@@ -8119,9 +8124,9 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                     "Adding replicas to Xavier-distributed models is not supported."
                 )
             engine = launch_args.get("model_engine") or ""
-            if engine.lower() not in ("vllm", "sglang", "trt-llm"):
+            if engine.lower() not in ("vllm", "sglang", "trt-llm", "mlx"):
                 raise ValueError(
-                    "Xavier scale-out requires a vLLM, SGLang or TRT-LLM source"
+                    "Xavier scale-out requires a vLLM, SGLang, TRT-LLM or MLX source"
                 )
             if model_engine and model_engine.lower() != engine.lower():
                 raise ValueError(f"Xavier scale-out requires the same {engine} engine")

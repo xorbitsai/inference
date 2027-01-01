@@ -89,6 +89,7 @@ from ..utils import (
     QWEN_TOOL_CALL_SYMBOLS,
     ChatModelMixin,
     continuous_usage_requested,
+    drop_repeated_bos,
     generate_completion_chunk,
     hy4_prompt_is_closed,
     prompt_opens_reasoning,
@@ -2683,6 +2684,18 @@ class SGLANGChatModel(SGLANGModel):
         full_prompt = self.get_full_context(
             messages, chat_template, **full_context_kwargs
         )
+        try:
+            tokenizer = full_context_kwargs.get("tokenizer")
+            if tokenizer is None and getattr(self, "_engine", None) is not None:
+                tokenizer = self._prefill_tokenizer
+                if tokenizer is None:
+                    async with self._prefill_tokenizer_lock:
+                        tokenizer = await self._cached_tokenizer()
+            # SGLang encodes the text with the tokenizer's default special tokens.
+            full_prompt = drop_repeated_bos(full_prompt, tokenizer)
+        except Exception:
+            # The SGLang server can encode the text without a tokenizer here.
+            logger.debug("Repeated BOS check unavailable", exc_info=True)
         generate_config = self._sanitize_chat_config(generate_config)
         return full_prompt, None, tools, chat_template_kwargs, generate_config
 

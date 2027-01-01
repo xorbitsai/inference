@@ -859,17 +859,6 @@ def test_transformers_optional_dependencies_are_scoped_and_mirrored(
     assert all("has_cuda" not in spec for spec in pin_specs)
     assert 'decord==0.6.0 ; platform_machine == "x86_64"' in pin_specs
     assert 'decord2==3.4.0 ; platform_machine == "aarch64"' in pin_specs
-    assert "flash-attn==2.8.3.post1" not in pin_specs
-    manifest = json.loads((out / "manifest.json").read_text())
-    assert manifest["find_links_only_pins"] == [
-        {
-            "spec": "flash-attn==2.8.3.post1",
-            "sources": [
-                "embedding/models/jina-embeddings-v3.json:jina-embeddings-v3",
-                "embedding/models/jina-embeddings-v3.json:jina-embeddings-v3 (sentence_transformers)",
-            ],
-        }
-    ]
     for spec in pin_specs:
         Requirement(spec)
 
@@ -897,6 +886,44 @@ def test_transformers_optional_dependencies_are_scoped_and_mirrored(
     for model_name in ("qwen3.5", "qwen3.6"):
         source = "llm/models/" + model_name + ".json:" + model_name + " (Transformers)"
         assert source in qwen_vl_sources
+
+
+@pytest.mark.parametrize("architecture", ["amd64", "arm64"])
+def test_flash_attn_wheel_pins_are_find_links_only(monkeypatch, tmp_path, architecture):
+    generator = _load_script("generate_package_lists")
+    out = tmp_path / "manifest"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "generate_package_lists.py",
+            "--platform",
+            architecture,
+            "--src-root",
+            str(REPO_ROOT),
+            "--out",
+            str(out),
+        ],
+    )
+    original_machine = generator._platform.machine
+    try:
+        generator.main()
+    finally:
+        generator._platform.machine = original_machine
+
+    pin_entries = json.loads((out / "pins.json").read_text())
+    assert "flash-attn==2.8.3.post1" not in {item["spec"] for item in pin_entries}
+    manifest = json.loads((out / "manifest.json").read_text())
+    assert manifest["find_links_only_pins"] == [
+        {
+            "spec": "flash-attn==2.8.3.post1",
+            "sources": [
+                "audio/models/GroovaMusic.json:GroovaMusic (SGLang)",
+                "embedding/models/jina-embeddings-v3.json:jina-embeddings-v3",
+                "embedding/models/jina-embeddings-v3.json:jina-embeddings-v3 (sentence_transformers)",
+            ],
+        }
+    ]
 
 
 def test_generate_package_lists_main_orchestration(monkeypatch, tmp_path):

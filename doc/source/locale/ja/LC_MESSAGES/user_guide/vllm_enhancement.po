@@ -312,17 +312,30 @@ msgid ""
 "rank stores and loads its own shard of a block; a block is shared once all "
 "of its shards are stored. Blocks that cover image placeholders are keyed by "
 "the image content. Only the cache groups that vLLM itself reuses for prefix "
-"hits are shared; vLLM rebuilds per-request state such as sliding windows. "
-"These cache groups must use one block size, so models that mix block sizes "
-"are rejected with TP>1 or multimodal inputs."
+"hits are shared. Shared groups must use the same block size when TP or PP "
+"exceeds one or inputs are multimodal. On vLLM 0.35 and 0.36, this rule also "
+"applies to single-GPU text models with prefix-cacheable sliding windows."
 msgstr ""
 "CPU スナップショットを共有する通常のレプリカ（``xavier_cache_bytes`` を未設定）は、テンソル並列で複数の GPU "
 "にまたがり、マルチモーダルモデルを提供できます。すべてのレプリカで同じ ``tensor_parallel_size`` と ``n_gpu`` "
 "を指定してください。各 TP "
 "ランクはブロックの自分のシャードを保存・ロードし、すべてのシャードが保存されるとブロックが共有されます。画像プレースホルダーを含むブロックは画像の内容をキーに含めます。共有されるのは"
-" vLLM 自身がプレフィックスヒットで再利用するキャッシュグループのみで、スライディングウィンドウなどのリクエスト単位の状態は vLLM "
-"が再構築します。これらのキャッシュグループは同じブロックサイズである必要があり、ブロックサイズが混在するモデルは TP>1 "
-"またはマルチモーダル入力では拒否されます。"
+" vLLM 自身がプレフィックスヒットで再利用するキャッシュグループのみです。TP または PP が 1 "
+"を超える場合やマルチモーダル入力を使う場合は、共有グループのブロックサイズを統一する必要があります。vLLM 0.35 と 0.36 "
+"では、プレフィックスキャッシュに対応するスライディングウィンドウを持つテキストモデルを 1 枚の GPU で実行する場合にも、この制約が適用されます。"
+
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid ""
+"On vLLM 0.35 and 0.36, prefix-cacheable sliding windows require Xavier CPU "
+"snapshots on ordinary replicas (``hybrid`` role). Omit "
+"``xavier_gpu_cache_bytes``. You can also set it to ``0`` for a single "
+"replica or when TP or PP exceeds 1. Xavier rejects P/D roles, positive GPU "
+"budgets and ``0`` on multiple unsharded replicas at launch."
+msgstr ""
+"vLLM 0.35 と 0.36 でプレフィックスキャッシュに対応するスライディングウィンドウを使うには、通常のレプリカ（``hybrid`` "
+"ロール）で Xavier の CPU スナップショットを使用します。``xavier_gpu_cache_bytes`` は省略してください。レプリカが"
+" 1 つの場合、または TP か PP が 1 を超える場合は、``0`` も指定できます。P/D ロール、正の GPU "
+"予算、分割していない複数のレプリカでの ``0`` の指定は、Xavier が起動時に拒否します。"
 
 #: ../../source/user_guide/vllm_enhancement.rst
 msgid ""
@@ -731,3 +744,11 @@ msgstr "スケールイン時にはどちらのバックエンドでも vLLM 0.3
 
 msgid "For scale-in with either backend, use vLLM 0.34.x, 0.35.0 or 0.36.0 for Qwen3.5, Qwen3.6 and Qwen3.8 (including Flash-Next), and vLLM 0.36.0 for Qwen4-35B-A3B. Check the model environment version before launch. Enable hybrid KV cache management and prefix caching. Set ``language_model_only=True`` for multimodal checkpoints. Xavier preserves attention KV and aligned recurrent states, including the convolution state and indexer data where present. A missing state prevents reuse at that boundary."
 msgstr "どちらのバックエンドでも、スケールイン時は Qwen3.5、Qwen3.6、Qwen3.8（Flash-Next を含む）には vLLM 0.34.x、0.35.0 または 0.36.0、Qwen4-35B-A3B には vLLM 0.36.0 を使用します。起動前にモデル環境のバージョンを確認してください。ハイブリッド KV キャッシュ管理とプレフィックスキャッシュを有効にします。マルチモーダルのチェックポイントでは ``language_model_only=True`` を設定します。Xavier はアテンションの KV と境界を揃えた再帰状態を保持し、畳み込み状態とインデクサーデータがあればそれらも保持します。状態が欠けている境界では再利用できません。"
+
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid "For MLX replica policies with Xavier handoff, use ``enable_xavier=True`` and native storage. Before removing a replica, Xavier reserves space in the shared CPU cache for all prefixes still in its local prompt cache and copies missing pages. Surviving and new replicas can reuse matching prefixes on demand. If capacity is insufficient or the transfer fails, the replica keeps serving. MLX handoff during scale-in does not support LMCache or P/D."
+msgstr "Xavier による引き継ぎに対応した MLX レプリカポリシーでは、``enable_xavier=True`` を設定し、ネイティブストレージを使用します。レプリカを削除する前に、Xavier はそのローカルプロンプトキャッシュに残るすべてのプレフィックスの領域を共有 CPU キャッシュに確保し、不足しているページをコピーします。残ったレプリカと新しいレプリカは、一致するプレフィックスを必要に応じて再利用できます。容量が不足するか転送に失敗すると、元のレプリカは処理を続けます。MLX のスケールイン時の引き継ぎは LMCache と P/D に対応していません。"
+
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid "Size ``xavier_cache_bytes`` for the distinct pages of all resident prompt prefixes on the departing replica and any pages reserved by other handoffs. Each 64-token page costs ``256 * num_layers * num_kv_heads * head_dim`` bytes, even for a partial page. Limit each replica's local cache with ``prompt_cache_size`` (default 2 entries) and ``prompt_cache_bytes`` (no byte limit by default)."
+msgstr "``xavier_cache_bytes`` には、削除するレプリカのローカルキャッシュに残るすべてのプロンプトプレフィックスのページと、他の引き継ぎで予約済みのページを重複なく数えて容量を確保します。1 ページは 64 トークン分で、端数のページも ``256 * num_layers * num_kv_heads * head_dim`` バイトを消費します。各レプリカのローカルキャッシュは ``prompt_cache_size`` （デフォルト 2 件）と ``prompt_cache_bytes`` （デフォルトではバイト数の制限なし）で制限できます。"
