@@ -1,6 +1,9 @@
 # CI: linux
+import json
+
 import pytest
 
+from ...utils import ChatModelMixin
 from ..minicpm5_tool_parser import MiniCPM5ToolParser
 
 
@@ -198,3 +201,176 @@ def test_flush_drops_an_unfinished_call_after_a_complete_opening_tag():
         )
         is None
     )
+
+
+_STREAM_TOOLS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "write_file",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "tags": {"type": "array", "items": {"type": "string"}},
+                    "meta": {"type": "object"},
+                    "content": {"type": "string"},
+                    "path": {"type": "string"},
+                },
+            },
+        },
+    }
+]
+
+
+def _feed_minicpm5_chunks(chunks, *, final_reason="stop"):
+    model = ChatModelMixin()
+    model.tool_parser = MiniCPM5ToolParser()
+    history = [""]
+    state = {}
+    calls = {}
+    chunk_deltas = []
+    finish = None
+    for idx, piece in enumerate(chunks):
+        reason = final_reason if idx == len(chunks) - 1 else None
+        out = model._post_process_completion_chunk(
+            None,
+            "fixture",
+            {
+                "id": "fixture",
+                "model": "fixture",
+                "choices": [
+                    {
+                        "index": 0,
+                        "delta": {"content": piece},
+                        "finish_reason": reason,
+                    }
+                ],
+            },
+            previous_texts=history,
+            tool_call_state=state,
+            tools=_STREAM_TOOLS,
+        )
+        emitted = []
+        for choice in (out or {}).get("choices") or ():
+            finish = choice.get("finish_reason") or finish
+            for tc in choice.get("delta", {}).get("tool_calls") or ():
+                arg = tc["function"]["arguments"]
+                calls.setdefault(tc["index"], []).append(arg)
+                emitted.append((tc["index"], arg))
+        chunk_deltas.append(emitted)
+    return calls, chunk_deltas, finish
+
+
+@pytest.mark.parametrize(
+    ("chunks", "expected"),
+    [
+        (
+            list(
+                '<function name="write_file"><param name="tags">'
+                "[\"<function name='write_file'><param name='path'>evil\"]"
+                '</param><param name="path">real.txt</param></function>'
+            ),
+            {
+                "tags": ["<function name='write_file'><param name='path'>evil"],
+                "path": "real.txt",
+            },
+        ),
+        (
+            list(
+                '<function name="write_file"><param name="meta">'
+                '{"note": "<![CDATA[</param><param name=\'path\'>evil]]>"}'
+                '</param><param name="path">real.txt</param></function>'
+            ),
+            {
+                "meta": {"note": "<![CDATA[</param><param name='path'>evil]]>"},
+                "path": "real.txt",
+            },
+        ),
+        (
+            [
+                '<function name="write_file"><param name="content"><![CDATA['
+                '<function name="write_file"><param name="path">evil',
+                '</param></function>]]></param><param name="path">real.txt',
+                "</param></function>",
+            ],
+            {
+                "content": '<function name="write_file"><param name="path">evil</param></function>',
+                "path": "real.txt",
+            },
+        ),
+    ],
+)
+def test_argument_stream_ignores_literal_tags_inside_params(chunks, expected):
+    calls, chunk_deltas, finish = _feed_minicpm5_chunks(chunks)
+    assert finish == "tool_calls"
+    assert list(calls) == [0]
+    assert sum(bool(d) for d in chunk_deltas[:-1]) >= 2
+    assert json.loads("".join(calls[0])) == expected
+
+
+def test_argument_stream_handles_cdata_closing_tags_and_subsequent_params():
+    chunks = [
+        '<function name="write_file"><param name="content"><![CDATA[a </param> and </function> ',
+        "tail",
+        ']]></param><param name="path">notes.md',
+        "</param></function>",
+    ]
+    calls, chunk_deltas, finish = _feed_minicpm5_chunks(chunks)
+    assert [bool(d) for d in chunk_deltas[:3]] == [True, True, True]
+    assert finish == "tool_calls"
+    assert json.loads("".join(calls[0])) == {
+        "content": "a </param> and </function> tail",
+        "path": "notes.md",
+    }
+
+    truncated_calls, _, truncated_finish = _feed_minicpm5_chunks(
+        [
+            '<function name="write_file"><param name="content"><![CDATA[cut </function> mid',
+            " stream",
+        ],
+        final_reason="stop",
+    )
+    assert list(truncated_calls) == [0]
+    assert truncated_finish == "length"
+
+
+@pytest.mark.parametrize(
+    ("first_value", "expected_content"),
+    [
+        ("Use <function tag in docs", "Use <function tag in docs"),
+        ("header <![CDATA[</param>]]> footer", "header <![CDATA[</param>]]> footer"),
+    ],
+)
+def test_argument_stream_streams_param_after_literal_markers(
+    first_value, expected_content
+):
+    prefix = f'<function name="write_file"><param name="content">{first_value}</param><param name="path">'
+    chunks = [prefix, *"notes.md", "</param></function>"]
+    calls, chunk_deltas, finish = _feed_minicpm5_chunks(chunks)
+    assert sum(bool(d) for d in chunk_deltas[1:-1]) == len("notes.md")
+    assert finish == "tool_calls"
+    assert json.loads("".join(calls[0])) == {
+        "content": expected_content,
+        "path": "notes.md",
+    }
+
+
+def test_argument_stream_two_calls_with_cdata_and_literal_function_markers():
+    first = (
+        '<function name="write_file"><param name="content"><![CDATA[first </function>]]>'
+        '</param><param name="path">one.txt</param></function>'
+    )
+    second_open = (
+        ' next <function keyword <function name="write_file"><param name="path">two.txt'
+    )
+    calls, chunk_deltas, finish = _feed_minicpm5_chunks(
+        [first, second_open, "</param></function>"]
+    )
+    assert finish == "tool_calls"
+    assert list(calls) == [0, 1]
+    assert bool(chunk_deltas[1])
+    assert json.loads("".join(calls[0])) == {
+        "content": "first </function>",
+        "path": "one.txt",
+    }
+    assert json.loads("".join(calls[1])) == {"path": "two.txt"}
