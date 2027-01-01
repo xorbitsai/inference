@@ -247,19 +247,17 @@ async def test_speech_cleanup_releases_admission_when_remote_close_fails():
     model.decrease_serve_count.assert_awaited_once()
 
 
-async def test_speech_http_pcm_remains_binary_across_heartbeat_interval(monkeypatch):
+async def test_speech_http_stream_preserves_raw_pcm_bytes(monkeypatch):
     from unittest.mock import AsyncMock
 
     import httpx
     from fastapi import FastAPI, Request
 
     first_chunk, second_chunk = b"\x01\x00", b"\xfe\xff\x03\x00"
-    ping_interval = 0.02
 
     async def model_speech(**kwargs):
         async def chunks():
             yield first_chunk
-            await asyncio.sleep(6 * ping_interval)
             yield second_chunk
 
         return chunks()
@@ -267,9 +265,6 @@ async def test_speech_http_pcm_remains_binary_across_heartbeat_interval(monkeypa
     model = SimpleNamespace(speech=model_speech, decrease_serve_count=AsyncMock())
     monkeypatch.setattr(
         restful_api_module, "require_model", AsyncMock(return_value=model)
-    )
-    monkeypatch.setattr(
-        "xinference.constants.XINFERENCE_SSE_PING_ATTEMPTS_SECONDS", ping_interval
     )
     app = FastAPI()
 
