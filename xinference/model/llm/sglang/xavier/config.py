@@ -4,6 +4,7 @@
 
 import json
 import logging
+import re
 from pathlib import Path
 
 from packaging.version import Version
@@ -82,7 +83,8 @@ def _qwen4_handoff_build(version: str) -> bool:
     from importlib.metadata import PackageNotFoundError, distribution
 
     revision = "b69214f35e86050e9e7663fefb0836c2b630b323"
-    if version.split("+")[0] == "1.0.1" or "+g" + revision[:9] in version:
+    node = re.search(r"\+g([0-9a-f]{7,40})(?:\.|$)", version)
+    if version.split("+")[0] == "1.0.1" or (node and revision.startswith(node[1])):
         return True
     try:
         source = distribution("sglang").read_text("direct_url.json")
@@ -502,6 +504,17 @@ def _configure_pools(
     if hybrid:
         identity["hybrid_layers"] = text["layer_types"]
         identity["qsa"] = bool(text.get("indexer_compress_ratio"))
+        if identity["qsa"] and text.get("ple_layer_ids"):
+            # Match Qwen4ExpTextConfig before SRT filters PLE layers by PP rank.
+            ngram = text.get("ngram_size", 3)
+            identity["ple"] = {
+                "layers": sorted({int(i) - 1 for i in text["ple_layer_ids"]}),
+                "shape": [
+                    text["hidden_size"] * text.get("hc_count", 4),
+                    (text.get("ple_conv_kernel_size", 4) - 1) * ngram,
+                ],
+                "context": max(ngram - 1, 0),
+            }
     if mla:
         identity["mla_model"] = model_type
         if model_type == "glm_moe_dsa":

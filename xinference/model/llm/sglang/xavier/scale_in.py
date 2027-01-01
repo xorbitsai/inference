@@ -5,6 +5,7 @@
 import hashlib
 import json
 import logging
+import math
 import time
 from pathlib import Path
 
@@ -61,6 +62,21 @@ def validate_mla_pools(storage, identity: dict) -> None:
             raise ValueError(f"Unsupported SGLang replica handoff pool: {name}")
 
 
+def _slot_fields(ple, conv_dtype, start, end):
+    # SRT stores one short-convolution buffer per local PLE layer and a
+    # single n-gram context on each stage owning any of those layers.
+    if not ple:
+        return []
+    fields = [
+        (conv_dtype, tuple(ple["shape"]))
+        for layer in ple["layers"]
+        if start <= layer < end
+    ]
+    if fields and ple["context"]:
+        fields.append((torch.long, (ple["context"],)))
+    return fields
+
+
 def hybrid_layouts(storage, identity: dict) -> dict:
     """Describe the largest full and recurrent pools across all PP stages."""
     from sglang.srt.distributed.utils import get_pp_indices
@@ -82,17 +98,29 @@ def hybrid_layouts(storage, identity: dict) -> dict:
     # SRT flattens mixed dtypes to uint8. Keep the typed fields in the
     # namespace even if two configurations happen to require the same bytes.
     buffers = (state.buffer_info.temporal, *state.buffer_info.conv)
-    extras = state.slot_state_device_tensors
     identity["state_fields"] = [(str(b.dtype), b.shape[2:]) for b in buffers]
-    identity["slot_fields"] = [(str(b.dtype), b.shape[1:]) for b in extras]
+    fields = [
+        _slot_fields(identity.get("ple"), state.buffer_info.conv[0].dtype, a, b)
+        for a, b in spans
+    ]
+    local_fields = [(b.dtype, b.shape[1:]) for b in state.slot_state_device_tensors]
+    if local_fields != fields[storage._pp_rank]:
+        raise ValueError(
+            "SGLang PLE checkpoint fields differ from the pipeline partition"
+        )
+    # Only the owning stage carries PLE bytes. The shared identity already
+    # contains the global PLE schema, layer assignment and convolution dtype.
+    slot_bytes = [
+        sum(dtype.itemsize * math.prod(shape) for dtype, shape in stage)
+        for stage in fields
+    ]
     layouts = {}
     for name, layout in storage._layouts.items():
         recurrent = name == "mamba"
         kind = "linear_attention" if recurrent else "full_attention"
         counts = [layers[a:b].count(kind) for a, b in spans]
         local = counts[storage._pp_rank]
-        fixed = sum(b[0].nbytes for b in extras) if recurrent else 0
-        size = layout["page_bytes"] - fixed
+        size = layout["page_bytes"] - (slot_bytes[storage._pp_rank] if recurrent else 0)
         actual = state.num_mamba_layers if recurrent else layout["layer_num"]
         if (
             not all(counts)
@@ -103,9 +131,14 @@ def hybrid_layouts(storage, identity: dict) -> dict:
             or layout["page_size"] != (1 if recurrent else DEFAULT_PAGE_SIZE)
         ):
             raise ValueError(f"Invalid SGLang hybrid Qwen pipeline pool: {name}")
-        largest = max(counts)
+        width = size // local
         layouts[name] = dict(
-            layout, layer_num=largest, page_bytes=largest * (size // local) + fixed
+            layout,
+            layer_num=max(counts),
+            page_bytes=max(
+                width * count + (extra if recurrent else 0)
+                for count, extra in zip(counts, slot_bytes)
+            ),
         )
     return layouts
 

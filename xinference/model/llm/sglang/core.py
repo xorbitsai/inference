@@ -1792,9 +1792,32 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
                 pass
         return prepared
 
+    def _validate_hybrid_handoff_input(
+        self,
+        messages: Optional[List[Dict]] = None,
+        image_data: Optional[Union[List[str], str]] = None,
+    ) -> None:
+        cache = getattr(self, "_xavier_cache_config", None) or {}
+        if not cache.get("identity", {}).get("hybrid_layers"):
+            return
+        # SRT disables the vision processor but can still accept images. Its
+        # language_model_only flag rejects these Qwen architectures at launch.
+        if image_data or any(
+            isinstance(message.get("content"), list)
+            and any(
+                not isinstance(part, dict) or part.get("type") != "text"
+                for part in message["content"]
+            )
+            for message in messages or []
+        ):
+            raise InvalidModelRequestError(
+                "SGLang hybrid Qwen Xavier handoff supports text input only"
+            )
+
     async def async_count_tokens(
         self, messages: List[Dict], config: Optional[Dict] = None
     ) -> int:
+        self._validate_hybrid_handoff_input(messages)
         config = copy.deepcopy(config or {})
         messages = copy.deepcopy(messages)
         if is_forced_tool_choice(config):
@@ -1905,6 +1928,7 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
         generate_config: Optional[Dict] = None,
         request_id: Optional[str] = None,
     ) -> Union[ChatCompletion, AsyncGenerator[ChatCompletionChunk, None]]:
+        self._validate_hybrid_handoff_input(messages)
         config = dict(generate_config or {})
         continuous_usage = continuous_usage_requested(config)
         anthropic = config.get("_anthropic_request", False)
@@ -2096,6 +2120,7 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
         tools: Optional[List[Dict]] = None,
         request_id: Optional[str] = None,
     ) -> Union[Completion, AsyncGenerator[CompletionChunk, None]]:
+        self._validate_hybrid_handoff_input(image_data=image_data)
         config = dict(generate_config or {})
         config_request_id = config.pop("request_id", None)
         if request_id is None and config_request_id is not None:

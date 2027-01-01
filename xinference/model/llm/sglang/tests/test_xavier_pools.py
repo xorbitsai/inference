@@ -848,7 +848,7 @@ def test_hybrid_handoff_config(deepseek_path, kind, arch):
     layers = (["linear_attention"] * 3 + ["full_attention"]) * 2
     text = dict(layer_types=layers, num_hidden_layers=len(layers))
     if qsa:
-        text["indexer_compress_ratio"] = 4
+        text.update(indexer_compress_ratio=4, ple_layer_ids=[2], hidden_size=8)
     config = dict(model_type=kind, architectures=[arch])
     config.update(text if kind.endswith("_text") else dict(text_config=text))
     (deepseek_path / "config.json").write_text(json.dumps(config))
@@ -858,12 +858,18 @@ def test_hybrid_handoff_config(deepseek_path, kind, arch):
     configure_xavier(str(deepseek_path), options, cache.copy())
     identity = _storage_config(options)["identity"]
     assert identity["hybrid_layers"] == layers and identity["qsa"] == qsa
+    if qsa:
+        assert identity["ple"] == dict(layers=[1], shape=[32, 9], context=2)
+    assert not options["enable_multimodal"] and not options.get("language_model_only")
     assert options["page_size"] == options["mamba_track_interval"] == 64
     assert options["hicache_mem_layout"] == "page_first"
     assert options["mamba_radix_cache_strategy"] == "extra_buffer"
     assert "mamba_scheduler_strategy" not in options
     for invalid in (
         {"mamba_radix_cache_strategy": "no_buffer"},
+        {"mamba_scheduler_strategy": "no_buffer"},
+        {"mamba_track_interval": 128},
+        {"hicache_io_backend": "direct"},
         {"page_size": 1},
         {"enable_int8_mamba_checkpoint": True},
         {"enable_unified_memory": True},
@@ -874,10 +880,50 @@ def test_hybrid_handoff_config(deepseek_path, kind, arch):
             configure_xavier(str(deepseek_path), invalid, cache.copy())
     with pytest.raises(ValueError, match="SGLang"):
         configure_xavier(str(deepseek_path), {}, dict(cache, scale_in=None))
+    for invalid in (
+        {"num_hidden_layers": len(layers) + 1},
+        {"layer_types": ["full_attention"] * len(layers)},
+        {"use_sliding_window": True},
+        {"indexer_compress_ratio": 2},
+    ):
+        bad = dict(config)
+        if "text_config" in bad:
+            bad["text_config"] = dict(text, **invalid)
+        else:
+            bad.update(invalid)
+        (deepseek_path / "config.json").write_text(json.dumps(bad))
+        with pytest.raises(ValueError, match="layer or index layout"):
+            configure_xavier(str(deepseek_path), {}, cache.copy())
     config["architectures"] = ["Unknown"]
     (deepseek_path / "config.json").write_text(json.dumps(config))
     with pytest.raises(ValueError, match="scale-in"):
         configure_xavier(str(deepseek_path), {}, dict(cache, sglang_version="0.5.23"))
+
+
+@pytest.mark.asyncio
+async def test_hybrid_handoff_rejects_media_before_prefill():
+    from ..core import InvalidModelRequestError, SGLANGVisionModel
+
+    model = object.__new__(SGLANGVisionModel)
+    messages = [
+        {
+            "role": "user",
+            "content": [{"type": "image_url", "image_url": {"url": "test.png"}}],
+        }
+    ]
+    model._validate_hybrid_handoff_input(messages)
+    model._xavier_cache_config = {
+        "identity": {"hybrid_layers": ["linear_attention", "full_attention"]}
+    }
+    model._validate_hybrid_handoff_input(
+        [{"role": "user", "content": [{"type": "text", "text": "hello"}]}]
+    )
+    with pytest.raises(InvalidModelRequestError, match="text input only"):
+        await model.async_chat(messages)
+    with pytest.raises(InvalidModelRequestError, match="text input only"):
+        await model.async_count_tokens(messages)
+    with pytest.raises(InvalidModelRequestError, match="text input only"):
+        await model.async_generate("hello", image_data=["test.png"])
 
 
 def test_qwen4_handoff_source_build(monkeypatch):
@@ -888,8 +934,11 @@ def test_qwen4_handoff_source_build(monkeypatch):
     dist = SimpleNamespace(read_text=lambda name: json.dumps(source))
     monkeypatch.setattr(importlib.metadata, "distribution", lambda name: dist)
     assert xavier_config._qwen4_handoff_build("0.5.25.dev123")
-    source.clear()
-    assert xavier_config._qwen4_handoff_build(f"0.5.25.dev123+g{revision[:10]}")
+    source = {"dir_info": {"editable": True}}
+    for length in (7, 8, 10, 40):
+        assert xavier_config._qwen4_handoff_build(f"0.5.25.dev123+g{revision[:length]}")
+    assert not xavier_config._qwen4_handoff_build("0.5.25.dev123+gb69214")
+    assert not xavier_config._qwen4_handoff_build(f"0.5.25.dev123+g{revision[:9]}0")
     assert not xavier_config._qwen4_handoff_build("0.5.23")
 
 
@@ -915,6 +964,9 @@ def test_hybrid_handoff_checkpoints(
     # Uneven stages have different maxima for KV and recurrent state.
     layers = (["linear_attention"] * 3 + ["full_attention"]) * 3
     spans = [(0, 12)] if pp == 1 else [(0, 6), (6, 12)]
+    identity = dict(hybrid_layers=layers, qsa=qsa)
+    if qsa:
+        identity["ple"] = dict(layers=[1], shape=[32, 9], context=2)
     monkeypatch.setitem(
         sys.modules,
         "sglang.srt.distributed.utils",
@@ -938,7 +990,7 @@ def test_hybrid_handoff_checkpoints(
                 extra_config=dict(
                     pools=True,
                     scale_in="native",
-                    identity=dict(hybrid_layers=layers, qsa=qsa),
+                    identity=identity,
                 ),
             )
         )
@@ -946,14 +998,21 @@ def test_hybrid_handoff_checkpoints(
             *args
         )
         kv = BytePool(page_size=64, layers=full, item_bytes=128)
-        state = BytePool(page_size=1, layers=linear, item_bytes=8)
+        extras = []
+        if qsa and stage == 0:
+            extras = [
+                torch.full((4, 32, 9), rank + 7, dtype=torch.int16),
+                torch.arange(8, dtype=torch.long).reshape(4, 2),
+            ]
+        size = linear * 8 + sum(b[0].nbytes for b in extras)
+        state = BytePool(page_size=1, layers=1, item_bytes=size)
         state.size = 4
         state.num_mamba_layers = linear
         state.buffer_info = SimpleNamespace(
             temporal=torch.full((linear, 4, 1), rank + 1, dtype=torch.float32),
             conv=(torch.arange(linear * 8, dtype=torch.int16).reshape(linear, 4, 2),),
         )
-        state.slot_state_device_tensors = []
+        state.slot_state_device_tensors = extras
         pools = {"kv": kv, "mamba": state}
         if qsa:
             pools["indexer"] = BytePool(page_size=64, layers=full)
@@ -965,8 +1024,12 @@ def test_hybrid_handoff_checkpoints(
         storage.on_host_pools_registered()
         return storage, pools
 
+    registrations = set()
     for rank in range(2):
         storage, pools = replica(rank)
+        registrations.add((storage._namespace, storage._slot_bytes))
+        if qsa:
+            assert storage._slot_bytes == (9 if pp == 1 else 5) * 8 + 32 * 9 * 2 + 16
         for pool in pools.values():
             pool.fill(rank + 1)
         depth = pools["kv"].layer_num
@@ -1024,6 +1087,9 @@ def test_hybrid_handoff_checkpoints(
             preserve(*args)
         if qsa:
             last.value = torch.tensor([2])
+            pools["mamba"].slot_state_device_tensors = [torch.zeros(4, 2)]
+            with pytest.raises(ValueError, match="PLE checkpoint"):
+                storage.on_host_pools_registered()
             tree.sidecar_pool_specs.clear()
             with pytest.raises(ValueError, match="sidecar"):
                 preserve(*args)
@@ -1031,6 +1097,7 @@ def test_hybrid_handoff_checkpoints(
             with pytest.raises(ValueError, match="hybrid Qwen pools"):
                 storage.on_host_pools_registered()
 
+    assert len(registrations) == 1
     actor.release_scale_in(lease)
     for rank in range(2):
         reader, pools = replica(rank)
@@ -1058,12 +1125,9 @@ def test_hybrid_handoff_checkpoints(
         )
         assert torch.equal(pools["kv"].get_data_page(64), expected[:, :64].flatten())
         state = pools["mamba"].buffer_info
-        raw = torch.cat(
-            [
-                t[:, 2].contiguous().view(torch.uint8).flatten()
-                for t in (state.temporal, *state.conv)
-            ]
-        )
+        fields = [t[:, 2] for t in (state.temporal, *state.conv)]
+        fields.extend(t[2] for t in pools["mamba"].slot_state_device_tensors)
+        raw = torch.cat([t.contiguous().view(torch.uint8).flatten() for t in fields])
         assert torch.equal(pools["mamba"].get_data_page(1), raw)
         for pool in pools.values():
             assert pool.get_data_page(0)[0].item() == rank + 1
