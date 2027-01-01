@@ -1,0 +1,39 @@
+#
+msgid ""
+msgstr ""
+"Project-Id-Version: Xinference\n"
+"PO-Revision-Date: 2026-10-29 00:00+0800\n"
+"Last-Translator: Xinference contributors\n"
+"Language-Team: ja_JP\n"
+"Language: ja_JP\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+#: user_guide/benchmarks.rst
+msgid "Throughput and latency (default)"
+msgstr "スループットとレイテンシ（既定）"
+
+#: user_guide/benchmarks.rst
+msgid "Output consistency (experimental)"
+msgstr "出力の一貫性チェック（試験機能）"
+
+#: user_guide/benchmarks.rst
+msgid "To compare serial and concurrent replies, install KV Retrace 0.4.0 in the API server's Python environment. Throughput tests do not need it."
+msgstr "逐次リクエストと並列リクエストの応答を比較するには、API サーバーの Python 環境に KV Retrace 0.4.0 をインストールします。スループットの測定には不要です。"
+
+#: user_guide/benchmarks.rst
+msgid "Start this test via REST. For each prompt and concurrency level (2 to 64 clients), the runner sends two serial requests at temperature zero. Only matching replies trigger concurrent requests. This example sends up to four requests to a live model."
+msgstr "このテストは REST API から開始します。各プロンプトと同時接続数（2～64 クライアント）の組み合わせごとに、温度を 0 に設定し、まず 2 回続けてリクエストを送ります。応答が一致した場合にのみ並列で送信します。次の例では稼働中のモデルに最大 4 回リクエストを送ります。"
+
+#: user_guide/benchmarks.rst
+msgid "Omit ``case_ids`` to test all six prompts (``addition``, ``bicycle``, ``water``, ``zh-summary``, ``extract`` and ``sequence``). Use a model that returns visible text. KV Retrace treats ``content: null`` as a failed request."
+msgstr "``case_ids`` を省略すると、6 つのプロンプト（``addition``、``bicycle``、``water``、``zh-summary``、``extract``、``sequence``）をすべてテストします。応答にテキストを返すモデルを選んでください。KV Retrace は ``content: null`` をリクエストの失敗として扱います。"
+
+#: user_guide/benchmarks.rst
+msgid "In the test history, read the log summary, stop the job or export JSON. The model may finish requests it has already received. View consistency tests separately from throughput tests."
+msgstr "テスト履歴からログの概要を確認し、ジョブを停止したり、JSON をエクスポートしたりできます。モデルは受信済みのリクエストを最後まで処理することがあります。一貫性テストとスループットテストは別々に表示してください。"
+
+#: user_guide/benchmarks.rst
+msgid "In ``GET /v1/benchmarks/{id}``, ``comparisons`` counts comparable concurrent replies and ``changed`` counts those that differ from the serial reply. Append ``/export`` for individual comparisons without reply text. A different reply can still be correct."
+msgstr "``GET /v1/benchmarks/{id}`` の結果では、``comparisons`` は比較できた並列リクエストの応答数、``changed`` はそのうち逐次リクエストの応答と異なる数です。パスの末尾に ``/export`` を付けると、応答本文を含まない個別の比較結果を取得できます。応答が異なっても正しい場合があります。"
