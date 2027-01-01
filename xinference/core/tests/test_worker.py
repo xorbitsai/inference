@@ -5925,6 +5925,25 @@ async def test_forgotten_worker_registers_during_recovery(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("step", ["while_downloading", "while_loading"])
+async def test_restarted_supervisor_remembers_refused_replica(lost_model, step):
+    async def register(model_uid):
+        await _restart_supervisor(lost_model)
+        # The model runs on another Worker now, and is deleted there.
+        await lost_model.add_worker("worker-2", replica_model_uids=[model_uid])
+        await _report_status(worker)
+        await lost_model.terminate_model("model-a")
+
+    worker = _RestartedWorker(lost_model)
+    setattr(worker, step, register)
+    await worker.recover()
+
+    assert worker.loaded == ["model-a-rep0"]
+    assert not worker._model_uid_to_model
+    assert "model-a" not in lost_model._model_uid_to_replica_info
+
+
+@pytest.mark.asyncio
 async def test_late_termination_does_not_release_claim(lost_model):
     async def while_downloading(model_uid):
         # It belongs to a launch that failed when the Worker crashed.

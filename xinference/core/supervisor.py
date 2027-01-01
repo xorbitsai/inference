@@ -1564,6 +1564,10 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             # The Worker was dropped meanwhile, or the Supervisor restarted.
             if self._claim_is_valid(worker_address, build_replica_model_uid(*key)):
                 self._reserve_lost_replica(worker_address, key)
+        for key in kept | loading:
+            # A restarted Supervisor knows them from now on. What it refuses stays
+            # refused, also once the model that runs elsewhere is deleted.
+            self._lost_replica_workers.setdefault(key, set())
         return {model_uid for model_uid, _ in claims}
 
     def _rebuild_worker_replica_state(
