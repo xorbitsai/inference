@@ -367,6 +367,50 @@ def test_failed_collection_fails_queued_requests_and_batching_stays_usable(optio
     assert scheduler.stats["errors"] == 2 and scheduler.stats["completed"] == 1
 
 
+class _SequenceFirstEncoder(torch.nn.Module):
+    # Same contract as ChatGLM, the text encoder of Kolors.
+    def forward(self, input_ids=None, attention_mask=None):
+        hidden = input_ids.float()[:, None, :, None]
+        mask = attention_mask.bool()[:, None, None, :]
+        hidden = torch.nn.functional.scaled_dot_product_attention(
+            hidden, hidden, hidden, attn_mask=mask
+        )
+        return hidden[:, 0].transpose(0, 1)  # [sequence, batch, hidden]
+
+
+@pytest.mark.timeout(90)
+def test_kolors_requests_that_start_together_encode_their_own_prompt():
+    class KolorsPipeline(_TinyPipeline):
+        def __init__(self):
+            super().__init__()
+            self.vae = None
+            self.text_encoder = _SequenceFirstEncoder()
+            self.start = threading.Barrier(2, timeout=_PROMPT)
+
+        def __call__(self, prompt, **kwargs):
+            self.start.wait()
+            # Both requests encode the same (empty) negative prompt.
+            tokens = torch.ones(1, 3, dtype=torch.long)
+            hidden = self.text_encoder(input_ids=tokens, attention_mask=tokens)
+            assert hidden.shape == (3, 1, 1)
+            return SimpleNamespace(images=["image"])
+
+    model = _diffusion_model(batching_max_size=2, batching_text_fusion_window_ms=2000.0)
+    model._model = KolorsPipeline()
+    backend = _TinyBackend(model, model._batching_config)
+    scheduler = _make_scheduler(backend, model._batching_config)
+    scheduler.start()
+
+    async def main():
+        try:
+            requests = [_submit_request(scheduler, name) for name in ("one", "two")]
+            return await _task_outcomes(requests)
+        finally:
+            await asyncio.to_thread(scheduler.shutdown, 2)
+
+    assert asyncio.run(main()) == [{"data": ["image"]}] * 2
+
+
 # ---------------------------------------------------------------------------
 # Capability / eligibility
 # ---------------------------------------------------------------------------
