@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+import torch
 from PIL import Image
 
 from ....core.exceptions import InvalidModelRequestError
@@ -42,6 +43,62 @@ async def test_text_to_image_uses_pipeline(n):
         seed=42,
         loras=None,
     )
+
+
+class _StartsFromImage:
+    # Like the image-to-image pipelines of SD 1.5 and SDXL.
+    def __call__(self, prompt=None, image=None, strength=0.3, **kwargs):
+        pass
+
+
+class _ReadsImage:
+    # Like Qwen-Image-Layered.
+    def __call__(self, image=None, prompt=None, resolution=640):
+        pass
+
+
+@pytest.mark.parametrize(
+    "pipeline, options, image_size, width_height",
+    [
+        (_StartsFromImage, {"size": "96*64"}, (96, 64), (96, 64)),
+        (_StartsFromImage, {}, (50, 40), (50, 40)),
+        # The result is cut back to the size of the image before the padding.
+        (
+            _StartsFromImage,
+            {"size": "96*64", "padding_image_to_multiple": 16},
+            (64, 48),
+            (64, 48),
+        ),
+        (_ReadsImage, {"size": "96*64"}, (50, 40), (96, 64)),
+    ],
+)
+def test_image_to_image_size(pipeline, options, image_size, width_height):
+    spec = match_diffusion("stable-diffusion-xl-base-1.0")
+    model = DiffusionModel("test", model_spec=spec)
+    model._get_model = Mock(return_value=pipeline())
+    model._call_model = Mock(return_value={"data": ["image"]})
+    image = Image.new("RGB", (50, 40))
+
+    for images in (image, [image, image]):
+        model.image_to_image(images, "a cat", **options)
+
+        kwargs = model._call_model.call_args.kwargs
+        passed = kwargs["image"] if isinstance(images, list) else [kwargs["image"]]
+        assert {img.size for img in passed} == {image_size}
+        assert (kwargs["width"], kwargs["height"]) == width_height
+
+
+def test_image_to_image_keeps_latents():
+    spec = match_diffusion("stable-diffusion-xl-base-1.0")
+    model = DiffusionModel("test", model_spec=spec)
+    model._get_model = Mock(return_value=_StartsFromImage())
+    model._call_model = Mock(return_value={"data": ["image"]})
+    # The second pass of Hires Fix starts from latents.
+    latents = torch.zeros(2, 4, 12, 8)
+
+    model.image_to_image(latents, "a cat", size="64*96")
+
+    assert model._call_model.call_args.kwargs["image"] is latents
 
 
 @pytest.mark.asyncio
