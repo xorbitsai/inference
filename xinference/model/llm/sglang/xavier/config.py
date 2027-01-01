@@ -102,6 +102,15 @@ def _configure_hybrid(options: dict, text: dict, qsa: bool) -> None:
         or text.get("indexer_compress_ratio") != (4 if qsa else None)
     ):
         raise ValueError("Unsupported SGLang hybrid Qwen layer or index layout")
+    if options.get("enable_kv_cache_sharding") or options.get("kv_cache_dtype") in (
+        "mxfp8",
+        "nvfp4",
+        "fp4_mx_block16",
+    ):
+        raise ValueError(
+            "SGLang hybrid Qwen handoff uses 64-token pages and does not support "
+            "enable_kv_cache_sharding or block-scaled KV cache dtypes"
+        )
     # Flash-Next's launch defaults use the old name for this SRT option.
     strategy = options.pop("mamba_scheduler_strategy", "extra_buffer")
     if (
@@ -126,8 +135,13 @@ def _configure_hybrid(options: dict, text: dict, qsa: bool) -> None:
 
 
 def configure_xavier(model_path: str, model_config: dict, cache_config: dict) -> None:
+    scale_in = cache_config.get("scale_in")
+    if not scale_in:
+        version = cache_config.get("sglang_version")
+        if version is not None and Version(version) < Version("0.5.21"):
+            raise ValueError("SGLang Xavier requires SGLang >= 0.5.21")
     config = json.loads((Path(model_path) / "config.json").read_text())
-    if cache_config.get("scale_in"):
+    if scale_in:
         # Snapshotting the live Python radix tree depends on this SRT layout.
         pp = model_config.get("pp_size", 1)
         kind = config.get("model_type")
@@ -144,6 +158,10 @@ def configure_xavier(model_path: str, model_config: dict, cache_config: dict) ->
                 raise ValueError(
                     "Qwen4 handoff requires the pinned Qwen4 SGLang build or 1.0.1"
                 )
+            # A 0.x source version causes the launcher to inject an obsolete
+            # default that the pinned build's ServerArgs no longer accepts.
+            model_config.pop("triton_attention_reduce_in_fp32", None)
+            model_config.pop("attention_reduce_in_fp32", None)
         elif version.split("+")[0] != "0.5.23":
             raise ValueError("SGLang Xavier scale-in requires SGLang 0.5.23")
         if (
@@ -182,9 +200,7 @@ def configure_xavier(model_path: str, model_config: dict, cache_config: dict) ->
                     "SGLang Xavier handoff requires replicated native MLA without "
                     "HiSparse or DSA cache layer splitting"
                 )
-    if cache_config.get("scale_in") or not _uses_page_contract(
-        model_config, config, cache_config
-    ):
+    if scale_in or not _uses_page_contract(model_config, config, cache_config):
         _configure_pools(model_path, model_config, cache_config, config)
         return
     if any(
@@ -450,7 +466,12 @@ def _configure_pools(
             "SGLang Xavier supports full-attention Qwen2, Qwen3 and Llama text models"
         )
     version = cache_config.get("sglang_version")
-    if version is not None and Version(version) < POOL_SHARING_MIN_SGLANG_VERSION:
+    # Handoff already checked the exact release or pinned revision above.
+    if (
+        not cache_config.get("scale_in")
+        and version is not None
+        and Version(version) < POOL_SHARING_MIN_SGLANG_VERSION
+    ):
         # Older releases lack the host-pool registration callback that
         # publishes the namespace, and the multi-pool storage interface.
         raise ValueError(

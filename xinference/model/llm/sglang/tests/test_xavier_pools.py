@@ -665,6 +665,14 @@ def test_malformed_safetensors_index_is_rejected(deepseek_path):
         )
 
 
+def test_pinned_handoff_build_keeps_regular_xavier_version_floor(deepseek_path):
+    cache = {"sglang_version": "0.5.6.post3.dev15657+gb69214f35e"}
+    with pytest.raises(ValueError, match="SGLang >= 0.5.21"):
+        configure_xavier(str(deepseek_path), {}, cache)
+    with pytest.raises(ValueError, match="requires SGLang 0.5.23"):
+        configure_xavier(str(deepseek_path), {}, dict(cache, scale_in="native"))
+
+
 @pytest.mark.parametrize("version", ["0.5.21", "0.5.22"])
 def test_pool_sharing_requires_the_host_pool_callback(deepseek_path, version):
     # These releases never call on_host_pools_registered(), which publishes
@@ -843,7 +851,7 @@ def test_mla_handoff_config(deepseek_path, kind, arch):
         ("qwen4_moe", "Qwen4MoeForConditionalGeneration"),
     ],
 )
-def test_hybrid_handoff_config(deepseek_path, kind, arch):
+def test_hybrid_handoff_config(deepseek_path, kind, arch, monkeypatch):
     qsa = kind.startswith("qwen4")
     layers = (["linear_attention"] * 3 + ["full_attention"]) * 2
     text = dict(layer_types=layers, num_hidden_layers=len(layers))
@@ -865,6 +873,17 @@ def test_hybrid_handoff_config(deepseek_path, kind, arch):
     assert options["hicache_mem_layout"] == "page_first"
     assert options["mamba_radix_cache_strategy"] == "extra_buffer"
     assert "mamba_scheduler_strategy" not in options
+    if kind == "qwen4_moe":
+        import importlib.metadata
+
+        dist = SimpleNamespace(read_text=lambda name: None)
+        monkeypatch.setattr(importlib.metadata, "distribution", lambda name: dist)
+        with pytest.raises(ValueError, match="pinned Qwen4"):
+            configure_xavier(
+                str(deepseek_path), {}, dict(cache, sglang_version="0.5.23")
+            )
+    for dtype in ("auto", "bf16", "bfloat16", "fp8_e4m3", "fp8_e5m2"):
+        configure_xavier(str(deepseek_path), {"kv_cache_dtype": dtype}, cache.copy())
     for invalid in (
         {"mamba_radix_cache_strategy": "no_buffer"},
         {"mamba_scheduler_strategy": "no_buffer"},
@@ -875,6 +894,10 @@ def test_hybrid_handoff_config(deepseek_path, kind, arch):
         {"enable_unified_memory": True},
         {"enable_multimodal": True},
         {"hicache_mem_layout": "layer_first"},
+        {"enable_kv_cache_sharding": True},
+        {"kv_cache_dtype": "mxfp8"},
+        {"kv_cache_dtype": "nvfp4"},
+        {"kv_cache_dtype": "fp4_mx_block16"},
     ):
         with pytest.raises(ValueError, match="hybrid Qwen|page_first"):
             configure_xavier(str(deepseek_path), invalid, cache.copy())
@@ -1113,9 +1136,21 @@ def test_hybrid_handoff_checkpoints(
             PoolTransfer("mamba", keys=[""], hit_policy=PoolHitPolicy.TRAILING_PAGES),
             *transfers[1:],
         ]
-        assert reader.batch_exists_v2(keys, lookup).restorable_prefix_pages == [1, 3]
-        assert reader.batch_exists_v2(keys[:2], lookup).kv_hit_pages == 1
-        assert reader.batch_exists_v2(["other"], lookup).kv_hit_pages == 0
+        full = reader.batch_exists_v2(keys, lookup)
+        assert full.restorable_prefix_pages == [1, 3]
+        expected = {"kv": 3, "mamba": 3}
+        if qsa:
+            expected["indexer"] = 3
+        assert full.extra_pool_hit_pages == expected
+        partial = reader.batch_exists_v2(keys[:2], lookup)
+        assert partial.kv_hit_pages == 1
+        expected = {"kv": 2, "mamba": 1}
+        if qsa:
+            expected["indexer"] = 2
+        assert partial.extra_pool_hit_pages == expected
+        miss = reader.batch_exists_v2(["other"], lookup)
+        assert miss.kv_hit_pages == 0
+        assert miss.extra_pool_hit_pages == {}
         assert reader.batch_get_v1(keys, torch.arange(192)) == [True] * 3
         assert all(all(ok) for ok in reader.batch_get_v2(transfers).values())
         depth = pools["kv"].layer_num

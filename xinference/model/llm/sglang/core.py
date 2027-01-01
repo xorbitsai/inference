@@ -634,12 +634,8 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
                 self._model_config, nixl_config, sgl.__version__, self._n_worker
             )
         if cache_config is not None:
-            from packaging.version import Version
-
             from .xavier.config import configure_xavier
 
-            if Version(sgl.__version__) < Version("0.5.21"):
-                raise ValueError("SGLang Xavier requires SGLang >= 0.5.21")
             if self._n_worker != 1:
                 raise ValueError("SGLang Xavier requires one worker per replica")
             # Names the writing replica in transfer logs and statistics. The
