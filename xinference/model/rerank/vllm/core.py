@@ -445,9 +445,6 @@ class VLLMRerankModel(RerankModel, BatchMixin):
     ) -> Tuple[List[Any], List[Any]]:
         enable_qwen3_rerank_template = kwargs.pop("enable_qwen3_rerank_template", None)
         is_yuanbao = is_yuanbao_reranker(self.model_family.model_name)
-        instruction = kwargs.pop("instruction", None) if is_yuanbao else None
-        if kwargs:
-            raise RuntimeError("Unexpected keyword arguments: {}".format(kwargs))
         assert self._model is not None
 
         documents_size = len(documents)
@@ -473,6 +470,7 @@ class VLLMRerankModel(RerankModel, BatchMixin):
                 or QWEN3_RERANK_TEMPLATE
             ):
                 is_yuanbao_v15 = is_yuanbao_v15_reranker(self.model_family.model_name)
+                instruction = kwargs.pop("instruction", None)
                 if instruction is None or (is_yuanbao_v15 and not instruction):
                     instruction = DEFAULT_RERANK_INSTRUCTION
                 prefix = (
@@ -512,6 +510,8 @@ class VLLMRerankModel(RerankModel, BatchMixin):
                     ]
                     query_list = [q for q, _ in pairs]
                     documents = [d for _, d in pairs]
+        if kwargs:
+            raise RuntimeError("Unexpected keyword arguments: {}".format(kwargs))
         return query_list, documents
 
     def _truncate_yuanbao_pair(

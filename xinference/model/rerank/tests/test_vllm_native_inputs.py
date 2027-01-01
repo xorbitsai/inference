@@ -20,6 +20,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from xinference.model.rerank.utils import DEFAULT_RERANK_INSTRUCTION
 from xinference.model.rerank.vllm.core import VLLMRerankModel
 
 
@@ -203,6 +204,26 @@ def test_native_inputs_qwen_template_override(native_model):
     assert "<Document>: d" in document[0]
     model._prepare_native_inputs(["d"], "q", enable_qwen3_rerank_template=False)
     calls.validate.assert_called_with(["q"], ["d"])
+
+
+@pytest.mark.parametrize("instruction", [None, "", "Find matching code."])
+def test_native_inputs_qwen_instruction(native_model, instruction):
+    model, calls = native_model
+    model.model_family.model_name = "Qwen3-Reranker-0.6B"
+    model._prepare_native_inputs(["d"], "q", instruction=instruction)
+    query, _ = calls.validate.call_args.args
+    expected = DEFAULT_RERANK_INSTRUCTION if instruction is None else instruction
+    assert query[0].endswith(f"<Instruct>: {expected}\n<Query>: q\n")
+
+
+def test_native_inputs_qwen_instruction_needs_template(native_model):
+    model, calls = native_model
+    model.model_family.model_name = "Qwen3-Reranker-0.6B"
+    with pytest.raises(RuntimeError, match="instruction"):
+        model._prepare_native_inputs(
+            ["d"], "q", instruction="x", enable_qwen3_rerank_template=False
+        )
+    calls.validate.assert_not_called()
 
 
 def test_native_inputs_reject_unexpected_kwargs(native_model):
