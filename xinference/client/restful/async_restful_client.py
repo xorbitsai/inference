@@ -819,8 +819,8 @@ class AsyncRESTfulVideoModelHandle(AsyncRESTfulModelHandle):
     async def image_to_video(
         self,
         image: Union[str, bytes],
-        prompt: str,
-        negative_prompt: Optional[str] = None,
+        prompt: Union[str, List[str]],
+        negative_prompt: Optional[Union[str, List[str]]] = None,
         n: int = 1,
         video: Optional[Union[str, bytes]] = None,
         **kwargs,
@@ -853,10 +853,9 @@ class AsyncRESTfulVideoModelHandle(AsyncRESTfulModelHandle):
             "n": n,
             "kwargs": json.dumps(kwargs),
         }
-        params = _filter_params(params)
         data = aiohttp.FormData()
-        for key, value in params.items():
-            data.add_field(key, str(value))
+        for key, value in iter_image_form_fields(params):
+            data.add_field(key, value)
         data.add_field(
             "image",
             read_file_input(image),
@@ -885,8 +884,8 @@ class AsyncRESTfulVideoModelHandle(AsyncRESTfulModelHandle):
         self,
         first_frame: Union[str, bytes],
         last_frame: Union[str, bytes],
-        prompt: str,
-        negative_prompt: Optional[str] = None,
+        prompt: Union[str, List[str]],
+        negative_prompt: Optional[Union[str, List[str]]] = None,
         n: int = 1,
         **kwargs,
     ) -> "VideoList":
@@ -918,10 +917,9 @@ class AsyncRESTfulVideoModelHandle(AsyncRESTfulModelHandle):
             "n": n,
             "kwargs": json.dumps(kwargs),
         }
-        params = _filter_params(params)
         data = aiohttp.FormData()
-        for key, value in params.items():
-            data.add_field(key, str(value))
+        for key, value in iter_image_form_fields(params):
+            data.add_field(key, value)
         data.add_field(
             "first_frame",
             read_file_input(first_frame),
