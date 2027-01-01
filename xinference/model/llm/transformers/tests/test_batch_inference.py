@@ -909,7 +909,9 @@ async def test_ignored_params_warn_direct_and_batched(
             {"seed": 0, "response_format": {"type": "json_object"}},
             {"seed": 1, "logprobs": 0, "guided_decoding_backend": "outlines"},
         ):
-            await actor.chat(messages, {"max_tokens": 2, **config})
+            await actor.chat(
+                messages, {"max_tokens": 2, "repetition_penalty": 1.0, **config}
+            )
     finally:
         model.stop()
     assert [call.args[-1] for call in warning.call_args_list] == [
