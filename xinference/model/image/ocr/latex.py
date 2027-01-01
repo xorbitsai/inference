@@ -34,6 +34,21 @@ _MARKDOWN_ALIGN_TOKEN_RE = re.compile(
     r"|(?P<display>\$\$)"
     r"|(?P<align>\\begin\{align(?P<star>\*?)\})"
 )
+_SYMBOL_SPACE_RE = re.compile(
+    r"\\(alpha|beta|gamma|delta|epsilon|theta|lambda|mu|pi|sigma|phi|omega"
+    r"|Delta|Sigma|Pi|infty|pm|times|div|neq|leq|geq|approx|in|subset|supset"
+    r"|int|sum|prod|partial|nabla|sqrt)[^\S\n]"
+)
+# An odd run before a bracket is made of row breaks and a delimiter, so it is kept.
+_EXCESSIVE_BACKSLASHES_RE = re.compile(r"(?<!\\)(?!(?:\\\\)*\\[\[\]()])\\{4,}")
+# An even run of backslashes before a bracket is made of row breaks, as in
+# "\\[4pt]" and "a \\) b". Only an odd run ends with a delimiter.
+_BLOCK_FORMULA_RE = re.compile(
+    r"(?<!\\)((?:\\\\)*)\\\[(.*?(?<!\\)(?:\\\\)*)\\\]", flags=re.DOTALL
+)
+_INLINE_FORMULA_RE = re.compile(
+    r"(?<!\\)((?:\\\\)*)\\\((.*?(?<!\\)(?:\\\\)*)\\\)", flags=re.DOTALL
+)
 
 
 def _format_aligned_body(body: str) -> str:
@@ -177,19 +192,15 @@ def process_latex_formulas(text: str, output_format: str = "markdown") -> str:
 
     if output_format == "markdown":
         # Convert \[ ... \] to $$ ... $$ for block math in Markdown
-        processed_text = re.sub(
-            r"\\\[\s*(.*?)\s*\\\]",
-            lambda m: f"\n$$\n{m.group(1).strip()}\n$$\n",
+        processed_text = _BLOCK_FORMULA_RE.sub(
+            lambda m: f"{m.group(1)}\n$$\n{m.group(2).strip()}\n$$\n",
             processed_text,
-            flags=re.DOTALL,
         )
 
         # Convert \( ... \) to $ ... $ for inline math in Markdown
-        processed_text = re.sub(
-            r"\\\((.*?)\\\)",
-            lambda m: f"${m.group(1).strip()}$",
+        processed_text = _INLINE_FORMULA_RE.sub(
+            lambda m: f"{m.group(1)}${m.group(2).strip()}$",
             processed_text,
-            flags=re.DOTALL,
         )
 
         # Handle common LaTeX math environments
@@ -215,35 +226,33 @@ def process_latex_formulas(text: str, output_format: str = "markdown") -> str:
 
     elif output_format == "html":
         # Convert \[ ... \] to <div>...</div> with proper formatting
-        processed_text = re.sub(
-            r"\\\[(.*?)\\\]",
-            lambda m: f'<div class="math-display">\\[{m.group(1).strip()}\\]</div>',
+        processed_text = _BLOCK_FORMULA_RE.sub(
+            lambda m: (
+                f'{m.group(1)}<div class="math-display">'
+                f"\\[{m.group(2).strip()}\\]</div>"
+            ),
             processed_text,
-            flags=re.DOTALL,
         )
 
         # Convert \( ... \) to <span>...</span> for inline math
-        processed_text = re.sub(
-            r"\\\((.*?)\\\)",
-            lambda m: f'<span class="math-inline">\\({m.group(1).strip()}\\)</span>',
+        processed_text = _INLINE_FORMULA_RE.sub(
+            lambda m: (
+                f'{m.group(1)}<span class="math-inline">'
+                f"\\({m.group(2).strip()}\\)</span>"
+            ),
             processed_text,
-            flags=re.DOTALL,
         )
 
     elif output_format == "latex":
         # Keep original LaTeX format, just clean up spacing
-        processed_text = re.sub(
-            r"\\\[(.*?)\\\]",
-            lambda m: f"\\[\n{m.group(1).strip()}\n\\]",
+        processed_text = _BLOCK_FORMULA_RE.sub(
+            lambda m: f"{m.group(1)}\\[\n{m.group(2).strip()}\n\\]",
             processed_text,
-            flags=re.DOTALL,
         )
 
-        processed_text = re.sub(
-            r"\\\((.*?)\\\)",
-            lambda m: f"\\({m.group(1).strip()}\\)",
+        processed_text = _INLINE_FORMULA_RE.sub(
+            lambda m: f"{m.group(1)}\\({m.group(2).strip()}\\)",
             processed_text,
-            flags=re.DOTALL,
         )
 
     return processed_text
@@ -267,7 +276,7 @@ def clean_latex_syntax(text: str) -> str:
 
     # Fix double backslashes that might be mangled, but preserve LaTeX delimiters
     # Only fix excessive backslashes (3+), not double backslashes which are valid LaTeX
-    cleaned = re.sub(r"\\\\{3,}", r"\\\\", cleaned)
+    cleaned = _EXCESSIVE_BACKSLASHES_RE.sub(r"\\\\", cleaned)
 
     # Fix fractions that might be incorrectly spaced
     cleaned = re.sub(
@@ -278,46 +287,9 @@ def clean_latex_syntax(text: str) -> str:
     cleaned = re.sub(r"\^\s*\{\s*(\w+)\s*\}", r"^{\1}", cleaned)
     cleaned = re.sub(r"_\s*\{\s*(\w+)\s*\}", r"_{\1}", cleaned)
 
-    # Fix common misrecognized Greek letters
-    greek_corrections = {
-        r"\\alpha\s": r"\\alpha ",
-        r"\\beta\s": r"\\beta ",
-        r"\\gamma\s": r"\\gamma ",
-        r"\\delta\s": r"\\delta ",
-        r"\\epsilon\s": r"\\epsilon ",
-        r"\\theta\s": r"\\theta ",
-        r"\\lambda\s": r"\\lambda ",
-        r"\\mu\s": r"\\mu ",
-        r"\\pi\s": r"\\pi ",
-        r"\\sigma\s": r"\\sigma ",
-        r"\\phi\s": r"\\phi ",
-        r"\\omega\s": r"\\omega ",
-        r"\\Delta\s": r"\\Delta ",
-        r"\\Sigma\s": r"\\Sigma ",
-        r"\\Pi\s": r"\\Pi ",
-        r"\\infty\s": r"\\infty ",
-        r"\\pm\s": r"\\pm ",
-        r"\\times\s": r"\\times ",
-        r"\\div\s": r"\\div ",
-        r"\\neq\s": r"\\neq ",
-        r"\\leq\s": r"\\leq ",
-        r"\\geq\s": r"\\geq ",
-        r"\\approx\s": r"\\approx ",
-        r"\\in\s": r"\\in ",
-        r"\\subset\s": r"\\subset ",
-        r"\\supset\s": r"\\supset ",
-        r"\\int\s": r"\\int ",
-        r"\\sum\s": r"\\sum ",
-        r"\\prod\s": r"\\prod ",
-        r"\\partial\s": r"\\partial ",
-        r"\\nabla\s": r"\\nabla ",
-        r"\\sqrt\s": r"\\sqrt ",
-        r"^\{2\}": r"²",
-        r"^\{3\}": r"³",
-    }
-
-    for latex, unicode in greek_corrections.items():
-        cleaned = re.sub(latex, unicode, cleaned)
+    # Use a plain space after these symbols. A newline has to stay, or a closing
+    # "$$" moves to the line of the formula and no longer ends it.
+    cleaned = _SYMBOL_SPACE_RE.sub(r"\\\1 ", cleaned)
 
     return cleaned
 

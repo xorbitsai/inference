@@ -16,7 +16,11 @@ import xoscar as xo
 
 from ...api.restful_api import _release_model_stream
 from ..model import ModelActor, ModelGenerationActor, request_limit
-from ..model_generation import ModelGenerationMixin, replace_model_generation
+from ..model_generation import (
+    ModelGenerationMixin,
+    _KVRequest,
+    replace_model_generation,
+)
 from ..utils import CancelMixin
 
 
@@ -31,10 +35,14 @@ class ServingGeneration(ModelGenerationMixin, xo.StatelessActor):
         self._replica_model_uid = "model-rep0"
         self.stopped = False
         self._reload_status = {}
+        self._last_request_id = None
         self._model = SimpleNamespace(
             _stop_engine=self.stop_engine,
             _weight_cache=SimpleNamespace(directory="cache", client_config=lambda: {}),
         )
+
+    async def get_last_request_id(self):
+        return self._last_request_id
 
     async def hold_next_chat(self):
         self.admission_entered = asyncio.Event()
@@ -79,6 +87,7 @@ class ServingGeneration(ModelGenerationMixin, xo.StatelessActor):
     @request_limit
     @xo.generator
     async def chat(self, stream=False, request_id=None):
+        self._last_request_id = request_id
         if self.stopped:
             raise RuntimeError("Engine is stopped")
         if not stream:
@@ -614,6 +623,14 @@ async def test_in_place_parser_reload_queues_new_requests_instead_of_rejecting()
     assert actor._serve_count == 0
 
 
+def test_supports_execution_handle_while_reloading():
+    from .test_model_reload import make_actor
+
+    actor = make_actor()
+    actor._model_state = "reloading"
+    assert actor.supports_execution_handle() is True
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "reused,handoff,failure",
@@ -1001,6 +1018,440 @@ async def test_active_abort_failure_does_not_hide_anchor_request(local_result):
         with pytest.raises(ConnectionError, match="active engine unavailable"):
             await ModelActor.abort_request(actor, "unknown-request")
     actor._model.abort_request.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_abort_request_with_live_matching_execution_handle():
+    import asyncio
+
+    from ..utils import CancelMixin
+    from .test_model_reload import make_actor
+
+    actor = make_actor()
+    CancelMixin.__init__(actor)
+    actor._replica_model_uid = "test-rep0"
+    actor._serving_generation = None
+    actor._retiring_generations = []
+    actor._serve_count = 0
+    actor._model.abort_request = AsyncMock(return_value="DONE")
+    request_id = "ordinary-request"
+    registered = asyncio.get_running_loop().create_future()
+    finish = asyncio.Event()
+
+    async def run_request():
+        registered.set_result(actor._add_running_task(request_id))
+        await finish.wait()
+
+    task = asyncio.create_task(run_request())
+    try:
+        done, _ = await asyncio.wait(
+            {registered, task}, timeout=3, return_when=asyncio.FIRST_COMPLETED
+        )
+        if task in done:
+            task.result()
+            raise RuntimeError("request task completed before registration")
+        handle = registered.result()
+        result = await ModelActor.abort_request(
+            actor, request_id, block_duration=0, execution_handle=handle
+        )
+        assert result == "DONE"
+        actor._model.abort_request.assert_awaited_once()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    finally:
+        if not task.done():
+            finish.set()
+            await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.parametrize("execution_handle", ("mismatched-handle", "", 1, [], {}))
+@pytest.mark.asyncio
+async def test_abort_request_rejects_mismatched_execution_handle(execution_handle):
+    import asyncio
+
+    from ..utils import CancelMixin
+    from .test_model_reload import make_actor
+
+    actor = make_actor()
+    actor._replica_model_uid = "test-rep0"
+    CancelMixin.__init__(actor)
+    actor._model.abort_request = AsyncMock(return_value="DONE")
+    request_id = "ordinary-request"
+    registered = asyncio.get_running_loop().create_future()
+    finish = asyncio.Event()
+
+    async def run_request():
+        registered.set_result(actor._add_running_task(request_id))
+        await finish.wait()
+
+    task = asyncio.create_task(run_request())
+    try:
+        done, _ = await asyncio.wait(
+            {registered, task}, timeout=3, return_when=asyncio.FIRST_COMPLETED
+        )
+        if task in done:
+            task.result()
+            raise RuntimeError("request task completed before registration")
+        handle = registered.result()
+        result = await ModelActor.abort_request(
+            actor, request_id, block_duration=0, execution_handle=execution_handle
+        )
+        assert result == "NO_OP"
+        assert not task.done()
+        assert actor._is_execution_handle_valid(request_id, handle)
+        actor._model.abort_request.assert_not_awaited()
+    finally:
+        finish.set()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_abort_request_rejects_expired_reused_execution_handle():
+    import asyncio
+
+    from ..utils import CancelMixin
+    from .test_model_reload import make_actor
+
+    actor = make_actor()
+    actor._replica_model_uid = "test-rep0"
+    CancelMixin.__init__(actor)
+    actor._model.abort_request = AsyncMock(return_value="DONE")
+    request_id = "ordinary-request"
+    first_registered = asyncio.get_running_loop().create_future()
+    first_finish = asyncio.Event()
+
+    async def run_first_request():
+        first_registered.set_result(actor._add_running_task(request_id))
+        await first_finish.wait()
+
+    first_task = asyncio.create_task(run_first_request())
+    try:
+        done, _ = await asyncio.wait(
+            {first_registered, first_task},
+            timeout=3,
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+        if first_task in done:
+            first_task.result()
+            raise RuntimeError("request task completed before registration")
+        first_handle = first_registered.result()
+    finally:
+        first_finish.set()
+        await asyncio.gather(first_task, return_exceptions=True)
+    second_registered = asyncio.get_running_loop().create_future()
+    second_finish = asyncio.Event()
+
+    async def run_second_request():
+        second_registered.set_result(actor._add_running_task(request_id))
+        await second_finish.wait()
+
+    second_task = asyncio.create_task(run_second_request())
+    try:
+        done, _ = await asyncio.wait(
+            {second_registered, second_task},
+            timeout=3,
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+        if second_task in done:
+            second_task.result()
+            raise RuntimeError("request task completed before registration")
+        second_handle = second_registered.result()
+        assert second_handle != first_handle
+        result = await ModelActor.abort_request(
+            actor, request_id, block_duration=0, execution_handle=first_handle
+        )
+        assert result == "NO_OP"
+        assert not second_task.done()
+        actor._model.abort_request.assert_not_awaited()
+    finally:
+        second_finish.set()
+        await asyncio.gather(second_task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_abort_request_execution_handle_is_scoped_to_replica_actor():
+    import asyncio
+
+    from ..utils import CancelMixin
+    from .test_model_reload import make_actor
+
+    actors = []
+    for replica_uid in ("test-rep0", "test-rep1"):
+        actor = make_actor()
+        CancelMixin.__init__(actor)
+        actor._replica_model_uid = replica_uid
+        actor._serving_generation = None
+        actor._retiring_generations = []
+        actor._serve_count = 0
+        actor._model.abort_request = AsyncMock(return_value="DONE")
+        actors.append(actor)
+    actor0, actor1 = actors
+    model_refs = {
+        actor0._replica_model_uid: actor0,
+        actor1._replica_model_uid: actor1,
+    }
+
+    async def actor_call(model_ref, request_id, block_duration, execution_handle=None):
+        actor = model_refs[model_ref]
+        return await ModelActor.abort_request(
+            actor, request_id, block_duration, execution_handle=execution_handle
+        )
+
+    request_id = "ordinary-request"
+    tasks = []
+    finishes = []
+
+    async def start_live_request(actor):
+        registered = asyncio.get_running_loop().create_future()
+        finish = asyncio.Event()
+        finishes.append(finish)
+
+        async def run_request():
+            registered.set_result(actor._add_running_task(request_id))
+            await finish.wait()
+
+        task = asyncio.create_task(run_request())
+        tasks.append(task)
+        done, _ = await asyncio.wait(
+            {registered, task}, timeout=3, return_when=asyncio.FIRST_COMPLETED
+        )
+        if task in done:
+            task.result()
+            raise RuntimeError("request task completed before registration")
+        if registered not in done:
+            raise TimeoutError("request task registration timed out")
+        return registered.result(), task
+
+    try:
+        handle0, task0 = await start_live_request(actor0)
+        handle1, task1 = await start_live_request(actor1)
+        assert handle0 != handle1
+
+        assert (
+            await asyncio.wait_for(
+                actor_call(actor0._replica_model_uid, request_id, 0, handle0), timeout=3
+            )
+            == "DONE"
+        )
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task0, 3)
+        assert not task1.done()
+        actor0._model.abort_request.assert_awaited_once()
+        actor1._model.abort_request.assert_not_awaited()
+
+        replacement_handle, replacement_task = await start_live_request(actor0)
+        assert replacement_handle != handle0
+        result = await asyncio.wait_for(
+            actor_call(actor0._replica_model_uid, request_id, 0, handle0), timeout=3
+        )
+        assert result == "NO_OP"
+        assert not replacement_task.done()
+    finally:
+        for finish in finishes:
+            finish.set()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_abort_request_execution_handle_is_scoped_to_owning_generation_actor():
+    import asyncio
+
+    from ..utils import CancelMixin
+    from .test_model_reload import make_actor
+
+    request_id = "test-shared-request"
+    tracked_tasks = []
+
+    async def start_live_request(actor):
+        registered = asyncio.get_running_loop().create_future()
+        finish = asyncio.Event()
+
+        async def run_request():
+            registered.set_result(actor._add_running_task(request_id))
+            await finish.wait()
+
+        task = asyncio.create_task(run_request())
+        done, _ = await asyncio.wait(
+            {registered, task}, timeout=3, return_when=asyncio.FIRST_COMPLETED
+        )
+        if registered not in done:
+            raise TimeoutError("request task registration timed out")
+        return registered.result(), task
+
+    def make_runtime_actor(replica_uid, serve_count):
+        actor = make_actor()
+        CancelMixin.__init__(actor)
+        actor._replica_model_uid = replica_uid
+        actor._serving_generation = None
+        actor._retiring_generations = []
+        actor._serve_count = serve_count
+        actor._model.abort_request = AsyncMock(return_value="DONE")
+        return actor
+
+    async def make_anchor():
+        active = make_runtime_actor("test-rep0", 1)
+        retiring = make_runtime_actor("test-rep0", 0)
+        anchor = make_runtime_actor("test-rep0", 1)
+        anchor._serving_generation = active
+        anchor._retiring_generations = [retiring]
+        active_handle, active_task = await start_live_request(active)
+        retiring_handle, retiring_task = await start_live_request(retiring)
+        tracked_tasks.extend((active_task, retiring_task))
+        return (
+            anchor,
+            active,
+            retiring,
+            active_handle,
+            retiring_handle,
+            active_task,
+            retiring_task,
+        )
+
+    async def actor_call(actor, request_id, block_duration, execution_handle=None):
+        return await ModelActor.abort_request(
+            actor, request_id, block_duration, execution_handle=execution_handle
+        )
+
+    unrelated = make_runtime_actor("test-rep-unrelated", 0)
+    unrelated_handle, unrelated_task = await start_live_request(unrelated)
+    tracked_tasks.append(unrelated_task)
+
+    try:
+        (
+            anchor,
+            active,
+            retiring,
+            active_handle,
+            retiring_handle,
+            active_task,
+            retiring_task,
+        ) = await make_anchor()
+        assert active_handle != retiring_handle
+        assert active_handle != unrelated_handle
+        assert retiring_handle != unrelated_handle
+
+        result = await actor_call(
+            anchor, request_id, 0, execution_handle=unrelated_handle
+        )
+        assert result == "NO_OP"
+        active._model.abort_request.assert_not_awaited()
+        retiring._model.abort_request.assert_not_awaited()
+        anchor._model.abort_request.assert_not_awaited()
+        await asyncio.sleep(0)
+        assert not active_task.done()
+        assert not retiring_task.done()
+
+        result = await actor_call(anchor, request_id, 0, execution_handle=active_handle)
+        assert result == "DONE"
+        active._model.abort_request.assert_awaited_once()
+        retiring._model.abort_request.assert_not_awaited()
+        anchor._model.abort_request.assert_not_awaited()
+        await asyncio.wait({active_task}, timeout=3)
+        assert active_task.done()
+        assert active_task.cancelled()
+        await asyncio.sleep(0)
+        assert not retiring_task.done()
+
+        (
+            anchor2,
+            active2,
+            retiring2,
+            active_handle2,
+            retiring_handle2,
+            active_task2,
+            retiring_task2,
+        ) = await make_anchor()
+        assert active_handle2 != retiring_handle2
+
+        result = await actor_call(
+            anchor2, request_id, 0, execution_handle=retiring_handle2
+        )
+        assert result == "DONE"
+        await asyncio.wait({retiring_task2}, timeout=3)
+        assert retiring_task2.done()
+        assert retiring_task2.cancelled()
+        await asyncio.sleep(0)
+        assert not active_task2.done()
+
+        (
+            anchor3,
+            active3,
+            retiring3,
+            active_handle3,
+            retiring_handle3,
+            active_task3,
+            retiring_task3,
+        ) = await make_anchor()
+        anchor_handle3, anchor_task3 = await start_live_request(anchor3)
+        tracked_tasks.extend((anchor_task3, active_task3, retiring_task3))
+
+        assert (
+            await actor_call(anchor3, request_id, 0, execution_handle=unrelated_handle)
+            == "NO_OP"
+        )
+        anchor3._model.abort_request.assert_not_awaited()
+        active3._model.abort_request.assert_not_awaited()
+        retiring3._model.abort_request.assert_not_awaited()
+        assert not anchor_task3.done()
+        assert not active_task3.done()
+        assert not retiring_task3.done()
+
+        assert (
+            await actor_call(anchor3, request_id, 0, execution_handle=anchor_handle3)
+            == "DONE"
+        )
+        anchor3._model.abort_request.assert_awaited_once()
+        active3._model.abort_request.assert_not_awaited()
+        retiring3._model.abort_request.assert_not_awaited()
+        await asyncio.wait({anchor_task3}, timeout=3)
+        assert anchor_task3.cancelled()
+        assert not active_task3.done()
+        assert not retiring_task3.done()
+
+        (
+            anchor4,
+            active4,
+            retiring4,
+            active_handle4,
+            retiring_handle4,
+            active_task4,
+            retiring_task4,
+        ) = await make_anchor()
+        anchor4._request_streams = {}
+        anchor_handle4, anchor_task4 = await start_live_request(anchor4)
+        tracked_tasks.extend((anchor_task4, active_task4, retiring_task4))
+        assert anchor_handle4 != active_handle4
+
+        async def anchor_source4():
+            yield "chunk"
+            yield "next-chunk"
+
+        stream4 = await ModelActor._track_stream(anchor4, anchor_source4(), request_id)
+        assert await stream4.__anext__() == "chunk"
+        assert request_id in anchor4._request_streams
+
+        assert (
+            await actor_call(anchor4, request_id, 0, execution_handle=active_handle4)
+            == "DONE"
+        )
+        active4._model.abort_request.assert_awaited_once()
+        anchor4._model.abort_request.assert_not_awaited()
+        retiring4._model.abort_request.assert_not_awaited()
+        await asyncio.wait({active_task4}, timeout=3)
+        assert active_task4.done()
+        assert active_task4.cancelled()
+        await asyncio.sleep(0)
+        assert not anchor_task4.done()
+        assert not retiring_task4.done()
+        assert request_id in anchor4._request_streams
+        assert await stream4.__anext__() == "next-chunk"
+        await stream4.aclose()
+    finally:
+        for task in tracked_tasks:
+            if not task.done():
+                task.cancel()
+        if tracked_tasks:
+            await asyncio.gather(*tracked_tasks, return_exceptions=True)
 
 
 @pytest.mark.asyncio
@@ -1914,6 +2365,676 @@ class TrackedKVGeneration(KVGeneration):
 
 
 @pytest.mark.asyncio
+async def test_finished_registration_task_retains_stream_with_invalid_execution_handle():
+    from .test_model_reload import make_actor
+
+    actor = make_actor()
+    CancelMixin.__init__(actor)
+    actor._replica_model_uid = "test-rep0"
+    actor._request_streams = {}
+    request_id = "request-with-live-stream"
+    execution_handle = "literal-execution-handle"
+
+    async def source():
+        yield "chunk"
+        yield "next-chunk"
+
+    async def register_stream():
+        actor._add_running_task(request_id, execution_handle)
+        return await ModelActor._track_stream(actor, source(), request_id)
+
+    helper = None
+    stream = None
+    try:
+        helper = asyncio.create_task(register_stream())
+        stream = await asyncio.wait_for(helper, timeout=3)
+        assert helper.done()
+        with pytest.raises(RuntimeError, match="internal execution handle collision"):
+            actor._add_running_task("different-request-id", execution_handle)
+        assert await stream.__anext__() == "chunk"
+        assert request_id in actor._request_streams
+        assert (
+            await actor.abort_request(
+                request_id,
+                block_duration=0,
+                execution_handle="wrong-execution-handle",
+            )
+            == "NO_OP"
+        )
+        assert await asyncio.wait_for(stream.__anext__(), timeout=3) == "next-chunk"
+        assert request_id in actor._request_streams
+        assert (
+            await actor.abort_request(
+                request_id,
+                block_duration=0,
+                execution_handle=execution_handle,
+            )
+            == "DONE"
+        )
+        await asyncio.wait_for(stream.aclose(), timeout=3)
+        assert request_id not in actor._request_streams
+    finally:
+        if stream is not None and request_id in actor._request_streams:
+            await asyncio.wait_for(stream.aclose(), timeout=3)
+        if helper is not None and not helper.done():
+            helper.cancel()
+            await asyncio.gather(helper, return_exceptions=True)
+
+
+@pytest.mark.parametrize("block_duration", [0, 30])
+@pytest.mark.parametrize("cancel_target", ["stream", "kv_request"])
+@pytest.mark.asyncio
+async def test_abort_request_disambiguates_same_request_id_by_execution_handle_with_blocking(
+    cancel_target, block_duration
+):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from ..exceptions import RequestIdConflictError
+    from .test_request_tracking import _streaming_actor
+
+    actor, _closed, _entered = _streaming_actor("chat", native=True)
+    actor._model._kv_handoff = False
+    real_async_chat = actor._model.async_chat
+    async_chat_spy = AsyncMock(wraps=real_async_chat)
+    actor._model.async_chat = async_chat_spy
+    actor._request_limits = 1
+    actor._request_streams = {}
+    actor._kv_requests = {}
+    actor._kv_slot_owner = SimpleNamespace(release_generation_slot=AsyncMock())
+    request_id = "shared-reload-bound"
+    handle_a = "stream-exec-handle"
+    handle_b = "kv-exec-handle"
+    gate = asyncio.Event()
+    actor._reload_admission = gate
+    actor._model_state = "ready"
+    payload_b = (
+        "chat",
+        0,
+        ("hello", {"stream": True}),
+        {"request_id": request_id, "inference_execution_handle": handle_b},
+    )
+    stream_a = None
+    stream_b = None
+    task_b = None
+    record_b = None
+    try:
+        iterator_a = await actor._model.async_chat("hello", {"stream": True})
+
+        async def register_stream():
+            actor._add_running_task(request_id, handle_a)
+            return await ModelActor._track_stream(actor, iterator_a, request_id)
+
+        register_task = asyncio.create_task(register_stream())
+        stream_a = await asyncio.wait_for(register_task, timeout=1.0)
+        actor._generators = {"uid-a": stream_a}
+        await asyncio.wait_for(stream_a.__anext__(), timeout=1.0)
+        assert async_chat_spy.await_count == 1
+        actor._model_state = "reloading"
+        task_b = asyncio.create_task(actor.__on_receive__(payload_b))
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + 1.0
+        record_b = None
+        while record_b is None or record_b.execution_handle != handle_b:
+            record_b = actor._kv_requests.get(request_id)
+            if record_b is not None and record_b.execution_handle != handle_b:
+                record_b = None
+            if task_b.done():
+                task_b.result()
+                pytest.fail("B finished before registering _KVRequest")
+            if loop.time() >= deadline:
+                pytest.fail("timed out waiting for B _KVRequest registration")
+            await asyncio.sleep(0.01)
+        assert record_b.target is None
+
+        if cancel_target == "stream":
+            stream_uid = "uid-a"
+            execution_handle = handle_a
+        else:
+            stream_uid = None
+            execution_handle = handle_b
+
+        assert (
+            await actor.abort_request(
+                request_id,
+                stream_uid=stream_uid,
+                execution_handle=execution_handle,
+                block_duration=block_duration,
+            )
+            == "DONE"
+        )
+
+        if cancel_target == "stream":
+            assert _closed.is_set()
+            assert actor._kv_requests.get(request_id) is record_b
+            assert record_b.target is None
+            assert record_b.cancelled is False
+            actor._model_state = "ready"
+            gate.set()
+            stream_b = await asyncio.wait_for(task_b, timeout=1.0)
+            assert async_chat_spy.await_count == 2
+        else:
+            a_record = actor._request_streams[request_id]
+            assert a_record.execution_handle == handle_a
+            assert not _closed.is_set()
+            assert record_b.cancelled is True
+            actor._model_state = "ready"
+            gate.set()
+            with pytest.raises(RequestIdConflictError):
+                await asyncio.wait_for(task_b, timeout=1.0)
+            assert async_chat_spy.await_count == 1
+    finally:
+        if task_b is not None:
+            if not task_b.done():
+                task_b.cancel()
+            await asyncio.gather(task_b, return_exceptions=True)
+        if stream_a is not None:
+            await stream_a.aclose()
+        if stream_b is not None:
+            if type(stream_b).__name__ == "IteratorWrapper" and type(
+                stream_b
+            ).__module__.startswith("xoscar"):
+                stream_b._gc_destroy = False
+                stream_b._actor_ref = actor
+                await stream_b.destroy()
+        kv_blocked = getattr(actor, "_kv_blocked", None)
+        if isinstance(kv_blocked, dict):
+            for timer in list(kv_blocked.values()):
+                cancel = getattr(timer, "cancel", None)
+                if callable(cancel):
+                    cancel()
+            kv_blocked.clear()
+        await _cancel_running_cancel_tasks(actor)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("realtime", [False, True])
+async def test_abort_matching_live_stream_over_same_handle_kv_record(realtime):
+    from ..model import _RealtimeFileStream
+    from .test_model_reload import make_actor
+
+    actor = make_actor()
+    CancelMixin.__init__(actor)
+    actor._replica_model_uid = "test-rep0"
+    actor._request_streams = {}
+    actor._kv_requests = {}
+    actor._serving_generation = None
+    actor._retiring_generations = []
+    actor._model.abort_request = AsyncMock(return_value="DONE")
+    request_id = "request-with-live-stream"
+
+    async def source():
+        yield "chunk"
+        yield "next-chunk"
+
+    async def register_stream():
+        actor._add_running_task(request_id, "handle-a")
+        return await ModelActor._track_stream(actor, source(), request_id)
+
+    stream = None
+    lease = None
+    try:
+        if realtime:
+            lease = _RealtimeFileStream(None, request_id, "handle-a")
+            actor._realtime_file_streams = {lease}
+        else:
+            stream = await asyncio.create_task(register_stream())
+            assert await stream.__anext__() == "chunk"
+
+        request = _KVRequest(request_id, None, None, execution_handle="handle-a")
+        actor._kv_requests[request_id] = request
+        result = await actor.abort_request(
+            request_id, execution_handle="handle-a", block_duration=0
+        )
+        assert result == "DONE"
+        assert request.cancelled is True
+        if realtime:
+            assert lease.cancelled.is_set()
+        else:
+            with pytest.raises(StopAsyncIteration):
+                await stream.__anext__()
+    finally:
+        if stream is not None:
+            aclose = getattr(stream, "aclose", None)
+            if aclose is not None:
+                await aclose()
+        actor._request_streams.clear()
+        actor._kv_requests.clear()
+        actor.__dict__.pop("_realtime_file_streams", None)
+
+
+@pytest.mark.asyncio
+async def test_rebound_kv_request_retains_matching_handle():
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    from .test_request_tracking import _streaming_actor
+
+    actor, _closed, entered = _streaming_actor("chat", native=True)
+    actor._model._kv_handoff = False
+    actor._request_limits = 1
+    request_id, handle = "rebound-kv", "matching-handle"
+    wake_b, b_waiting, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    calls = 0
+
+    def payload():
+        return (
+            "chat",
+            0,
+            ("hello", {}),
+            {"request_id": request_id, "inference_execution_handle": handle},
+        )
+
+    async def fake_async_chat(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return {"choices": [{"message": {"content": "ok"}}]}
+        entered.set()
+        await release.wait()
+        return {"choices": []}
+
+    actor._model.async_chat = AsyncMock(side_effect=fake_async_chat)
+    a_task = b_task = entered_task = None
+
+    async def run_b():
+        b_waiting.set()
+        await wake_b.wait()
+        assert a_task is not None and a_task.done()
+        assert actor._execution_handles[handle] == (request_id, a_task)
+        await actor.__on_receive__(payload())
+
+    async def run_a():
+        await actor.__on_receive__(payload())
+        wake_b.set()
+
+    b_task = asyncio.create_task(run_b())
+    try:
+        await asyncio.wait_for(b_waiting.wait(), timeout=5)
+        a_task = asyncio.create_task(run_a())
+        await asyncio.wait_for(a_task, timeout=5)
+        entered_task = asyncio.create_task(entered.wait())
+        done, _ = await asyncio.wait(
+            {b_task, entered_task}, timeout=5, return_when=asyncio.FIRST_COMPLETED
+        )
+        assert done, "B neither entered nor completed"
+        if b_task in done and not entered.is_set():
+            await b_task
+        assert entered.is_set()
+        await asyncio.sleep(0)
+        current_handle = actor._kv_requests[request_id].execution_handle
+        assert actor._is_execution_handle_valid(request_id, handle)
+        assert actor._execution_handles[handle] == (request_id, b_task)
+        result = await actor.abort_request(
+            request_id, block_duration=0, execution_handle=handle
+        )
+        assert result == "DONE"
+        assert current_handle == handle
+        actor._model.abort_request.assert_awaited_once_with(request_id)
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(b_task, timeout=5)
+    finally:
+        release.set()
+        wake_b.set()
+        tasks = [t for t in (a_task, b_task, entered_task) if t is not None]
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
+@pytest.mark.parametrize("block_duration", [0, 30])
+@pytest.mark.asyncio
+async def test_realtime_abort_allows_parked_foreign_handle(block_duration):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from ..model import _RealtimeFileStream
+    from .test_request_tracking import _streaming_actor
+
+    actor, _closed, _entered = _streaming_actor("chat", native=True)
+    actor._model._kv_handoff = False
+    real_async_chat = actor._model.async_chat
+    async_chat_spy = AsyncMock(wraps=real_async_chat)
+    actor._model.async_chat = async_chat_spy
+    actor._request_limits = 1
+    actor._request_streams = {}
+    actor._kv_requests = {}
+    actor._kv_slot_owner = SimpleNamespace(release_generation_slot=AsyncMock())
+    request_id = "shared-reload-bound"
+    handle_a = "stream-exec-handle"
+    handle_b = "kv-exec-handle"
+    gate = asyncio.Event()
+    actor._reload_admission = gate
+    actor._model_state = "ready"
+    payload_b = (
+        "chat",
+        0,
+        ("hello", {"stream": True}),
+        {"request_id": request_id, "inference_execution_handle": handle_b},
+    )
+    stream_b = None
+    task_b = None
+    record_b = None
+    try:
+        lease = _RealtimeFileStream(None, request_id, handle_a)
+        actor._realtime_file_streams = {lease}
+        actor._model_state = "reloading"
+        task_b = asyncio.create_task(actor.__on_receive__(payload_b))
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + 1.0
+        record_b = None
+        while record_b is None or record_b.execution_handle != handle_b:
+            record_b = actor._kv_requests.get(request_id)
+            if record_b is not None and record_b.execution_handle != handle_b:
+                record_b = None
+            if task_b.done():
+                task_b.result()
+                pytest.fail("B finished before registering _KVRequest")
+            if loop.time() >= deadline:
+                pytest.fail("timed out waiting for B _KVRequest registration")
+            await asyncio.sleep(0.01)
+        assert record_b.target is None
+
+        assert (
+            await actor.abort_request(
+                request_id,
+                execution_handle=handle_a,
+                block_duration=block_duration,
+            )
+            == "DONE"
+        )
+        assert lease.cancelled.is_set()
+        assert actor._kv_requests.get(request_id) is record_b
+        assert record_b.cancelled is False
+        actor._realtime_file_streams.discard(lease)
+        lease.done.set_result(None)
+        actor._model_state = "ready"
+        gate.set()
+        stream_b = await asyncio.wait_for(task_b, timeout=1.0)
+        assert async_chat_spy.await_count == 1
+        assert "inference_execution_handle" not in async_chat_spy.await_args.kwargs
+    finally:
+        if task_b is not None:
+            if not task_b.done():
+                task_b.cancel()
+            await asyncio.gather(task_b, return_exceptions=True)
+        if stream_b is not None:
+            if type(stream_b).__name__ == "IteratorWrapper" and type(
+                stream_b
+            ).__module__.startswith("xoscar"):
+                stream_b._gc_destroy = False
+                stream_b._actor_ref = actor
+                await stream_b.destroy()
+        kv_blocked = getattr(actor, "_kv_blocked", None)
+        if isinstance(kv_blocked, dict):
+            for timer in list(kv_blocked.values()):
+                cancel = getattr(timer, "cancel", None)
+                if callable(cancel):
+                    cancel()
+            kv_blocked.clear()
+        await _cancel_running_cancel_tasks(actor)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("supported", [True, False])
+async def test_call_generation_forwards_request_id_and_filters_handle(supported):
+    actor = ServingGeneration("old")
+    target = SimpleNamespace(
+        supports_execution_handle=AsyncMock(return_value=supported),
+        chat=AsyncMock(return_value="ok"),
+    )
+    kwargs = {
+        "request_id": "public-id",
+        "inference_execution_handle": "private-handle",
+    }
+    expected = {"request_id": "public-id"}
+    if supported:
+        expected["inference_execution_handle"] = "private-handle"
+    assert await actor._call_generation(target, "chat", (), kwargs, None) == "ok"
+    target.supports_execution_handle.assert_awaited_once()
+    target.chat.assert_awaited_once_with(**expected)
+    assert kwargs == {
+        "request_id": "public-id",
+        "inference_execution_handle": "private-handle",
+    }
+
+
+@pytest.mark.asyncio
+async def test_supported_target_done():
+    from .test_model_reload import make_actor
+
+    request_id = "kv-f2-supported-target-done"
+    actor = make_actor()
+    CancelMixin.__init__(actor)
+    actor._replica_model_uid = "kv-f2-replica"
+    actor._model_state = "ready"
+    actor._model._kv_handoff = True
+    target = SimpleNamespace(
+        supports_execution_handle=AsyncMock(return_value=True),
+        abort_request=AsyncMock(return_value="DONE"),
+    )
+    request = _KVRequest(
+        request_id=request_id,
+        pending_stream_id=None,
+        target=target,
+        execution_handle="trusted-handle",
+    )
+    actor._kv_requests = {request_id: request}
+    try:
+        result = await actor.abort_request(
+            request_id,
+            execution_handle="trusted-handle",
+            block_duration=30,
+        )
+        assert result == "DONE"
+        target.supports_execution_handle.assert_awaited_once()
+        target.abort_request.assert_awaited_once_with(
+            request_id,
+            30,
+            pending_stream_id=None,
+            execution_handle="trusted-handle",
+        )
+        timer = actor._kv_blocked[request_id]
+        assert not timer.cancelled()
+        remaining = timer.when() - asyncio.get_running_loop().time()
+        assert 29 <= remaining <= 31
+    finally:
+        for timer in actor.__dict__.get("_kv_blocked", {}).values():
+            timer.cancel()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("initial_duration", "retry_duration"), [(0, 30), (30, 0), (30, 30)]
+)
+async def test_abort_live_target_none_request_retains_kv_handoff_for_stale_handle(
+    initial_duration, retry_duration
+):
+    from .test_model_reload import make_actor
+
+    actor = make_actor()
+    CancelMixin.__init__(actor)
+    actor._replica_model_uid = "replica-model-uid"
+    actor._kv_blocked = {}
+    actor._model.abort_request = AsyncMock(return_value="DONE")
+    finishes = []
+    tasks = []
+
+    async def start_live_request(request_id):
+        registered = asyncio.get_running_loop().create_future()
+        finish = asyncio.Event()
+
+        async def run_request():
+            registered.set_result(actor._add_running_task(request_id))
+            await finish.wait()
+
+        task = asyncio.create_task(run_request())
+        finishes.append(finish)
+        tasks.append(task)
+        await asyncio.wait(
+            {registered, task}, timeout=3, return_when=asyncio.FIRST_COMPLETED
+        )
+        assert registered.done()
+        return registered.result(), task
+
+    try:
+        request_id = "engine-done-request"
+        handle, _ = await start_live_request(request_id)
+        request = _KVRequest(
+            request_id=request_id,
+            pending_stream_id=None,
+            target=None,
+            execution_handle=handle,
+        )
+        actor._kv_requests = {request_id: request}
+        actor._model._kv_handoff = True
+        result = await ModelActor.abort_request(
+            actor, request_id, block_duration=initial_duration
+        )
+        assert result == "DONE"
+        actor._model.abort_request.assert_awaited_once_with(request_id)
+        assert actor._kv_requests.get(request_id) is request
+        await asyncio.sleep(0)
+        assert tasks[0].cancelled() or tasks[0].done()
+
+        timer_identity = actor._kv_blocked.get(request_id)
+        sentinel_identity = actor._running_tasks.get(request_id)
+        if initial_duration > 0:
+            assert timer_identity is not None
+            assert not timer_identity.cancelled()
+        else:
+            assert timer_identity is None
+        if sentinel_identity is not None and sentinel_identity is not tasks[0]:
+            assert isinstance(sentinel_identity, asyncio.Task)
+            assert sentinel_identity.get_name() == actor._CANCEL_TASK_NAME
+            assert not sentinel_identity.cancelled()
+
+        retry = await ModelActor.abort_request(
+            actor,
+            request_id,
+            block_duration=retry_duration,
+            execution_handle=handle,
+        )
+        assert retry == "NO_OP"
+        actor._model.abort_request.assert_awaited_once_with(request_id)
+        assert actor._kv_requests.get(request_id) is request
+        assert actor._running_tasks.get(request_id) is sentinel_identity
+        assert actor._kv_blocked.get(request_id) is timer_identity
+        if timer_identity is not None:
+            assert not timer_identity.cancelled()
+        if sentinel_identity is not None and sentinel_identity is not tasks[0]:
+            assert not sentinel_identity.cancelled()
+    finally:
+        for finish in finishes:
+            finish.set()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        for timer in actor._kv_blocked.values():
+            timer.cancel()
+        await _cancel_running_cancel_tasks(actor)
+
+
+@pytest.mark.asyncio
+async def _cancel_running_cancel_tasks(actor) -> None:
+    cancel_tasks = [
+        task
+        for task in actor._running_tasks.values()
+        if task is not asyncio.current_task()
+        and task.get_name() == actor._CANCEL_TASK_NAME
+    ]
+    for task in cancel_tasks:
+        task.cancel()
+    await asyncio.gather(*cancel_tasks, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("retry_duration", [0, 30])
+async def test_parked_abort_preserves_existing_sentinel(retry_duration):
+    from .test_model_reload import make_actor
+
+    request_id = "kv-parked-sentinel"
+    actor = make_actor()
+    CancelMixin.__init__(actor)
+    actor._replica_model_uid = "kv-parked-sentinel-replica"
+    actor._model_state = "ready"
+    actor._model._kv_handoff = True
+    engine_abort = AsyncMock(return_value="NO_OP")
+    actor._model.abort_request = engine_abort
+    request = _KVRequest(
+        request_id, None, None, lease=None, execution_handle="trusted-handle"
+    )
+    actor._kv_requests = {request_id: request}
+    actor._kv_blocked = {}
+    try:
+        actor._cancel_running_task(request_id, block_duration=30)
+        sentinel = actor._running_tasks[request_id]
+        result = await actor.abort_request(
+            request_id, block_duration=retry_duration, execution_handle="wrong-handle"
+        )
+        assert result == "NO_OP"
+        assert request.cancelled is False
+        assert actor._running_tasks[request_id] is sentinel
+        assert sentinel.cancelling() == 0
+        engine_abort.reset_mock()
+        result = await actor.abort_request(
+            request_id, block_duration=30, execution_handle="trusted-handle"
+        )
+        assert result == "DONE"
+        assert request.cancelled is True
+        engine_abort.assert_not_called()
+        assert actor._running_tasks[request_id] is sentinel
+        timer = actor._kv_blocked[request_id]
+        result = await actor.abort_request(
+            request_id, block_duration=retry_duration, execution_handle="trusted-handle"
+        )
+        assert result == "NO_OP"
+        assert actor._running_tasks[request_id] is sentinel
+        assert actor._kv_blocked[request_id] is timer
+    finally:
+        for timer in actor._kv_blocked.values():
+            timer.cancel()
+        await _cancel_running_cancel_tasks(actor)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("engine_result", ["NO_OP", "NOT_FOUND"])
+@pytest.mark.parametrize("retry_duration", [0, 30])
+async def test_leased_abort_preserves_existing_sentinel(engine_result, retry_duration):
+    from .test_model_reload import make_actor
+
+    request_id = "kv-leased-abort-sentinel"
+    actor = make_actor()
+    CancelMixin.__init__(actor)
+    actor._replica_model_uid = "kv-leased-abort-sentinel-replica"
+    actor._model_state = "ready"
+    actor._model._kv_handoff = True
+    engine_abort = AsyncMock(return_value=engine_result)
+    actor._model.abort_request = engine_abort
+    request = _KVRequest(
+        request_id, None, None, lease="uid", execution_handle="trusted-handle"
+    )
+    actor._kv_requests = {request_id: request}
+    actor._kv_blocked = {}
+    try:
+        actor._cancel_running_task(request_id, block_duration=30)
+        sentinel = actor._running_tasks[request_id]
+        result = await actor.abort_request(
+            request_id,
+            block_duration=retry_duration,
+            execution_handle="trusted-handle",
+        )
+        assert result == engine_result
+        engine_abort.assert_awaited_once_with(request_id)
+        assert request.cancelled is False
+        assert request_id not in actor._kv_blocked
+        assert actor._running_tasks[request_id] is sentinel
+        assert sentinel.cancelling() == 0
+    finally:
+        for timer in actor._kv_blocked.values():
+            timer.cancel()
+        await _cancel_running_cancel_tasks(actor)
+
+
 @pytest.mark.parametrize("limit", [3, float("inf")])
 async def test_kv_request_id_follows_the_stream_across_cutovers(limit):
     from ..exceptions import RequestIdConflictError
@@ -2245,6 +3366,42 @@ async def test_bound_kv_abort_frees_capacity_without_another_iterator_rpc():
     with pytest.raises(StopAsyncIteration):
         await anext(stream)
     release.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_bound_kv_abort_requires_matching_execution_handle():
+    from .test_request_tracking import _streaming_actor
+
+    actor, closed, _ = _streaming_actor("chat", native=True)
+    actor._model._kv_handoff = True
+    actor._request_limits = 1
+    release = AsyncMock()
+    actor._kv_slot_owner = SimpleNamespace(release_generation_slot=release)
+    handle = "exec-handle"
+    stream = await actor.__on_receive__(
+        (
+            "chat",
+            0,
+            ("hello", {"stream": True}),
+            {"request_id": "bound", "inference_execution_handle": handle},
+        )
+    )
+    stream._actor_ref = actor
+    stream._gc_destroy = False
+    await anext(stream)
+    assert actor._kv_requests["bound"].execution_handle == handle
+    assert (
+        await actor.abort_request("bound", block_duration=0, execution_handle="wrong")
+        == "NO_OP"
+    )
+    assert not closed.is_set()
+    assert release.await_count == 0
+    assert (
+        await actor.abort_request("bound", block_duration=0, execution_handle=handle)
+        == "DONE"
+    )
+    assert closed.is_set()
+    release.assert_awaited_once_with(actor.uid, stream._uid)
 
 
 class ParserGeneration(TrackedKVGeneration):
@@ -3005,3 +4162,1029 @@ async def test_retiring_initial_engine_death_keeps_anchor_and_successor(monkeypa
         await _wait_for_retirement(anchor)
         assert (await anchor.get_reload_status())["engine_stopped"]
         assert await anchor.chat() == "new"
+
+
+@pytest.mark.asyncio
+async def test_cutover_rpc_removes_unsupported_internal_handle_but_keeps_request_id():
+    async with await xo.create_actor_pool("127.0.0.1", n_process=0) as target_pool:
+        async with await xo.create_actor_pool("127.0.0.1", n_process=0) as source_pool:
+            source = await xo.create_actor(
+                ServingGeneration,
+                "old",
+                uid="model",
+                address=source_pool.external_address,
+            )
+            target = await xo.create_actor(
+                ServingGeneration,
+                "new",
+                uid="model",
+                address=target_pool.external_address,
+            )
+            assert await source.chat() == "old"
+            await source.commit_model_generation(target, "upgrade", True, "cache")
+            assert (
+                await source.chat(
+                    request_id="public-id",
+                    inference_execution_handle="private-handle",
+                )
+                == "new"
+            )
+            assert await target.get_last_request_id() == "public-id"
+            assert await source.chat() == "new"
+
+
+@pytest.mark.asyncio
+async def test_abort_request_noop_preserves_existing_kv_block_timer():
+    from .test_model_reload import make_actor
+
+    actor = make_actor()
+    CancelMixin.__init__(actor)
+    actor._replica_model_uid = "kv-f2-replica"
+    target = SimpleNamespace(
+        supports_execution_handle=AsyncMock(return_value=True),
+        abort_request=AsyncMock(return_value="NO_OP"),
+    )
+    request = _KVRequest(
+        request_id="kv-f2",
+        pending_stream_id=None,
+        target=target,
+        execution_handle="trusted-handle",
+    )
+    actor._kv_requests = {"kv-f2": request}
+    actor._kv_blocked = {}
+    actor._model_state = "ready"
+    actor._model._kv_handoff = True
+
+    timer = None
+    try:
+        result = await actor.abort_request(
+            "kv-f2", block_duration=30, execution_handle="trusted-handle"
+        )
+        assert result == "NO_OP"
+        target.abort_request.assert_awaited_once()
+        assert (
+            target.abort_request.await_args.kwargs.get("execution_handle")
+            == "trusted-handle"
+        )
+        assert request.cancelled is True
+        assert actor._kv_requests.get("kv-f2") is request
+        assert "kv-f2" not in actor._kv_blocked
+
+        timer = asyncio.get_running_loop().call_later(30, lambda: None)
+        actor._kv_blocked["kv-f2"] = timer
+        result2 = await actor.abort_request(
+            "kv-f2", block_duration=0, execution_handle="trusted-handle"
+        )
+        assert result2 == "NO_OP"
+        assert actor._kv_blocked.get("kv-f2") is timer
+
+        trusted_kv_handle = "test-kv-reload-gate-trusted-handle"
+        wrong_kv_handle = "test-kv-reload-gate-wrong-handle"
+
+        kv_gate_request_id = "test-kv-reload-gate-request"
+        kv_gate_request = _KVRequest(
+            request_id=kv_gate_request_id,
+            pending_stream_id=None,
+            target=None,
+            execution_handle=trusted_kv_handle,
+        )
+        actor._kv_requests[kv_gate_request_id] = kv_gate_request
+        actor.__dict__["_kv_reload_gate"] = asyncio.Event()
+
+        assert (
+            await actor.abort_request(
+                kv_gate_request_id,
+                block_duration=0,
+                execution_handle=trusted_kv_handle,
+            )
+            == "DONE"
+        )
+        assert kv_gate_request.cancelled is True
+
+        wrong_kv_request_id = "test-kv-reload-gate-wrong-handle-request"
+        wrong_kv_request = _KVRequest(
+            request_id=wrong_kv_request_id,
+            pending_stream_id=None,
+            target=None,
+            execution_handle=wrong_kv_handle,
+        )
+        actor._kv_requests[wrong_kv_request_id] = wrong_kv_request
+        assert (
+            await actor.abort_request(
+                wrong_kv_request_id,
+                block_duration=0,
+                execution_handle=trusted_kv_handle,
+            )
+            == "NO_OP"
+        )
+        assert wrong_kv_request.cancelled is False
+
+        before = target.abort_request.await_count
+        mismatch = await actor.abort_request(
+            "kv-f2", block_duration=0, execution_handle="wrong-handle"
+        )
+        assert mismatch == "NO_OP"
+        assert target.abort_request.await_count == before
+    finally:
+        if timer is not None:
+            timer.cancel()
+        for pending_timer in list(getattr(actor, "_kv_blocked", {}).values()):
+            pending_timer.cancel()
+
+
+@pytest.mark.asyncio
+async def test_abort_local_owner_none_target_done_blocks_before_running_task():
+    from .test_model_reload import make_actor
+
+    actor = make_actor()
+    CancelMixin.__init__(actor)
+    actor._replica_model_uid = "kv-f3-replica"
+    request = _KVRequest(
+        request_id="kv-f3",
+        pending_stream_id=None,
+        target=None,
+        execution_handle="trusted-handle",
+    )
+    actor._kv_requests = {"kv-f3": request}
+    actor._kv_blocked = {}
+    actor._model_state = "ready"
+    actor._model._kv_handoff = True
+
+    result = await actor.abort_request(
+        "kv-f3", block_duration=30, execution_handle="trusted-handle"
+    )
+
+    assert result == "DONE"
+    assert request.cancelled is True
+    assert "kv-f3" in actor._kv_blocked
+    assert "kv-f3" not in actor._running_tasks
+    for pending_timer in actor._kv_blocked.values():
+        pending_timer.cancel()
+
+
+@pytest.mark.asyncio
+async def test_matching_target_without_handle_support_is_noop():
+    from .test_model_reload import make_actor
+
+    request_id = "kv-f2-matching-target-no-handle-support"
+    actor = make_actor()
+    CancelMixin.__init__(actor)
+    actor._replica_model_uid = "kv-f2-replica"
+    actor._model_state = "ready"
+    actor._model._kv_handoff = True
+    target = SimpleNamespace(
+        supports_execution_handle=AsyncMock(return_value=False),
+        abort_request=AsyncMock(return_value="DONE"),
+    )
+    request = _KVRequest(
+        request_id=request_id,
+        pending_stream_id=None,
+        target=target,
+        execution_handle="trusted-handle",
+    )
+    actor._kv_requests = {request_id: request}
+    try:
+        result = await actor.abort_request(
+            request_id,
+            execution_handle="trusted-handle",
+            block_duration=0,
+        )
+        assert result == "NO_OP"
+        target.supports_execution_handle.assert_awaited_once()
+        target.abort_request.assert_not_awaited()
+        assert request.cancelled is False
+        assert actor._kv_requests[request_id] is request
+    finally:
+        actor._kv_requests.clear()
+
+
+@pytest.mark.asyncio
+async def test_abort_request_omits_unpassed_execution_handle_and_pending_stream_id():
+    from .test_model_reload import make_actor
+
+    request_id = "kv-f2-omitted-optionals"
+    actor = make_actor()
+    CancelMixin.__init__(actor)
+    actor._replica_model_uid = "kv-f2-replica"
+    actor._model_state = "ready"
+    actor._model._kv_handoff = True
+    target = SimpleNamespace(
+        supports_execution_handle=AsyncMock(return_value=True),
+        abort_request=AsyncMock(return_value="NO_OP"),
+    )
+    request = _KVRequest(
+        request_id=request_id,
+        pending_stream_id=None,
+        target=target,
+        execution_handle="trusted-handle",
+    )
+    actor._kv_requests = {request_id: request}
+    try:
+        result = await actor.abort_request(request_id, block_duration=0)
+        assert result == "NO_OP"
+        target.abort_request.assert_awaited_once()
+        _, kwargs = target.abort_request.await_args
+        assert "execution_handle" not in kwargs
+        assert kwargs.get("pending_stream_id") is None
+        assert request.cancelled is True
+    finally:
+        actor._kv_requests.clear()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "engine_result, block_duration, expect_timer",
+    [
+        ("DONE", 30, True),
+        ("NO_OP", 30, True),
+        ("NOT_FOUND", 30, True),
+        ("DONE", 0, False),
+    ],
+)
+async def test_abort_engine_result_controls_kv_block_timer(
+    engine_result, block_duration, expect_timer
+):
+    from .test_model_reload import make_actor
+
+    actor = make_actor()
+    CancelMixin.__init__(actor)
+    actor._replica_model_uid = "replica-model-uid"
+    actor._kv_blocked = {}
+    actor._model.abort_request = AsyncMock(return_value=engine_result)
+    finishes = []
+    tasks = []
+
+    async def start_live_request(request_id):
+        registered = asyncio.get_running_loop().create_future()
+        finish = asyncio.Event()
+
+        async def run_request():
+            registered.set_result(actor._add_running_task(request_id))
+            await finish.wait()
+
+        task = asyncio.create_task(run_request())
+        finishes.append(finish)
+        tasks.append(task)
+        await asyncio.wait(
+            {registered, task},
+            timeout=3,
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+        assert registered.done()
+        return registered.result(), task
+
+    try:
+        request_id = "engine-done-request"
+        handle, _ = await start_live_request(request_id)
+        result = await ModelActor.abort_request(
+            actor,
+            request_id,
+            execution_handle=handle,
+            block_duration=block_duration,
+        )
+        assert result == "DONE"
+        if expect_timer:
+            timer = actor._kv_blocked[request_id]
+            assert not timer.cancelled()
+            remaining = timer.when() - asyncio.get_running_loop().time()
+            assert 29 <= remaining <= 31
+        else:
+            assert request_id not in actor._kv_blocked
+    finally:
+        for finish in finishes:
+            finish.set()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        for timer in actor._kv_blocked.values():
+            timer.cancel()
+        await _cancel_running_cancel_tasks(actor)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("engine_result", ["DONE", "NO_OP", "NOT_FOUND"])
+async def test_abort_live_target_none_request_cancels_registered_task(engine_result):
+    from .test_model_reload import make_actor
+
+    actor = make_actor()
+    CancelMixin.__init__(actor)
+    actor._replica_model_uid = "replica-model-uid"
+    actor._kv_blocked = {}
+    actor._model.abort_request = AsyncMock(return_value=engine_result)
+    finishes = []
+    tasks = []
+
+    async def start_live_request(request_id):
+        registered = asyncio.get_running_loop().create_future()
+        finish = asyncio.Event()
+
+        async def run_request():
+            registered.set_result(actor._add_running_task(request_id))
+            await finish.wait()
+
+        task = asyncio.create_task(run_request())
+        finishes.append(finish)
+        tasks.append(task)
+        await asyncio.wait(
+            {registered, task}, timeout=3, return_when=asyncio.FIRST_COMPLETED
+        )
+        assert registered.done()
+        return registered.result(), task
+
+    try:
+        request_id = "engine-done-request"
+        handle, _ = await start_live_request(request_id)
+        request = _KVRequest(
+            request_id=request_id,
+            pending_stream_id=None,
+            target=None,
+            execution_handle=handle,
+        )
+        actor._kv_requests = {request_id: request}
+        result = await ModelActor.abort_request(
+            actor, request_id, block_duration=30, execution_handle=handle
+        )
+        assert result == "DONE"
+        actor._model.abort_request.assert_awaited_once_with(request_id)
+        timer = actor._kv_blocked[request_id]
+        assert not timer.cancelled()
+        remaining = timer.when() - asyncio.get_running_loop().time()
+        assert 29 <= remaining <= 31
+        assert request.cancelled is True
+        await asyncio.sleep(0)
+        assert tasks[0].cancelled() or tasks[0].done()
+        if engine_result in ("NO_OP", "NOT_FOUND"):
+            cancel_sentinel = actor._running_tasks[request_id]
+            assert isinstance(cancel_sentinel, asyncio.Task)
+            assert cancel_sentinel.get_name() == actor._CANCEL_TASK_NAME
+            retry = await ModelActor.abort_request(
+                actor, request_id, block_duration=0, execution_handle=handle
+            )
+            assert retry in ("NO_OP", "NOT_FOUND")
+            assert actor._kv_blocked[request_id] is timer
+            assert not timer.cancelled()
+    finally:
+        for finish in finishes:
+            finish.set()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        for timer in actor._kv_blocked.values():
+            timer.cancel()
+        await _cancel_running_cancel_tasks(actor)
+
+
+@pytest.mark.parametrize("handoff", [True, False])
+@pytest.mark.parametrize("request_key", ["request_id", "_priority_request_id"])
+@pytest.mark.parametrize("post_wait_state", ["ready", "error", "reloading"])
+@pytest.mark.asyncio
+async def test_reload_admission_kv_abort_matches_execution_handle(
+    handoff, request_key, post_wait_state
+):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from ..exceptions import RequestIdConflictError
+    from .test_request_tracking import _streaming_actor
+
+    actor, _closed, _entered = _streaming_actor("chat", native=True)
+    real_async_chat = actor._model.async_chat
+    async_chat_spy = AsyncMock(wraps=real_async_chat)
+    actor._model.async_chat = async_chat_spy
+    actor._model._kv_handoff = handoff
+    actor._request_limits = 1
+    actor._kv_slot_owner = SimpleNamespace(release_generation_slot=AsyncMock())
+    gate = asyncio.Event()
+    actor._reload_admission = gate
+    actor._model_state = "reloading"
+    request_id = "reload-bound"
+    handle = "exec-handle"
+    payload = (
+        "chat",
+        0,
+        ("hello", {"stream": True}),
+        {request_key: request_id, "inference_execution_handle": handle},
+    )
+    task = asyncio.create_task(actor.__on_receive__(payload))
+    stream = None
+    try:
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + 1.0
+        while request_id not in getattr(actor, "_kv_requests", {}):
+            if task.done():
+                task.result()
+                pytest.fail(
+                    "__on_receive__ finished before creating _kv_requests record"
+                )
+            if loop.time() >= deadline:
+                pytest.fail("timed out waiting for _kv_requests record")
+            await asyncio.sleep(0.01)
+        record = actor._kv_requests[request_id]
+        assert record.execution_handle == handle
+        assert not task.done()
+        abort_result = await actor.abort_request(
+            request_id, block_duration=0, execution_handle=handle
+        )
+        assert abort_result == "DONE"
+        actor._model_state = post_wait_state
+        gate.set()
+        done, _ = await asyncio.wait({task}, timeout=1.0)
+        assert task in done, "__on_receive__ did not finish after admission release"
+        assert async_chat_spy.await_count == 0
+        exc = task.exception()
+        assert isinstance(exc, RequestIdConflictError)
+    finally:
+        if not gate.is_set():
+            actor._model_state = "ready"
+            gate.set()
+        if task is not None and not task.done():
+            await asyncio.wait({task}, timeout=1.0)
+        if task is not None and task.done() and not task.cancelled():
+            task_exc = task.exception()
+            if task_exc is None:
+                stream = task.result()
+                if stream is not None:
+                    aclose = getattr(stream, "aclose", None)
+                    if aclose is not None:
+                        await aclose()
+        actor._reload_admission = None
+
+
+@pytest.mark.parametrize("handoff", [True, False])
+@pytest.mark.parametrize("stream", [True, False])
+@pytest.mark.parametrize("request_key", ["request_id", "_priority_request_id"])
+@pytest.mark.parametrize(
+    "pause_metric",
+    ["model_serve_count", "model_request_total", "model_request_errors_total"],
+)
+@pytest.mark.asyncio
+async def test_reload_admission_kv_abort_waits_for_record_metrics_release_matches_execution_handle(
+    handoff, request_key, stream, pause_metric
+):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from ..exceptions import RequestIdConflictError
+    from .test_request_tracking import _streaming_actor
+
+    actor, _closed, _entered = _streaming_actor("chat", native=True)
+    real_async_chat = actor._model.async_chat
+    async_chat_spy = AsyncMock(wraps=real_async_chat)
+    actor._model.async_chat = async_chat_spy
+    actor._model._kv_handoff = handoff
+    actor._request_limits = 1
+    if pause_metric in ("model_request_total", "model_request_errors_total"):
+        actor._serve_count = 1
+    actor._kv_slot_owner = SimpleNamespace(release_generation_slot=AsyncMock())
+    gate = asyncio.Event()
+    actor._reload_admission = gate
+    actor._model_state = "reloading"
+    record_metrics_paused = asyncio.Event()
+    record_metrics_release = asyncio.Event()
+
+    async def wait_for_record_metrics_release(*args, **kwargs):
+        if args and args[0] == pause_metric:
+            record_metrics_paused.set()
+            await record_metrics_release.wait()
+
+    actor.record_metrics = AsyncMock(side_effect=wait_for_record_metrics_release)
+    request_id = "reload-bound"
+    handle = "exec-handle"
+    payload = (
+        "chat",
+        0,
+        ("hello", {"stream": stream}),
+        {request_key: request_id, "inference_execution_handle": handle},
+    )
+    task = asyncio.create_task(actor.__on_receive__(payload))
+    stream = None
+    try:
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + 1.0
+        while request_id not in getattr(actor, "_kv_requests", {}):
+            if task.done():
+                task.result()
+                pytest.fail(
+                    "__on_receive__ finished before creating _kv_requests record"
+                )
+            if loop.time() >= deadline:
+                pytest.fail("timed out waiting for _kv_requests record")
+            await asyncio.sleep(0.01)
+        record = actor._kv_requests[request_id]
+        assert record.execution_handle == handle
+        assert not task.done()
+        actor._model_state = "ready"
+        gate.set()
+        await asyncio.wait_for(record_metrics_paused.wait(), timeout=1.0)
+        assert not task.done()
+        abort_result = await actor.abort_request(
+            request_id, block_duration=0, execution_handle=handle
+        )
+        assert abort_result == "DONE"
+        record_metrics_release.set()
+        done, _ = await asyncio.wait({task}, timeout=1.0)
+        assert task in done
+        assert async_chat_spy.await_count == 0
+        assert isinstance(task.exception(), RequestIdConflictError)
+    finally:
+        if not gate.is_set():
+            actor._model_state = "ready"
+            gate.set()
+        record_metrics_release.set()
+        if task is not None and not task.done():
+            await asyncio.wait({task}, timeout=1.0)
+        if task is not None and task.done() and not task.cancelled():
+            task_exc = task.exception()
+            if task_exc is None:
+                stream = task.result()
+                if stream is not None and getattr(stream, "aclose", None) is not None:
+                    await stream.aclose()
+        actor._reload_admission = None
+
+
+@pytest.mark.parametrize("handoff", [True, False])
+@pytest.mark.parametrize("request_key", ["request_id", "_priority_request_id"])
+@pytest.mark.parametrize("capacity", [4096, None, 2048])
+@pytest.mark.asyncio
+async def test_reload_admission_kv_abort_waits_for_context_length_release_matches_execution_handle(
+    handoff, request_key, capacity
+):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from ..exceptions import RequestIdConflictError
+    from .test_request_tracking import _streaming_actor
+
+    actor, _closed, _entered = _streaming_actor("chat", native=True)
+    async_chat_spy = AsyncMock(wraps=actor._model.async_chat)
+    actor._model.async_chat = async_chat_spy
+    actor._model._kv_handoff = handoff
+    actor._request_limits = 1
+    actor._kv_slot_owner = SimpleNamespace(release_generation_slot=AsyncMock())
+    gate = asyncio.Event()
+    actor._reload_admission = gate
+    actor._model_state = "reloading"
+    context_paused = asyncio.Event()
+    context_release = asyncio.Event()
+
+    async def wait_for_context_release(*args, **kwargs):
+        context_paused.set()
+        await context_release.wait()
+        return capacity
+
+    actor.get_runtime_context_length = AsyncMock(side_effect=wait_for_context_release)
+    request_id = "reload-context-bound"
+    handle = "exec-context-handle"
+    payload = (
+        "chat",
+        0,
+        ("hello", {"stream": False}),
+        {
+            request_key: request_id,
+            "inference_execution_handle": handle,
+            "_minimum_context_window": 4096,
+        },
+    )
+    task = asyncio.create_task(actor.__on_receive__(payload))
+    try:
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + 1.0
+        while request_id not in getattr(actor, "_kv_requests", {}):
+            if task.done():
+                task.result()
+                pytest.fail(
+                    "__on_receive__ finished before creating _kv_requests record"
+                )
+            if loop.time() >= deadline:
+                pytest.fail("timed out waiting for _kv_requests record")
+            await asyncio.sleep(0.01)
+        record = actor._kv_requests[request_id]
+        assert record.execution_handle == handle
+        actor._model_state = "ready"
+        gate.set()
+        await asyncio.wait_for(context_paused.wait(), timeout=1.0)
+        assert not task.done()
+        assert (
+            await actor.abort_request(
+                request_id, block_duration=0, execution_handle=handle
+            )
+            == "DONE"
+        )
+        context_release.set()
+        done, _ = await asyncio.wait({task}, timeout=1.0)
+        assert task in done
+        assert async_chat_spy.await_count == 0
+        assert isinstance(task.exception(), RequestIdConflictError)
+    finally:
+        if not gate.is_set():
+            actor._model_state = "ready"
+            gate.set()
+        context_release.set()
+        if not task.done():
+            await asyncio.wait({task}, timeout=1.0)
+        actor._reload_admission = None
+
+
+@pytest.mark.asyncio
+async def test_native_assistant_nonstream_chat_minimum_context_without_kv_requests():
+    from .test_request_priority import _actor
+
+    actor, model = _actor()
+    model.async_chat = AsyncMock(return_value={"choices": []})
+    actor.get_runtime_context_length = AsyncMock(return_value=4096)
+
+    await actor.__on_receive__(
+        (
+            "chat",
+            0,
+            ("hello", {"stream": False}),
+            {
+                "request_id": "native-assistant-context-window",
+                "_minimum_context_window": 4096,
+            },
+        )
+    )
+
+    model.async_chat.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_finished_registration_task_retains_stream_after_generation_cutover():
+    from .test_model_reload import make_actor
+
+    actor = make_actor()
+    CancelMixin.__init__(actor)
+    actor._replica_model_uid = "test-rep0"
+    actor._request_streams = {}
+    actor._serving_generation = SimpleNamespace(
+        supports_execution_handle=AsyncMock(return_value=True),
+        abort_request=AsyncMock(return_value="NO_OP"),
+    )
+    actor._retiring_generations = []
+    request_id = "request-with-live-stream"
+    execution_handle = "literal-execution-handle"
+
+    async def source():
+        yield "chunk"
+        yield "next-chunk"
+
+    async def register_stream():
+        actor._add_running_task(request_id, execution_handle)
+        return await ModelActor._track_stream(actor, source(), request_id)
+
+    helper = None
+    stream = None
+    try:
+        helper = asyncio.create_task(register_stream())
+        stream = await asyncio.wait_for(helper, timeout=3)
+        assert helper.done()
+        assert await stream.__anext__() == "chunk"
+        assert (
+            await actor.abort_request(
+                request_id, block_duration=0, execution_handle="wrong-execution-handle"
+            )
+            == "NO_OP"
+        )
+        assert await stream.__anext__() == "next-chunk"
+        assert (
+            await actor.abort_request(
+                request_id, block_duration=0, execution_handle=execution_handle
+            )
+            == "DONE"
+        )
+        await asyncio.wait_for(stream.aclose(), timeout=3)
+        assert request_id not in actor._request_streams
+    finally:
+        if stream is not None and request_id in actor._request_streams:
+            await asyncio.wait_for(stream.aclose(), timeout=3)
+        if helper is not None and not helper.done():
+            helper.cancel()
+            await asyncio.gather(helper, return_exceptions=True)
+
+
+@pytest.mark.parametrize("forwarded", (False, True))
+@pytest.mark.asyncio
+async def test_stream_dispatch_does_not_publish_kv_lease_before_first_token(forwarded):
+    from .test_request_tracking import _streaming_actor
+
+    source, _, _ = _streaming_actor("chat", native=True)
+    destination, _, _ = _streaming_actor("chat", native=True)
+    source._model._kv_handoff = False
+    destination._model._kv_handoff = False
+    source._serving_generation = destination if forwarded else None
+    owner = destination if forwarded else source
+
+    stream = None
+    try:
+        stream = await source.__on_receive__(
+            (
+                "chat",
+                0,
+                ("hello", {"stream": True}),
+                {
+                    "request_id": "bound",
+                    "inference_execution_handle": "exec-handle",
+                },
+            )
+        )
+        stream._gc_destroy = False
+        assert not hasattr(stream, "_xinference_kv_anchor")
+        assert not hasattr(stream, "_xinference_kv_lease")
+        for actor in (source, destination):
+            assert not actor.__dict__.get("_kv_requests")
+            assert not actor.__dict__.get("_kv_forwarded")
+            assert not actor.__dict__.get("_kv_stream_leases")
+
+    finally:
+        if stream is not None:
+            stream._actor_ref = owner
+            await stream.destroy()
+    if stream is not None:
+        await _release_model_stream(source, stream)
+    assert owner.generation_serve_count() == 0
+
+    for payload in (
+        {"request_id": "bound", "inference_execution_handle": "exec-handle-2"},
+        {"request_id": "bound"},
+    ):
+        stream = await source.__on_receive__(
+            ("chat", 0, ("hello", {"stream": True}), payload)
+        )
+        stream._gc_destroy = False
+        stream._actor_ref = owner
+        await stream.destroy()
+        await _release_model_stream(source, stream)
+        assert owner.generation_serve_count() == 0
+
+
+@pytest.mark.parametrize("seed_forwarded", [False, True])
+@pytest.mark.asyncio
+async def test_stream_dispatch_rejects_duplicate_execution_handle_at_old_anchor(
+    seed_forwarded,
+):
+    from .test_request_tracking import _streaming_actor
+
+    source, _, _ = _streaming_actor("chat", native=True)
+    destination, _, _ = _streaming_actor("chat", native=True)
+    source._model._kv_handoff = False
+    destination._model._kv_handoff = False
+    source._serving_generation = destination
+    owner = destination
+
+    record = _KVRequest("r1", None, source, execution_handle="exec-handle")
+    if seed_forwarded:
+        record.lease = "lease"
+        source._kv_forwarded = {b"old": {"lease": record}}
+    else:
+        source._kv_requests = {"r1": record}
+
+    stream = None
+    try:
+        with pytest.raises(RuntimeError, match="internal execution handle collision"):
+            stream = await source.__on_receive__(
+                (
+                    "chat",
+                    0,
+                    ("hello", {"stream": True}),
+                    {
+                        "request_id": "bound",
+                        "inference_execution_handle": "exec-handle",
+                    },
+                )
+            )
+        assert stream is None
+        assert "bound" not in source.__dict__.get("_kv_requests", {})
+        assert not source.__dict__.get("_kv_stream_leases")
+        assert record.execution_handle == "exec-handle"
+        if seed_forwarded:
+            assert source._kv_forwarded == {b"old": {"lease": record}}
+            assert source._kv_forwarded[b"old"]["lease"] is record
+            assert record.lease == "lease"
+        else:
+            assert source._kv_requests == {"r1": record}
+            assert source._kv_requests["r1"] is record
+            assert not source.__dict__.get("_kv_forwarded")
+            assert record.lease is None
+        assert owner.generation_serve_count() == 0
+    finally:
+        if stream is not None:
+            stream._gc_destroy = False
+            stream._actor_ref = owner
+            await stream.destroy()
+            await _release_model_stream(source, stream)
+    assert owner.generation_serve_count() == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("handle", "expected_result", "expect_a_terminated", "stream_uid"),
+    [
+        ("handle-a", "DONE", True, None),
+        ("handle-a", "DONE", True, "uid-a"),
+        ("handle-b", "DONE", False, None),
+        ("handle-b", "NO_OP", False, "uid-a"),
+    ],
+)
+async def test_abort_request_selects_stream_or_target_by_execution_handle(
+    handle, expected_result, expect_a_terminated, stream_uid
+):
+    from .test_model_reload import make_actor
+
+    actor = make_actor()
+    CancelMixin.__init__(actor)
+    actor._replica_model_uid = "test-rep0"
+    actor._request_streams = {}
+    actor._kv_requests = {}
+    target_abort_request = AsyncMock(
+        return_value="NO_OP" if expect_a_terminated else "DONE"
+    )
+    actor._serving_generation = SimpleNamespace(
+        supports_execution_handle=AsyncMock(return_value=True),
+        abort_request=target_abort_request,
+    )
+    actor._retiring_generations = []
+    request_id = "request-with-live-stream"
+
+    async def source():
+        yield "chunk"
+        yield "next-chunk"
+
+    async def register_stream():
+        actor._add_running_task(request_id, "handle-a")
+        return await ModelActor._track_stream(actor, source(), request_id)
+
+    helper = None
+    stream = None
+    try:
+        helper = asyncio.create_task(register_stream())
+        stream = await asyncio.wait_for(helper, timeout=3)
+        actor._generators = {"uid-a": stream}
+        assert await asyncio.wait_for(stream.__anext__(), timeout=3) == "chunk"
+        actor._kv_requests[request_id] = _KVRequest(
+            request_id, None, actor._serving_generation, execution_handle="handle-b"
+        )
+        result = await actor.abort_request(
+            request_id,
+            block_duration=0,
+            stream_uid=stream_uid,
+            execution_handle=handle,
+        )
+        assert result == expected_result
+        if expect_a_terminated:
+            with pytest.raises(StopAsyncIteration):
+                await asyncio.wait_for(stream.__anext__(), timeout=3)
+            assert request_id in actor._kv_requests
+            assert actor._kv_requests[request_id].cancelled is False
+            actor._serving_generation.abort_request.assert_not_awaited()
+        elif expected_result == "NO_OP":
+            actor._serving_generation.abort_request.assert_not_awaited()
+            assert request_id in actor._kv_requests
+            assert actor._kv_requests[request_id].cancelled is False
+            assert await asyncio.wait_for(stream.__anext__(), timeout=3) == "next-chunk"
+            await asyncio.wait_for(stream.aclose(), timeout=3)
+        else:
+            actor._serving_generation.abort_request.assert_awaited_once_with(
+                request_id, 0, pending_stream_id=None, execution_handle="handle-b"
+            )
+            assert request_id not in actor._kv_requests
+            assert await asyncio.wait_for(stream.__anext__(), timeout=3) == "next-chunk"
+            await asyncio.wait_for(stream.aclose(), timeout=3)
+    finally:
+        if stream is not None and request_id in actor._request_streams:
+            await asyncio.wait_for(stream.aclose(), timeout=3)
+        if helper is not None and not helper.done():
+            helper.cancel()
+            await asyncio.gather(helper, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("handle", "expected_result", "expect_a_terminated", "stream_uid"),
+    [
+        ("handle-a", "DONE", True, None),
+        ("handle-a", "DONE", True, "uid-a"),
+        ("handle-b", "DONE", False, None),
+        ("handle-b", "NO_OP", False, "uid-a"),
+    ],
+)
+async def test_abort_request_selects_stream_or_parked_owner(
+    handle, expected_result, expect_a_terminated, stream_uid
+):
+    from .test_model_reload import make_actor
+
+    actor = make_actor()
+    CancelMixin.__init__(actor)
+    actor._replica_model_uid = "test-rep0"
+    actor._request_streams = {}
+    actor._kv_requests = {}
+    actor._retiring_generations = []
+    request_id = "request-with-live-stream"
+
+    async def source():
+        yield "chunk"
+        yield "next-chunk"
+
+    async def register_stream():
+        actor._add_running_task(request_id, "handle-a")
+        return await ModelActor._track_stream(actor, source(), request_id)
+
+    helper = None
+    stream = None
+    try:
+        helper = asyncio.create_task(register_stream())
+        stream = await asyncio.wait_for(helper, timeout=3)
+        actor._generators = {"uid-a": stream}
+        assert await asyncio.wait_for(stream.__anext__(), timeout=3) == "chunk"
+        parked_request = _KVRequest(request_id, None, None, execution_handle="handle-b")
+        actor._kv_requests[request_id] = parked_request
+        result = await actor.abort_request(
+            request_id,
+            block_duration=0,
+            stream_uid=stream_uid,
+            execution_handle=handle,
+        )
+        assert result == expected_result
+        if expect_a_terminated:
+            with pytest.raises(StopAsyncIteration):
+                await asyncio.wait_for(stream.__anext__(), timeout=3)
+            assert actor._kv_requests[request_id] is parked_request
+            assert parked_request.cancelled is False
+        else:
+            assert actor._kv_requests[request_id] is parked_request
+            assert parked_request.cancelled is (expected_result == "DONE")
+            assert await asyncio.wait_for(stream.__anext__(), timeout=3) == "next-chunk"
+            await asyncio.wait_for(stream.aclose(), timeout=3)
+    finally:
+        if stream is not None and request_id in actor._request_streams:
+            await asyncio.wait_for(stream.aclose(), timeout=3)
+        if helper is not None and not helper.done():
+            helper.cancel()
+            await asyncio.gather(helper, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("target_result", ["DONE", "NO_OP", "NOT_FOUND"])
+async def test_forwarded_full_admission_preserves_matching_cancellation(target_result):
+    from ..exceptions import RequestIdConflictError
+    from ..utils import _ExecutionHandleConflictError
+    from .test_request_tracking import _streaming_actor
+
+    actor, _closed, _entered = _streaming_actor("chat", native=True)
+    target = SimpleNamespace(
+        uid=b"new",
+        address="test",
+        supports_execution_handle=AsyncMock(return_value=True),
+        abort_request=AsyncMock(return_value=target_result),
+        chat=AsyncMock(),
+    )
+    actor._model._kv_handoff = True
+    actor._request_limits = 1
+    actor._serve_count = 1
+    actor._serving_generation = target
+    paused, release = asyncio.Event(), asyncio.Event()
+
+    async def pause_on_rate_limit_metric(*args, **kwargs):
+        if args and args[0] == "model_request_errors_total":
+            paused.set()
+            await release.wait()
+
+    actor.record_metrics = AsyncMock(side_effect=pause_on_rate_limit_metric)
+    rid, handle = "request-id", "execution-handle"
+    task = asyncio.create_task(
+        actor.__on_receive__(
+            (
+                "chat",
+                0,
+                ("hello", {}),
+                {"request_id": rid, "inference_execution_handle": handle},
+            )
+        )
+    )
+    try:
+        await asyncio.wait_for(paused.wait(), timeout=3)
+        assert rid in actor._kv_requests
+        assert (
+            await asyncio.wait_for(
+                actor.abort_request(rid, block_duration=0, execution_handle=handle),
+                timeout=3,
+            )
+            == target_result
+        )
+        if target_result == "DONE":
+            assert rid not in actor._kv_requests
+        else:
+            assert rid in actor._kv_requests
+            assert actor._kv_requests[rid].cancelled
+
+            async def add_conflicting_task():
+                actor._add_running_task("different", handle)
+
+            conflict_task = asyncio.create_task(add_conflicting_task())
+            with pytest.raises(_ExecutionHandleConflictError):
+                await asyncio.wait_for(conflict_task, timeout=3)
+        release.set()
+        with pytest.raises(RequestIdConflictError):
+            await asyncio.wait_for(task, timeout=3)
+        assert rid not in actor._kv_requests
+        target.chat.assert_not_awaited()
+    finally:
+        release.set()
+        if not task.done():
+            task.cancel()
+        await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), timeout=3)

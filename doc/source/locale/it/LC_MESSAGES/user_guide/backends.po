@@ -208,6 +208,10 @@ msgstr ""
 "uscita. È il motore predefinito utilizzato per i modelli in formato "
 "Pytorch."
 
+#: ../../source/user_guide/backends.rst:113
+msgid "The Transformers engine does not support the ``seed``, ``presence_penalty``, ``frequency_penalty``, ``logprobs``, ``response_format`` and ``guided_*`` request parameters. It ignores them and logs a warning the first time each one is used."
+msgstr "Il motore Transformers non supporta i parametri di richiesta ``seed``, ``presence_penalty``, ``frequency_penalty``, ``logprobs``, ``response_format`` e ``guided_*``. Li ignora e registra un avviso al primo utilizzo di ciascuno."
+
 #: ../../source/user_guide/backends.rst:120
 msgid "vLLM"
 msgstr "vLLM"
@@ -831,12 +835,16 @@ msgstr ""
 msgid ""
 "Keep ``pp_size=1`` with SGLang 0.5.23 and LMCache 0.5.6 or 0.5.8. With "
 "two pipeline stages, generation can stall while the connector waits for a"
-" pipeline collective. Xavier shared caching also requires ``pp_size=1``."
+" pipeline collective. On SGLang 0.5.23, Xavier shared caching supports "
+"``pp_size>1``. For KV handoff, use the same weights, TP size and PP layer "
+"partition on every replica."
 msgstr ""
 "Mantenere ``pp_size=1`` con SGLang 0.5.23 e LMCache 0.5.6 o 0.5.8. Con "
 "due stadi della pipeline, la generazione può bloccarsi mentre il "
-"connettore attende un'operazione collettiva della pipeline. Anche la "
-"cache condivisa di Xavier richiede ``pp_size=1``."
+"connettore attende un'operazione collettiva della pipeline. Con SGLang "
+"0.5.23, la cache condivisa di Xavier supporta ``pp_size>1``. Per "
+"trasferire la cache KV, usare gli stessi pesi, la stessa dimensione TP e "
+"la stessa suddivisione dei livelli tra gli stadi PP su tutte le repliche."
 
 #: ../../source/user_guide/backends.rst:321
 msgid ""

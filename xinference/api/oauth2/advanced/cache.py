@@ -14,8 +14,8 @@
 import logging
 import threading
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
-from typing import Dict, List, Optional, Tuple
+from datetime import date, datetime, timezone
+from typing import Any, Dict, List, Optional, Tuple
 
 from .auth_store import AuthStore
 
@@ -28,11 +28,24 @@ class ModelPermission:
     permission_value: Optional[str] = None
 
 
-def parse_expires_at(value: str) -> datetime:
-    """Parse an API key expiry into the naive UTC time ``utcnow()`` compares with."""
-    if isinstance(value, str) and value.endswith("Z"):
-        value = value[:-1] + "+00:00"
-    expires_at = datetime.fromisoformat(value)
+def parse_expires_at(value: Any) -> datetime:
+    """Parse an API key expiry into the naive UTC time ``utcnow()`` compares with.
+
+    Storage providers may hand back a ``datetime``/``date`` instead of the
+    ISO string the API accepts. Anything else is a ``ValueError`` so callers
+    can fail closed instead of treating the key as never expiring.
+    """
+    if isinstance(value, datetime):
+        expires_at = value
+    elif isinstance(value, date):
+        expires_at = datetime(value.year, value.month, value.day)
+    elif isinstance(value, str):
+        text = value.strip()
+        if text.endswith("Z"):
+            text = text[:-1] + "+00:00"
+        expires_at = datetime.fromisoformat(text)
+    else:
+        raise ValueError(f"Unsupported expires_at value: {value!r}")
     if expires_at.tzinfo is not None:
         expires_at = expires_at.astimezone(timezone.utc).replace(tzinfo=None)
     return expires_at
@@ -99,11 +112,19 @@ class ApiKeyCache:
 
     def _build_entry(self, k: dict) -> ApiKeyCacheEntry:
         expires_at = None
-        if k.get("expires_at"):
+        if k.get("expires_at") is not None:
             try:
                 expires_at = parse_expires_at(k["expires_at"])
             except (ValueError, TypeError):
-                pass
+                # Fail closed: an expiry we cannot parse (a typo at creation
+                # time, a legacy row) must not become "never expires".
+                logger.warning(
+                    "API key %s has an invalid expires_at %r; "
+                    "treating it as expired",
+                    k.get("id"),
+                    k["expires_at"],
+                )
+                expires_at = datetime.min
         model_perms = [
             ModelPermission(
                 permission_type=mp["permission_type"],

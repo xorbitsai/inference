@@ -68,8 +68,8 @@ msgid "**Quantizations:** fp8"
 msgstr ""
 
 #: ../source/models/builtin/llm/deepseek-v4.1-flash-1017.rst:23
-msgid "**Engines**: vLLM"
-msgstr ""
+msgid "**Engines**: vLLM, SGLang"
+msgstr "**엔진**: vLLM, SGLang"
 
 #: ../source/models/builtin/llm/deepseek-v4.1-flash-1017.rst:24
 msgid "**Model ID:** deepseek-ai/DeepSeek-V4.1-Flash-1017"

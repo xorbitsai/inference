@@ -1,6 +1,8 @@
 # Copyright 2022-2026 Xinference Holdings Pte. Ltd
 # Licensed under the Apache License, Version 2.0.
 # CI: linux
+from types import SimpleNamespace
+
 import pytest
 
 from ...sglang.xavier.directory import XavierPDDirectory
@@ -175,9 +177,14 @@ async def test_distributed_request_binding_is_validated_and_released_with_all_ra
     assert not directory.request_bindings and not directory.room_bindings
 
 
-def test_expired_parallel_request_releases_distributed_bindings():
+def test_expired_parallel_request_releases_distributed_bindings(monkeypatch):
     from ..pd_contract import prompt_digest
 
+    clock = [0]
+    monkeypatch.setattr(
+        "xinference.model.llm.sglang.xavier.directory.time",
+        SimpleNamespace(monotonic=lambda: clock[0]),
+    )
     directory, model, plan = prepared()
     tokens = list(range(65))
     directory.prepare_parallel(
@@ -187,14 +194,64 @@ def test_expired_parallel_request_releases_distributed_bindings():
         "prefill",
         1,
         (2, 2),
+        timeout=5,
         prompt_tokens=len(tokens),
     )
     directory.bind_request(1, 101, 12345, tokens, "prefill")
-    for state in directory.rooms.values():
-        state["deadline"] = 0
+    clock[0] = 5
     assert directory.request_binding(1, 101) is None
     assert (
         not directory.rooms
         and not directory.parallel_requests
         and not directory.room_bindings
     )
+
+
+def test_parallel_admission_and_polling_do_not_scan_live_requests():
+    from ..pd_contract import prompt_digest
+
+    class NoScan(dict):
+        def __iter__(self):
+            raise AssertionError("scanned unrelated handoffs")
+
+        items = values = __iter__
+
+    directory, model, plan = prepared()
+    tokens = [1, 2]
+    args = (plan.namespace(model), prompt_digest(tokens), "prefill", 1, (2, 2))
+    directory.prepare_parallel(10, *args)
+    directory.bind_request(1, 10, 10, tokens, "prefill")
+    directory.rooms = NoScan(directory.rooms)
+    directory.request_bindings = NoScan(directory.request_bindings)
+    directory.prepare_parallel(11, *args)
+    directory.bind_request(1, 11, 11, tokens, "prefill")
+    assert directory.request_binding(1, 11)["room"] == 11
+    key = plan.room(11, 0)
+    assert not directory.check(key)
+    assert directory.renew_completed(key)
+    assert directory.source(key) is None
+    assert directory.get_stats()["active_handoffs"] == plan.size * 2
+
+
+def test_parallel_binding_budget_reclaimed_once_per_request(monkeypatch):
+    from ...sglang.xavier import directory as module
+    from ..pd_contract import prompt_digest
+
+    tokens = [1, 2]
+    monkeypatch.setattr(module, "MAX_BINDING_BYTES", 4 * len(tokens))
+    directory, model, plan = prepared()
+    args = (plan.namespace(model), prompt_digest(tokens), "prefill", 1, (2, 2))
+    for room in (10, 11):
+        directory.prepare_parallel(room, *args)
+    directory.bind_request(1, 10, 10, tokens, "prefill")
+    directory.release(plan.room(10, 0))
+    with pytest.raises(ValueError, match="full"):
+        directory.bind_request(1, 11, 11, tokens, "prefill")
+    for shard in range(1, plan.size):
+        directory.release(plan.room(10, shard))
+    directory.unbind_request(1, 10)
+    directory.bind_request(1, 11, 11, tokens, "prefill")
+    with pytest.raises(ValueError, match="full"):
+        directory.bind_request(1, 12, 11, tokens, "prefill")
+    directory.unbind_request(1, 11)
+    directory.bind_request(1, 12, 11, tokens, "prefill")

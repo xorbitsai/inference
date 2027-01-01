@@ -22,6 +22,15 @@ class CreateCompletionRequest(CreateCompletion):
             }
         }
 
+    @validator("prompt", pre=True)
+    def validate_prompt(cls, value: Any) -> Any:
+        # Some OpenAI clients, such as LangChain, send a single prompt as a list.
+        if not isinstance(value, list):
+            return value
+        if len(value) != 1 or not isinstance(value[0], str):
+            raise ValueError("a list must contain exactly one string")
+        return value[0]
+
 
 class CreateEmbeddingRequest(BaseModel):
     model: str

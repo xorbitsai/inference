@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Optional
 
 import numpy as np
 
+from ...core.exceptions import InvalidModelRequestError
 from ...utils import dependency_import_guard
 from .utils import MLXModelThreadMixin
 
@@ -81,7 +82,7 @@ class KokoroMLXModel(MLXModelThreadMixin):
         from .utils import apply_mlx_audio_seed, encode_soundfile_audio
 
         if stream:
-            raise Exception("Kokoro does not support stream mode.")
+            raise InvalidModelRequestError("Kokoro does not support stream mode.")
         apply_mlx_audio_seed(kwargs)
         assert self._model is not None
 

@@ -445,9 +445,6 @@ class VLLMRerankModel(RerankModel, BatchMixin):
     ) -> Tuple[List[Any], List[Any]]:
         enable_qwen3_rerank_template = kwargs.pop("enable_qwen3_rerank_template", None)
         is_yuanbao = is_yuanbao_reranker(self.model_family.model_name)
-        instruction = kwargs.pop("instruction", None) if is_yuanbao else None
-        if kwargs:
-            raise RuntimeError("Unexpected keyword arguments: {}".format(kwargs))
         assert self._model is not None
 
         documents_size = len(documents)
@@ -473,6 +470,7 @@ class VLLMRerankModel(RerankModel, BatchMixin):
                 or QWEN3_RERANK_TEMPLATE
             ):
                 is_yuanbao_v15 = is_yuanbao_v15_reranker(self.model_family.model_name)
+                instruction = kwargs.pop("instruction", None)
                 if instruction is None or (is_yuanbao_v15 and not instruction):
                     instruction = DEFAULT_RERANK_INSTRUCTION
                 prefix = (
@@ -512,6 +510,8 @@ class VLLMRerankModel(RerankModel, BatchMixin):
                     ]
                     query_list = [q for q, _ in pairs]
                     documents = [d for _, d in pairs]
+        if kwargs:
+            raise RuntimeError("Unexpected keyword arguments: {}".format(kwargs))
         return query_list, documents
 
     def _truncate_yuanbao_pair(
@@ -797,7 +797,7 @@ class VLLMRerankModel(RerankModel, BatchMixin):
         scores = map(lambda scoreoutput: scoreoutput.outputs.score, outputs)
         documents = list(map(lambda doc: Document(text=doc), documents))
         document_parts = list(zip(range(documents_size), scores, documents))
-        document_parts.sort(key=lambda x: x[1], reverse=True)
+        document_parts.sort(key=lambda x: (math.isnan(score := float(x[1])), -score))
         if top_n is not None:
             document_parts = document_parts[:top_n]
         reranked_docs = list(
@@ -841,8 +841,13 @@ class VLLMRerankModel(RerankModel, BatchMixin):
 
         # 1. Group by kwargs hash
         for i, (args, kwargs) in enumerate(zip(args_list, kwargs_list)):
-
-            documents, query, extra_kwargs = self._extract_rerank_kwargs(args, kwargs)
+            try:
+                documents, query, extra_kwargs = self._extract_rerank_kwargs(
+                    args, kwargs
+                )
+            except (KeyError, TypeError) as error:
+                results_with_index.append((i, BatchRequestError(error)))
+                continue
             documents, query = self._unwrap_text_inputs(documents, query)
             if not is_nemotron and not is_instinct:
                 # Fail only this request instead of its whole kwargs group.
@@ -880,7 +885,11 @@ class VLLMRerankModel(RerankModel, BatchMixin):
                     results_with_index.append((i, BatchRequestError(error)))
                     continue
 
-            key = make_hashable(extra_kwargs)
+            # Options that compare equal can differ in type (1, True, 1.0 or 0, False).
+            key = tuple(
+                (name, type(value), make_hashable(value))
+                for name, value in sorted(extra_kwargs.items())
+            )
             group = grouped[key]
             group["kwargs"] = extra_kwargs
 
@@ -921,7 +930,9 @@ class VLLMRerankModel(RerankModel, BatchMixin):
                 scores = map(lambda scoreoutput: scoreoutput.outputs.score, data)
                 tmp_documents = list(map(lambda doc: Document(text=doc), tmp_documents))
                 document_parts = list(zip(range(n), scores, tmp_documents))
-                document_parts.sort(key=lambda x: x[1], reverse=True)
+                document_parts.sort(
+                    key=lambda x: (math.isnan(score := float(x[1])), -score)
+                )
                 if top_n is not None:
                     document_parts = document_parts[:top_n]
                 reranked_docs = list(
@@ -998,7 +1009,11 @@ class VLLMRerankModel(RerankModel, BatchMixin):
         return documents, query, extra_kwargs
 
     def _get_batch_size(self, *args, **kwargs) -> int:
-        reranks = self._extract_rerank_kwargs(args, kwargs)[0]
+        try:
+            reranks = self._extract_rerank_kwargs(args, kwargs)[0]
+        except (KeyError, TypeError):
+            # Let the batch handler isolate binding errors to this caller.
+            return 1
         if isinstance(reranks, list):
             return len(reranks)
         else:

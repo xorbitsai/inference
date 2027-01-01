@@ -13,7 +13,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-
 import json
 from types import SimpleNamespace
 
@@ -47,13 +46,13 @@ PIECES = [
 ]
 
 
-def _model(cls=PytorchChatModel):
+def _model(reasoning_content=False, *, cls=PytorchChatModel):
     model = object.__new__(cls)
     model.model_family = _family()
     model.model_uid = "test-0"
     model.tool_parser = QwenToolParser()
     # As load() does, also for families without reasoning tags.
-    model.prepare_parse_reasoning_content(False)
+    model.prepare_parse_reasoning_content(reasoning_content)
     return model
 
 
@@ -67,10 +66,11 @@ def _request(stream):
     return req
 
 
-def test_streamed_tool_calls_are_parsed():
+@pytest.mark.parametrize("reasoning_content", [False, True])
+def test_streamed_tool_calls_are_parsed(reasoning_content):
     """Streamed chat output with tools goes through the tool parser, like the
     non-streaming response."""
-    model = _model()
+    model = _model(reasoning_content)
 
     non_stream = _request(False)
     non_stream.completion = [
@@ -150,7 +150,7 @@ async def test_parallel_tool_calls(monkeypatch, tmp_path, batched, stream, paral
             temperature=0.0,
         )
     else:
-        model = _model(Ling3PytorchChatModel)
+        model = _model(cls=Ling3PytorchChatModel)
         model._batch_scheduler = None
         model._tokenizer = None
         model.build_streaming_iter = lambda *args: (iter(pieces), 3)

@@ -946,6 +946,7 @@ export default function SystemSettings() {
                       environmentVariable="XINFERENCE_OTEL_EXPORTER_OTLP_PROTOCOL"
                     >
                       <Select<OtelProtocol>
+                        aria-label={t('systemSettings.otlpProtocol')}
                         value={observabilityForm.otel_exporter_otlp_protocol}
                         options={otelProtocols}
                         disabled={!canEdit}

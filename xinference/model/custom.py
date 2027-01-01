@@ -208,8 +208,15 @@ class ModelRegistry:
         self.check_model_uri(model_spec)
 
         with self.lock:
-            for model_name in self.builtin_models + [
-                spec.model_name for spec in self.models
+            # A catalog update replaces the built-in families at runtime, so
+            # the names captured when this registry was created can be stale.
+            builtin_names = set(self.builtin_models)
+            builtin_names.update(
+                family.model_name for family in self.get_builtin_model_families()
+            )
+            for model_name in [
+                *builtin_names,
+                *(spec.model_name for spec in self.models),
             ]:
                 if model_spec.model_name == model_name:
                     raise ValueError(
@@ -307,10 +314,17 @@ def migrate_from_v1_to_v2(model_type: str, model_spec_cls: Type):
                     v1_model_json = json.load(fd)
 
                     v1_model_json["version"] = 2
-                    for spec in v1_model_json.get("model_specs", []):
-                        if "quantizations" in spec:
-                            # change quantizations to quantization
-                            spec["quantization"] = spec["quantizations"][0]
+                    if "model_specs" in v1_model_json:
+                        # v2 holds one quantization per spec
+                        specs = []
+                        for spec in v1_model_json["model_specs"]:
+                            if "quantizations" not in spec:
+                                specs.append(spec)
+                                continue
+                            # an empty list still fails validation below
+                            for quantization in spec.pop("quantizations") or [None]:
+                                specs.append({**spec, "quantization": quantization})
+                        v1_model_json["model_specs"] = specs
 
                     user_defined_model_family = model_spec_cls(**v1_model_json)
                     registry = RegistryManager.get_registry(model_type)

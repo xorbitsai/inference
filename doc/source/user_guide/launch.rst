@@ -781,7 +781,7 @@ To change the model environment, set ``python_executable`` to an installed absol
     xinference reload --model-uid my-model \
       --python-executable /opt/xinference-new/bin/python
 
-vLLM in-place upgrades always reuse a shared GPU KV pool. At launch, vLLM selects a common block count across TP/PP ranks. Xinference allocates the corresponding bytes for each rank. vLLM keeps its default CUDA Graph and scheduling behavior unless you set ``enforce_eager`` or ``async_scheduling`` at launch. Upgrading a Worker cannot add a pool to a running model. Relaunch that model once on a supported configuration. To set an upper limit per GPU, set ``kv_cache_memory_bytes`` to a positive multiple of 1024. Without a shared pool, the upgrade fails and the current engine keeps serving. Engine replacement requires retained weights, Linux, NVIDIA GPUs, vLLM 0.34.0 and a text model with full attention, full and sliding-window attention, dense DeepSeek V2/V3 MLA, or full attention with aligned Gated DeltaNet checkpoints. For Qwen3.5, use ``language_model_only=True``. For sparse MLA, DeepSeek-V4.1-Flash and GLM-5.3 can reuse complete prefixes with their index keys on compatible GPUs. Keep the default KV data type. vLLM rebuilds request-local state. Unaligned recurrent states remain unsupported. Use one Worker per replica. The native launcher requires TP × PP distinct visible CUDA devices. The old and new engines share these devices. Keep TP, PP, the model and the PyTorch and vLLM versions unchanged. Both environments must support the same Xinference KV handoff protocol. The Xinference package versions may differ. To keep CUDA Graph or asynchronous scheduling across an upgrade, the target Xinference build must support that mode with shared KV, even when the handoff protocol matches. Both Xinference builds must also support the model's KV layout, including any mix of full and sliding-window attention. Shared KV workers ignore ``VLLM_ENABLE_STARTUP_PLAN`` so each launch respects its current memory budget. With the ``binary`` cache format, compatible shared-KV engines can reuse compiled code across upgrades. With ``unpacked``, each generation uses a separate cache directory. Only batch limits (``max_num_seqs``, ``max_num_batched_tokens``) and supported parser settings can change. For attention models with TP or PP greater than one, upgrades also preserve Xavier CPU snapshots, including those stored in LMCache. P/D, direct GPU transfers, autoscaling, adapters, speculative decoding and custom KV connectors are unsupported.
+vLLM in-place upgrades always reuse a shared GPU KV pool. At launch, vLLM selects a common block count across TP/PP ranks. Xinference allocates the corresponding bytes for each rank. vLLM keeps its default CUDA Graph and scheduling behavior unless you set ``enforce_eager`` or ``async_scheduling`` at launch. Upgrading a Worker cannot add a pool to a running model. Relaunch that model once on a supported configuration. To set an upper limit per GPU, set ``kv_cache_memory_bytes`` to a positive multiple of 1024. Without a shared pool, the upgrade fails and the current engine keeps serving. Engine replacement requires retained weights, Linux, NVIDIA GPUs, vLLM 0.34.0, 0.35.0 or 0.36.0 and a text model with full attention, full and sliding-window attention, dense DeepSeek V2/V3 MLA, or full attention with aligned Gated DeltaNet checkpoints. For Qwen3.5, use ``language_model_only=True``. For sparse MLA, DeepSeek-V4.1-Flash and GLM-5.3 can reuse complete prefixes with their index keys on compatible GPUs. Keep the default KV data type. vLLM rebuilds request-local state. Unaligned recurrent states remain unsupported. Use one Worker per replica. The native launcher requires TP × PP distinct visible CUDA devices. The old and new engines share these devices. Keep TP, PP, the model and the PyTorch and vLLM versions unchanged. Both environments must support the same Xinference KV handoff protocol. The Xinference package versions may differ. To keep CUDA Graph or asynchronous scheduling across an upgrade, the target Xinference build must support that mode with shared KV, even when the handoff protocol matches. Both Xinference builds must also support the model's KV layout, including any mix of full and sliding-window attention. Shared KV workers ignore ``VLLM_ENABLE_STARTUP_PLAN`` so each launch respects its current memory budget. With the ``binary`` cache format, compatible shared-KV engines can reuse compiled code across upgrades. With ``unpacked``, each generation uses a separate cache directory. Only batch limits (``max_num_seqs``, ``max_num_batched_tokens``) and supported parser settings can change. For attention models with TP or PP greater than one, upgrades also preserve Xavier CPU snapshots, including those stored in LMCache. P/D, direct GPU transfers, autoscaling, adapters, speculative decoding and custom KV connectors are unsupported.
 
 Xinference ignores the retired ``enable_kv_cache_handoff`` setting, even when a saved launch configuration sets it to ``false``. Supported vLLM launches use the shared KV pool automatically. Setting ``enable_weight_cache=False`` at launch disables weight retention, the shared pool and in-place engine replacement.
 
@@ -900,3 +900,47 @@ LLM probabilities are normalized over the allowed answer labels, and
 ``diagnostics.label_mass`` reports the total model probability assigned to the
 allowed labels before normalization. Use it with ``argmax_is_label`` to interpret
 cases where the model favored a token outside the allowed answers.
+
+Recent generations
+==================
+
+The Web UI keeps text-to-image and text-to-video tasks that were started from a
+model page after the page is refreshed, or left and reopened. Tasks submitted
+through ``/v1/generation-tasks`` are recorded for any client session, including a
+client identified only by ``X-Generation-Session``; only the direct synchronous
+calls to ``/v1/images/generations`` and ``/v1/video/generations`` keep their
+contract and are not recorded.
+
+Records live in ``<XINFERENCE_HOME>/generations``: a SQLite database plus one
+directory per task for the generated media. They are scoped to the signed-in
+user, or to an anonymous browser profile when authentication is disabled. The
+browser keeps the owner id in IndexedDB and mirrors it to localStorage; when
+IndexedDB is unavailable the localStorage copy is used alone and is not written
+back, so clearing localStorage is enough to lose the link in that case while a
+working IndexedDB keeps it. Finished results expire after 24 hours by default;
+set ``XINFERENCE_GENERATION_TASK_RETENTION_SECONDS`` to change it.
+
+One task per owner, model and type may run at a time. Submitting the same
+``client_request_id`` with the same parameters replays the existing task instead
+of starting another one. A server restart marks tasks that were still running as
+interrupted: inference is not resumed, but their artifacts stay until expiry.
+
+**Stop** uses the engine's request-abort mechanism. It works for text-to-image
+backends that implement abort; no text-to-video backend implements it today, so
+the Stop control is hidden for video tasks and they run to completion. A Stop
+that arrives before the worker registers the request is remembered for
+``XINFERENCE_GENERATION_ABORT_BLOCK_DURATION`` seconds (default 300): the late
+dispatch is rejected, and the task settles ``cancelled`` rather than reporting
+that it cannot be stopped.
+
+The task store also owns those request ids on the public abort API. While a task
+is active, ``POST /v1/models/{model_uid}/requests/{request_id}/abort`` for its
+request id returns HTTP 409 and forwards nothing to the engine, because the
+engine abort would cancel the waiter the task still needs; stop the task with
+``POST /v1/generation-tasks/{task_id}/cancel`` instead. The ownership check is an
+in-memory lookup, so aborting an unrelated model never touches the generation
+history database.
+
+The history is stored on the API server, so a deployment that spreads requests
+over several API processes must route them to the same instance to see one
+consistent list.

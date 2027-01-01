@@ -14,9 +14,20 @@
 
 # CI: linux
 
-import os.path
+import io
+import os
+import wave
+from pathlib import Path
 
-import requests
+import pytest
+
+
+def _auxiliary_models(**models: str) -> dict:
+    root = os.environ.get("XINFERENCE_TEST_AUDIO_ASSETS")
+    if not root:
+        return {}
+    paths = {key: str(Path(root) / name) for key, name in models.items()}
+    return {"disable_update": True, **paths}
 
 
 def test_restful_api_for_funasr(setup):
@@ -29,10 +40,10 @@ def test_restful_api_for_funasr(setup):
         model_uid="SenseVoiceSmall",
         model_name="SenseVoiceSmall",
         model_type="audio",
+        **_auxiliary_models(vad_model="fsmn-vad"),
     )
     model = client.get_model(model_uid)
-    response = requests.get("https://github.com/openai/whisper/raw/main/tests/jfk.flac")
-    audio = response.content
+    audio = Path(__file__).with_name("jfk.flac").read_bytes()
 
     response = model.transcriptions(audio)
     transcription = response["text"].lower()
@@ -64,11 +75,12 @@ def test_verbose_for_funasr(setup):
         model_uid="paraformer-zh-spk",
         model_name="paraformer-zh-spk",
         model_type="audio",
+        **_auxiliary_models(
+            vad_model="fsmn-vad", punc_model="ct-punc", spk_model="campplus"
+        ),
     )
     model = client.get_model(model_uid)
-    audio_path = os.path.join(os.path.dirname(__file__), "jfk.flac")
-    with open(audio_path, "rb") as f:
-        audio = f.read()
+    audio = Path(__file__).with_name("jfk.flac").read_bytes()
 
     response = model.transcriptions(audio, response_format="verbose_json")
     assert response["text"]
@@ -278,6 +290,37 @@ def test_funasr_returns_empty_verbose_json_for_no_speech(monkeypatch):
         "words": [],
         "segments": [],
     }
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        [{"text": "hello", "timestamp": [[1000, 2500]]}],
+        # SenseVoiceSmall returns no timestamps.
+        [{"text": "hello"}],
+        # There is no speech.
+        [],
+    ],
+    ids=["timestamps", "no-timestamps", "silence"],
+)
+def test_funasr_verbose_json_reports_audio_duration(monkeypatch, result):
+    def decode_audio(audio, sample_rate):
+        # The real one needs FFmpeg, which also resamples the audio.
+        with wave.open(io.BytesIO(audio), "rb") as wav:
+            return [0.0] * (wav.getnframes() * sample_rate // wav.getframerate())
+
+    _install_fake_funasr(monkeypatch)
+    monkeypatch.setattr("xinference.model.audio.funasr.decode_audio", decode_audio)
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as wav:
+        wav.setparams((1, 2, 8000, 0, "NONE", "not compressed"))
+        wav.writeframes(bytes(2 * 8000 * 4))
+
+    response = _new_funasr_model(result).transcriptions(
+        buffer.getvalue(), response_format="verbose_json"
+    )
+
+    assert response["duration"] == 4
 
 
 def test_funasr_rejects_invalid_result(monkeypatch):

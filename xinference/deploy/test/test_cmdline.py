@@ -835,10 +835,12 @@ def test_cached_columns_align_for_mixed_worker_metadata(monkeypatch, legacy_firs
         "model_type": "LLM",
         "model_engine": ["vLLM"],
         "path": "/current",
+        "model_revision": "rev-2",
     }
     legacy = {
         "model_name": "legacy",
         "path": "/legacy",
+        "real_path": "/resolved",
         "model_type": None,
         "model_engine": None,
     }
@@ -859,6 +861,10 @@ def test_cached_columns_align_for_mixed_worker_metadata(monkeypatch, legacy_firs
         row["model_name"]: row
         for row in [dict(zip(rows[0], values)) for values in rows[1:]]
     }
+    assert by_name["current"]["model_revision"] == "rev-2"
+    assert by_name["legacy"]["model_revision"] == "-"
+    assert by_name["legacy"]["real_path"] == "/resolved"
+    assert by_name["current"]["real_path"] == "-"
     assert by_name["current"]["path"] == "/current"
     assert by_name["current"]["model_type"] == "LLM"
     assert by_name["current"]["model_engine"] == "['vLLM']"

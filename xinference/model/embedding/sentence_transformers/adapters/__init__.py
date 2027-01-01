@@ -53,7 +53,11 @@ _ADAPTERS: Tuple[
     (is_ovis_vl_model, OvisVLAdapter),
     (is_wemm_omni_model, WeMMOmniAdapter),
     (is_wemm_model, WeMMAdapter),
-    (lambda name: "jina-embeddings-v5-omni" in name.lower(), JinaOmniAdapter),
+    (
+        lambda name: "jina-embeddings-v5-omni" in name.lower()
+        or "jina-embeddings-v5.1-omni" in name.lower(),
+        JinaOmniAdapter,
+    ),
     (
         lambda name: "jina-embeddings-v3" in name.lower()
         or "jina-embeddings-v5" in name.lower(),

@@ -109,11 +109,14 @@ msgstr ""
 msgid ""
 "Keep ``pp_size=1`` with SGLang 0.5.23 and LMCache 0.5.6 or 0.5.8. With "
 "two pipeline stages, generation can stall while the connector waits for a"
-" pipeline collective. Xavier shared caching also requires ``pp_size=1``."
+" pipeline collective. On SGLang 0.5.23, Xavier shared caching supports "
+"``pp_size>1``. For KV handoff, use the same weights, TP size and PP layer "
+"partition on every replica."
 msgstr ""
 "SGLang 0.5.23 と LMCache 0.5.6 または 0.5.8 を組み合わせる場合は、``pp_size=1`` を使います。2 "
-"つのステージに分けると、コネクターがパイプラインの集団通信を待つ間に生成が停止することがあります。Xavier の共有キャッシュでも "
-"``pp_size=1`` が必要です。"
+"つのステージに分けると、コネクターがパイプラインの集団通信を待つ間に生成が停止することがあります。SGLang 0.5.23 では、Xavier "
+"の共有キャッシュは ``pp_size>1`` に対応しています。KV キャッシュを引き継ぐには、すべてのレプリカで重み、TP サイズ、PP "
+"ステージごとの層の割り当てを統一してください。"
 
 #: ../../source/user_guide/backends.rst:321
 msgid ""
@@ -190,3 +193,7 @@ msgstr "自動設定では、Apple シリコン（Metal）またはレプリカ�
 #: ../../source/user_guide/backends.rst:447
 msgid ":ref:`Engine selection <launch_recommendations>` · :ref:`Custom Strata models <custom_strata>`"
 msgstr ":ref:`エンジンの選び方 <launch_recommendations>` · :ref:`カスタム Strata モデルの登録 <custom_strata>`"
+
+#: ../../source/user_guide/backends.rst:113
+msgid "The Transformers engine does not support the ``seed``, ``presence_penalty``, ``frequency_penalty``, ``logprobs``, ``response_format`` and ``guided_*`` request parameters. It ignores them and logs a warning the first time each one is used."
+msgstr "Transformers エンジンは、リクエストパラメータ ``seed``、``presence_penalty``、``frequency_penalty``、``logprobs``、``response_format``、``guided_*`` に対応していません。これらは無視され、各パラメータが最初に使われたときに警告がログに出力されます。"

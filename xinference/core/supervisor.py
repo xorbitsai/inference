@@ -174,6 +174,29 @@ _WORKER_METADATA_RPC_TIMEOUT = 3
 _WORKER_METADATA_RETRY_DELAYS = (5, 15, 30)
 
 
+async def _actor_supports_execution_handle(model_ref) -> bool:
+    try:
+        supports = getattr(model_ref, "supports_execution_handle", None)
+        if not callable(supports):
+            logger.debug(
+                "Execution handle capability probe unavailable; failing closed"
+            )
+            return False
+        result = await xo.wait_for(supports(), timeout=1.0)
+        if result is True:
+            return True
+        logger.warning(
+            "Execution handle capability probe returned non-True; failing closed"
+        )
+        return False
+    except Exception as exc:
+        logger.warning(
+            "Execution handle capability probe failed (%s); failing closed",
+            type(exc).__name__,
+        )
+        return False
+
+
 def _merge_model_registrations(
     registrations: List[Dict[str, Any]], detailed: bool
 ) -> List[Dict[str, Any]]:
@@ -297,6 +320,24 @@ def callback_for_async_launch(
 ):
     tasks.discard(task)
     logger.debug(f"Model uid: {model_uid} async launch completes.")
+
+
+def _is_expected_chat_miss(
+    exc: BaseException,
+    supervisor: Any,
+    model_uid: str,
+    routing_key: Optional[str],
+    reservation_id: str,
+    routing_request: Optional[dict] = None,
+    **_kwargs: Any,
+) -> bool:
+    """A local-first route may intentionally point to an offline deployment."""
+    if not routing_request or not routing_request.get("allow_missing"):
+        return False
+    if isinstance(exc, ModelNotReadyError):
+        return True
+    info = supervisor._model_uid_to_replica_info.get(model_uid)
+    return isinstance(exc, ValueError) and (info is None or not info.active_replica_ids)
 
 
 def _is_progress_lookup_miss(
@@ -2245,10 +2286,12 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         requested_ips = [item for item in requested_ips if item]
         if not requested_ips:
             return False
-        current_ips = {
-            address.split(":")[0] for address in self._worker_address_to_worker
-        }
-        return not any(item in current_ips for item in requested_ips)
+        # Accept both a bare host and a full worker address, the same as
+        # _resolve_worker_addresses does for regular launches. Keep waiting
+        # until every entry resolves, since the launch fails if one is missing.
+        addresses = set(self._worker_address_to_worker)
+        hosts = {SupervisorActor._get_worker_host(address) for address in addresses}
+        return not all(item in addresses or item in hosts for item in requested_ips)
 
     async def _launch_autostart_model(self, launch: Dict[str, Any]) -> str:
         payload = dict(launch)
@@ -5104,10 +5147,13 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 or quantization not in (None, "none", "fp16", "bf16")
             ):
                 raise ValueError("MLX Xavier requires unquantized MLX text weights")
-            kwargs["_xavier_cache_config"] = {
-                "address": (service_address or model_service_address(self)),
-                "uid": f"xavier-cache-{model_uid}",
-            }
+            if policy is None:
+                kwargs["_xavier_cache_config"] = {
+                    "address": (service_address or model_service_address(self)),
+                    "uid": f"xavier-cache-{model_uid}",
+                }
+            elif cache_backend != "native":
+                raise ValueError("MLX replica handoff requires native Xavier storage")
         sglang_xavier = (
             (requested_xavier or pd_enabled)
             and transport_backend == "xavier"
@@ -5161,13 +5207,13 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             and not heterogeneous_cache
         )
         policy_xavier = policy is not None and (
-            enable_xavier or sglang_xavier or trt_xavier
+            enable_xavier or sglang_xavier or trt_xavier or mlx_xavier
         )
         replica_handoff = policy_xavier and not pd_enabled and n_worker == 1
         if policy_xavier and not replica_handoff:
             raise ValueError(
                 "Xavier with replica autoscaling requires ordinary single-worker "
-                "vLLM, SGLang or TRT-LLM replicas"
+                "vLLM, SGLang, TRT-LLM or MLX replicas"
             )
         if replica_handoff:
             control = self._controller_control
@@ -8021,9 +8067,9 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                     "Adding replicas to Xavier-distributed models is not supported."
                 )
             engine = launch_args.get("model_engine") or ""
-            if engine.lower() not in ("vllm", "sglang", "trt-llm"):
+            if engine.lower() not in ("vllm", "sglang", "trt-llm", "mlx"):
                 raise ValueError(
-                    "Xavier scale-out requires a vLLM, SGLang or TRT-LLM source"
+                    "Xavier scale-out requires a vLLM, SGLang, TRT-LLM or MLX source"
                 )
             if model_engine and model_engine.lower() != engine.lower():
                 raise ValueError(f"Xavier scale-out requires the same {engine} engine")
@@ -10171,7 +10217,11 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         )
         return model
 
-    @log_async(logger=logger, ignore_kwargs=["routing_request"])
+    @log_async(
+        logger=logger,
+        ignore_kwargs=["routing_request"],
+        is_expected_exception=_is_expected_chat_miss,
+    )
     async def get_chat_model(
         self,
         model_uid: str,
@@ -10503,6 +10553,9 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             if (
                 routing_key is not None
                 or (multi and interactive)
+                # Local-first overflow must try the other replicas before
+                # treating a busy round-robin choice as a full deployment.
+                or (multi and routing_request and routing_request.get("check_capacity"))
                 or prefix
                 or route_prefill
             ):
@@ -11682,11 +11735,14 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         model_uid: str,
         request_id: str,
         block_duration: float = XINFERENCE_DEFAULT_CANCEL_BLOCK_DURATION,
+        execution_handle: Optional[str] = None,
     ) -> Dict:
         from ..model.scheduler.core import AbortRequestMessage
 
         pd_ref = self._pd_model_mapping.get(model_uid)
         if pd_ref is not None:
+            if execution_handle is not None:
+                return {"msg": AbortRequestMessage.NO_OP.name}
             return {
                 "msg": await actor_call(
                     pd_ref,
@@ -11717,13 +11773,41 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 model_uid=rep_mid,
                 _rpc_operation_request_id=request_id,
             )
-            result_info = await actor_call(
-                model_ref,
-                "abort_request",
-                request_id,
-                block_duration,
-                _rpc_operation_request_id=request_id,
-            )
+            if (
+                execution_handle is not None
+                and not await _actor_supports_execution_handle(model_ref)
+            ):
+                result_info = AbortRequestMessage.NO_OP.name
+            else:
+                try:
+                    if execution_handle is None:
+                        result_info = await actor_call(
+                            model_ref,
+                            "abort_request",
+                            request_id,
+                            block_duration,
+                            _rpc_operation_request_id=request_id,
+                        )
+                    else:
+                        result_info = await actor_call(
+                            model_ref,
+                            "abort_request",
+                            request_id,
+                            block_duration,
+                            _rpc_operation_request_id=request_id,
+                            execution_handle=execution_handle,
+                        )
+                except TypeError as exc:
+                    if (
+                        execution_handle is None
+                        or "got an unexpected keyword argument 'execution_handle'"
+                        not in str(exc)
+                    ):
+                        raise
+                    logger.warning(
+                        "Execution handle abort signature mismatch; failing closed"
+                    )
+                    result_info = AbortRequestMessage.NO_OP.name
             res["msg"] = result_info
             if result_info == AbortRequestMessage.DONE.name:
                 break

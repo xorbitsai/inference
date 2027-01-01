@@ -10,8 +10,7 @@
     "model_ability": [
       "chat",
       "tools",
-      "reasoning",
-      "hybrid"
+      "reasoning"
     ],
     "model_specs": [
       {

@@ -251,6 +251,14 @@ def match_audio(
                     [x for x in model_families if x.model_hub == "modelscope"]
                     + [x for x in model_families if x.model_hub == "huggingface"]
                 )[0]
+            elif download_hub == "huggingface":
+                # Default and auto launches resolve to a concrete hub before
+                # matching. Use ModelScope for models available only there,
+                # mirroring the fallback in the opposite direction.
+                return (
+                    [x for x in model_families if x.model_hub == "huggingface"]
+                    + [x for x in model_families if x.model_hub == "modelscope"]
+                )[0]
             else:
                 return [x for x in model_families if x.model_hub == download_hub][0]
         else:
