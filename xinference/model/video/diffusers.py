@@ -756,11 +756,15 @@ class DiffusersVideoModel:
             pipeline.transformer = torch.compile(
                 pipeline.transformer, mode="max-autotune", fullgraph=True
             )
+        denoisers = [pipeline.transformer]
+        # Wan2.2 A14B runs a second transformer of the same size for the last steps.
+        if getattr(pipeline, "transformer_2", None) is not None:
+            denoisers.append(pipeline.transformer_2)
         if kwargs.get("layerwise_cast", False):
-            compute_dtype = pipeline.transformer.dtype
-            pipeline.transformer.enable_layerwise_casting(
-                storage_dtype=torch.float8_e4m3fn, compute_dtype=compute_dtype
-            )
+            for denoiser in denoisers:
+                denoiser.enable_layerwise_casting(
+                    storage_dtype=torch.float8_e4m3fn, compute_dtype=denoiser.dtype
+                )
         if kwargs.get("cpu_offload", False):
             logger.debug("CPU offloading model")
             self._cpu_offload = True
@@ -797,11 +801,12 @@ class DiffusersVideoModel:
             else:
                 group_offload_kwargs["offload_type"] = "block_level"
                 group_offload_kwargs["num_blocks_per_group"] = 4
-            pipeline.transformer.enable_group_offload(
-                onload_device=onload_device,
-                offload_device=offload_device,
-                **group_offload_kwargs,
-            )
+            for denoiser in denoisers:
+                denoiser.enable_group_offload(
+                    onload_device=onload_device,
+                    offload_device=offload_device,
+                    **group_offload_kwargs,
+                )
             # Since we've offloaded the larger models already, we can move the rest of the model components to GPU
             pipeline = move_model_to_available_device(pipeline)
         elif not kwargs.get("device_map"):
