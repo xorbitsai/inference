@@ -215,6 +215,24 @@ class XavierHybridCacheActor(XavierBytesCacheActor):
             raise ValueError("Hybrid offload requires complete page batches")
         return await self._copy(keys, pages)
 
+    def flush_shared_cache(self) -> int:
+        if (
+            self._closing
+            or self._active
+            or self._copies
+            or (self._initializing is not None and not self._initializing.done())
+        ):
+            raise RuntimeError("Xavier arena unavailable or busy")
+        if self._arena is None:
+            # Match get/put when shared memory allocation fell back to RPC.
+            return super().flush_shared_cache()
+        self._expire()
+        if self._handoffs:
+            raise RuntimeError("Xavier handoff in progress")
+        count = self._arena.flush_idle()
+        self._counts["evicted_pages"] += count
+        return count
+
     def get_stats(self):
         stats = super().get_stats()
         if self._arena is not None:

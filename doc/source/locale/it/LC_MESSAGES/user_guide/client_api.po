@@ -598,3 +598,31 @@ msgstr "Per generare immagini e video, usa un intero positivo per ``n`` (valore 
 #: user_guide/client_api.rst:146
 msgid "For a measured return window, send ``wait_window_ms`` with ``expected_wait_ms`` on a ``waiting`` update. The two integer offsets from now (0 to 300000 ms) must bracket the estimate. They override the fixed retention window. The end must be later than the start. LMCache schedules prefetch for the start and skips it if the worker wakes after the window closes."
 msgstr "Per un intervallo di ritorno misurato, inviare ``wait_window_ms`` con ``expected_wait_ms`` in un aggiornamento ``waiting``. I due scostamenti interi da adesso (da 0 a 300000 ms) devono includere la stima. Sostituiscono la finestra di conservazione fissa. La fine deve essere successiva all’inizio. LMCache pianifica il precaricamento per l’inizio della finestra e lo salta se il processo di lavoro si riattiva dopo la chiusura."
+
+#: user_guide/client_api.rst:16
+msgid "Engine caches and profiling"
+msgstr "Cache del motore e profilazione"
+
+#: user_guide/client_api.rst:19
+msgid "Use a synchronous or asynchronous LLM handle. The default target is every active replica. Select a ``replica_id`` or a P/D ``role`` (``prefill`` or ``decode``). Check ``success`` and ``replicas`` even on HTTP 200. A failure on one replica does not undo successful operations on others."
+msgstr "Usare un handle LLM sincrono o asincrono. Per impostazione predefinita sono incluse tutte le repliche attive. Selezionare un ``replica_id`` o un ``role`` P/D (``prefill`` o ``decode``). Controllare ``success`` e ``replicas`` anche con HTTP 200. Un errore su una replica non annulla le operazioni riuscite sulle altre."
+
+#: user_guide/client_api.rst:43
+msgid "Send selectors as query parameters for GET and JSON fields for POST. With authentication enabled, GET requires ``models:list`` and POST requires ``models:write``."
+msgstr "Inviare i selettori come parametri di query per GET e campi JSON per POST. Con l’autenticazione attiva, GET richiede ``models:list`` e POST richiede ``models:write``."
+
+#: user_guide/client_api.rst:52
+msgid "Flush while idle. The default clears local prefix caches. vLLM also accepts ``cache_type`` values ``mm`` and ``encoder`` when available. Xavier can restore shared prefixes after a local reset. To include native single-pool Xavier storage, use ``scope=\"all\"`` without replica or role filters. Check ``shared_cache``. Distributed history, P/D transfers, external stores and leased pages cannot be cleared this way."
+msgstr "Svuotare la cache a motore inattivo. Per impostazione predefinita vengono svuotate le cache locali dei prefissi. Le versioni compatibili di vLLM accettano anche ``mm`` ed ``encoder`` per ``cache_type``. Xavier può ripristinare i prefissi condivisi dopo lo svuotamento locale. Per includere l’archivio nativo Xavier con un solo pool, usare ``scope=\"all\"`` senza filtri per replica o ruolo. Controllare ``shared_cache``. Sono esclusi la cronologia distribuita, i trasferimenti P/D, gli archivi esterni e le pagine riservate."
+
+#: user_guide/client_api.rst:54
+msgid "Check ``profiling`` and ``profile_options`` before starting. Configure the vLLM profiler at launch. SGLang and TRT-LLM write traces under the worker’s ``XINFERENCE_HOME/profiles``. The optional ``output_dir`` is a directory name. Use ``activities`` to select ``CPU`` or ``GPU`` and ``num_steps`` to limit iterations where supported."
+msgstr "Controllare ``profiling`` e ``profile_options`` prima di iniziare. Configurare il profiler vLLM all’avvio. SGLang e TRT-LLM salvano le tracce in ``XINFERENCE_HOME/profiles`` sul nodo di lavoro. Il campo facoltativo ``output_dir`` indica un nome di directory. Se supportato, selezionare ``CPU`` o ``GPU`` con ``activities`` e limitare le iterazioni con ``num_steps``."
+
+#: user_guide/client_api.rst:66
+msgid "Stop each replica that returned ``requires_stop=true``. TRT-LLM 1.2.1 uses the local PyExecutor when environment-based profiling is off. MPI replicas require native engine support. Profiling affects latency. For SGLang releases that require an admin key, set ``admin_api_key`` at launch."
+msgstr "Arrestare la profilazione su ogni replica che restituisce ``requires_stop=true``. TRT-LLM 1.2.1 usa il PyExecutor locale se la profilazione tramite variabili di ambiente è disattivata. Le repliche MPI richiedono il supporto nativo del motore. La profilazione influisce sulla latenza. Per le versioni di SGLang che richiedono una chiave amministrativa, impostare ``admin_api_key`` all’avvio."
+
+#: user_guide/client_api.rst:68
+msgid "SGLang records CPU operators and GPU kernels by default. Xinference disables Python stack capture and tensor shape recording to limit memory use while other replicas export their traces."
+msgstr "SGLang registra per impostazione predefinita gli operatori CPU e i kernel GPU. Per limitare l’uso della memoria durante l’esportazione delle tracce delle altre repliche, Xinference disattiva la registrazione degli stack di chiamate Python e delle dimensioni dei tensori."

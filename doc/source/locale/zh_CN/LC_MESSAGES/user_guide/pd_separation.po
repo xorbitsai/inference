@@ -883,3 +883,7 @@ msgstr ""
 "vLLM >= ``0.34.0``: TP>1, PP>1. GPU P/D 要求 TP/PP 和层划分一致，不支持 GPU 重分片。规范 CPU "
 "前缀共享可组装不同 CUDA 布局。MLX 仍使用单个 Metal worker；尚未实现 Metal 到多 rank CUDA 的 "
 "P/D。原有模型和数据类型限制仍适用。"
+
+#: user_guide/pd_separation.rst:224
+msgid "On WSL2, same-engine SGLang Xavier P/D runs its GPU transfer actor in the scheduler process on a separate event loop. This avoids importing CUDA IPC handles across local processes. Transfers between workers still use NIXL and stay on GPU."
+msgstr "在 WSL2 上，SGLang 同引擎 Xavier P/D 的 GPU 传输 Actor 使用调度器进程内的独立事件循环，避免在本机跨进程导入 CUDA IPC 句柄。工作节点之间仍通过 NIXL 在 GPU 上传输数据。"

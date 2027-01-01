@@ -394,6 +394,11 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
     support_draft_model = True
     supports_tool_controls = True
 
+    def engine_controls(self):
+        from ..engine_controls import SGLangControls
+
+        return SGLangControls(self)
+
     def supports_chat_priority(self) -> bool:
         return bool(
             (getattr(self, "_model_config", None) or {}).get(
@@ -849,6 +854,7 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
                 self._engine.shutdown()
                 self._engine = None
         finally:
+            self._control_profile_engine = None
             self._prefill_tokenizer = None
             self._gc_freeze.close()
 

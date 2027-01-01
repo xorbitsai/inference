@@ -1752,7 +1752,12 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         }
         try:
             deadline = time.monotonic() + drain_timeout
-            while self._serve_count or self.__dict__.get("_kv_releasing"):
+            control = self.__dict__.get("_engine_control_lock")
+            while (
+                self._serve_count
+                or self.__dict__.get("_kv_releasing")
+                or (control is not None and control.locked())
+            ):
                 if time.monotonic() >= deadline:
                     raise ModelReloadError(
                         "Timed out draining requests; the original engine is still running",
@@ -3364,6 +3369,16 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         if not hasattr(self._model, "get_reasoning_capabilities"):
             return {"supports_thinking_budget": False}
         return await self._call_wrapper_json(self._model.get_reasoning_capabilities)
+
+    @rpc_context
+    async def engine_control(self, operation: str, options: dict) -> dict:
+        from .engine_control import control_replica
+
+        self._require_ready()
+        target = self.__dict__.get("_serving_generation")
+        if target is not None:
+            return await target.engine_control(operation, options)
+        return await control_replica(self, operation, options)
 
     def supports_agent_cache_lifecycle(self) -> bool:
         self._require_ready()
