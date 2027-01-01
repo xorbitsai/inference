@@ -2601,6 +2601,15 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
             if not getattr(self._model, "supports_cache_salt", False):
                 raise ValueError("cache_salt is not supported by this model engine")
 
+    def _warn_ignored_params(self, args, kwargs) -> None:
+        warn = getattr(self._model, "warn_ignored_params", None)
+        if warn is not None:
+            config = dict((args[0] if args else kwargs.get("generate_config")) or {})
+            # The completions schema drops response_format, so check the raw value.
+            raw_params = kwargs.get("raw_params") or {}
+            config.setdefault("response_format", raw_params.get("response_format"))
+            warn(config)
+
     def _get_async_request_id(self, args: tuple, kwargs: dict) -> str:
         if "request_id" in kwargs:
             return str(kwargs["request_id"])
@@ -2665,6 +2674,7 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
     async def generate(self, prompt: str, *args, **kwargs):
         self._require_ready()
         self._validate_cache_salt(args, kwargs)
+        self._warn_ignored_params(args, kwargs)
         args, kwargs = self._prepare_request_priority(args, kwargs)
         start_time = time.time()
         # Directly delegate to model, let model decide how to handle (batching or not)
@@ -2742,6 +2752,7 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
             if issue:
                 raise AssistantModelUnavailableError(issue)
         self._validate_cache_salt(args, kwargs)
+        self._warn_ignored_params(args, kwargs)
         raw_params = kwargs.get("raw_params")
         args, kwargs = self._prepare_request_priority(
             args,
