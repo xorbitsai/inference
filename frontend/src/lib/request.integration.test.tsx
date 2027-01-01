@@ -125,6 +125,25 @@ async function render(locale: Locale = 'zh') {
   });
 }
 
+it('delivers successful response headers once while returning only the response body', async () => {
+  const data = { choices: [] };
+  const headers = { 'x-xinference-router-backend': 'external:fast', 'x-request-id': 'test-id' };
+  const received: string[] = [];
+  const result = await request.post(
+    '/v1/chat/completions',
+    {},
+    {
+      adapter: async (config) => ({ config, data, headers, status: 200, statusText: 'OK' }),
+      onResponseHeaders(response) {
+        assert.equal(response['x-request-id'], 'test-id');
+        received.push(response['x-xinference-router-backend']);
+      },
+    }
+  );
+  assert.deepEqual(received, ['external:fast']);
+  assert.deepEqual(result, data);
+});
+
 it('explains an IP ban in Chinese with recovery steps and remaining time', async () => {
   await render();
   await assert.rejects(request.get('/v1/models'));

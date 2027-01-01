@@ -1,6 +1,10 @@
 'use client';
 
-import { modelInstanceUrl, runningModelDetailHref } from '@/lib/model-instance-url';
+import {
+  modelInstanceUrl,
+  modelServiceHref,
+  runningModelDetailHref,
+} from '@/lib/model-instance-url';
 import { isAxiosError } from 'axios';
 import { type ReactNode, useCallback, useEffect, useMemo, useState } from 'react';
 import {
@@ -18,8 +22,6 @@ import {
   Server,
   Code,
   RefreshCw,
-  Route,
-  ExternalLink,
   SlidersHorizontal,
 } from 'lucide-react';
 import { useRouter } from 'next/navigation';
@@ -31,12 +33,7 @@ import { Button } from '@/components/ui/button';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { InfoTooltip } from '@/components/ui/tooltip';
 import { useI18n } from '@/contexts/i18n-context';
-import type {
-  ReplicaItem,
-  AddReplicaRequest,
-  ClusterInfoResponse,
-  TokenRouterRuntimeInstance,
-} from '@/types/services';
+import type { ReplicaItem, AddReplicaRequest, ClusterInfoResponse } from '@/types/services';
 import request from '@/lib/request';
 import { cn } from '@/lib/utils';
 import {
@@ -44,8 +41,7 @@ import {
   TryApiDrawer,
 } from '@/components/pages/running-model-detail/components/try-api-drawer';
 import { ReloadDialog } from '@/components/pages/running-model-detail/components/reload-dialog';
-import { isTokenRouterModel } from '@/components/pages/running-model-detail/utils';
-import { RouterStatusBadge } from '@/components/pages/token-router/router-status-badge';
+import { isVirtualModel } from '@/components/pages/running-model-detail/utils';
 import { useMenuAuth } from '@/hooks/use-menu-auth';
 import { useGlobal } from '@/contexts/global-context';
 import AddReplicaDialog from './add-replica-dialog';
@@ -57,6 +53,7 @@ import {
   useModelInstances,
   type ModelListItem,
 } from './use-model-instances';
+import { ContentItemInfo } from './content-item-info';
 import { ModelStatusBadge } from './model-status-badge';
 import { useAddReplica } from './use-add-replica';
 
@@ -81,26 +78,12 @@ const EmptyState = ({ icon, title, description, loading = false }: EmptyStatePro
     {description && <p className="mt-1 text-xs leading-5 text-muted-foreground">{description}</p>}
   </div>
 );
-interface ContentItemInfoProps {
-  title: React.ReactNode;
-  value: React.ReactNode;
-}
-
 interface AutostartSummary {
   models?: Array<{
     enabled?: boolean;
     model_uid?: string;
   }>;
 }
-
-const ContentItemInfo = ({ title, value }: ContentItemInfoProps) => {
-  return (
-    <div className="p-3 rounded-lg bg-muted/50">
-      <div className="text-xs text-muted-foreground">{title}</div>
-      <div className="font-medium mt-1.5">{value}</div>
-    </div>
-  );
-};
 
 const formatGpuMemory = (bytes: number): string => {
   const gib = bytes / 1024 ** 3;
@@ -235,28 +218,35 @@ const RunningModel = ({ modelUid }: { modelUid?: string }) => {
   const { t } = useI18n();
   const router = useRouter();
   const { clusterAuth } = useGlobal();
-  const { isAdmin, hasRouterRead, canAccessRouterPage, canWriteModels, hasModelsRead } =
-    useMenuAuth();
-  const canReadRouterRuntime = clusterAuth?.auth === false || hasRouterRead;
-  const canManageRouter = clusterAuth?.auth === false || canAccessRouterPage;
-  const { models, loading, refreshFailed, refresh: fetchModels } = useModelInstances();
+  const { isAdmin, canWriteModels, hasModelsRead } = useMenuAuth();
+  const { models, services, loading, refreshFailed, refresh: fetchModels } = useModelInstances();
+  // Old bookmarks may point at a virtual model in the former combined list.
+  const virtualSelection =
+    modelUid && services.some((item) => item.id === modelUid && isVirtualModel(item));
+  useEffect(() => {
+    if (virtualSelection && modelUid) {
+      router.replace(
+        clusterAuth?.auth === false || hasModelsRead
+          ? modelServiceHref(modelUid)
+          : '/model-services'
+      );
+    }
+  }, [clusterAuth?.auth, hasModelsRead, modelUid, router, virtualSelection]);
   const [query, setQuery] = useState('');
   const [selectedModelUid, setSelectedModelUid] = useState<string | undefined>(modelUid);
   useEffect(() => {
     setSelectedModelUid(modelUid);
   }, [modelUid]);
   const setActiveModel = (model?: ModelListItem) => setSelectedModelUid(model?.id);
-  const activeModel = models.find((model) => model.id === selectedModelUid) ?? models[0];
+  const activeModel = virtualSelection
+    ? undefined
+    : (models.find((model) => model.id === selectedModelUid) ?? models[0]);
   const clearFailedRecord = isFailedRecordOnly(activeModel);
   const launchProgress = useInstanceLaunchProgress(activeModel);
   const activeModelReady = Boolean(activeModel && isModelReady(activeModel));
   const [cancelLaunchUid, setCancelLaunchUid] = useState<string>();
   const [cancelLaunchLoading, setCancelLaunchLoading] = useState(false);
   const [replicaLogs, setReplicaLogs] = useState<Record<string, ReplicaItem[]>>({});
-  const [routerRuntimeLogs, setRouterRuntimeLogs] = useState<
-    Record<string, TokenRouterRuntimeInstance[]>
-  >({});
-  const [routerRuntimeLoadingIds, setRouterRuntimeLoadingIds] = useState<string[]>([]);
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<ModelListItem>();
   const clearingFailedRecord = isFailedRecordOnly(deleteTarget);
@@ -293,9 +283,8 @@ const RunningModel = ({ modelUid }: { modelUid?: string }) => {
     [activeModel?.model_ability]
   );
   const [clusterWorkerInfo, setClusterWorkerInfo] = useState<Map<string, number>>(new Map());
-  const activeModelIsTokenRouter = isTokenRouterModel(activeModel);
   const activeModelReplicaAddresses = useMemo(() => {
-    if (!activeModel || isTokenRouterModel(activeModel)) return [];
+    if (!activeModel) return [];
     const replicas = replicaLogs[activeModel.id];
     if (replicas && replicas.length > 0) {
       const replicaAddresses = Array.from(
@@ -311,7 +300,7 @@ const RunningModel = ({ modelUid }: { modelUid?: string }) => {
   }, [activeModel, replicaLogs]);
 
   const activeModelDeviceIndexes = useMemo<DeviceIndexAllocation>(() => {
-    if (!activeModel || isTokenRouterModel(activeModel)) {
+    if (!activeModel) {
       return { showWorkerAddresses: false, groups: [] };
     }
 
@@ -418,7 +407,6 @@ const RunningModel = ({ modelUid }: { modelUid?: string }) => {
     // Fallback: collect from all running models.
     const addresses = new Set<string>();
     for (const model of models) {
-      if (isTokenRouterModel(model)) continue;
       if (model.address) addresses.add(model.address);
       const reps = replicaLogs[model.id];
       if (reps) {
@@ -472,51 +460,22 @@ const RunningModel = ({ modelUid }: { modelUid?: string }) => {
     });
   }, []);
 
-  const fetchRouterInstances = useCallback(
-    (model: ModelListItem) => {
-      if (!canReadRouterRuntime || !model.router_uid) return;
-      setRouterRuntimeLoadingIds((prev) => (prev.includes(model.id) ? prev : [...prev, model.id]));
-      request
-        .get<TokenRouterRuntimeInstance[]>(
-          `/v1/token_routers/${encodeURIComponent(model.router_uid)}/instances`
-        )
-        .then((res) => {
-          setRouterRuntimeLogs((prev) => ({
-            ...prev,
-            [model.id]: Array.isArray(res) ? res : [],
-          }));
-        })
-        .catch(() => {
-          setRouterRuntimeLogs((prev) => ({ ...prev, [model.id]: [] }));
-        })
-        .finally(() => {
-          setRouterRuntimeLoadingIds((prev) => prev.filter((id) => id !== model.id));
-        });
-    },
-    [canReadRouterRuntime]
-  );
-
   const handleRefresh = useCallback(() => {
     fetchModels();
     fetchAutostartModels();
     fetchClusterWorkers();
-    if (activeModelIsTokenRouter && activeModel) {
-      fetchRouterInstances(activeModel);
-    } else if (activeModel?.id) {
-      fetchReplicas(activeModel.id);
-    }
+    if (activeModel?.id && activeModelReady) fetchReplicas(activeModel.id);
   }, [
     activeModel,
-    activeModelIsTokenRouter,
+    activeModelReady,
     fetchAutostartModels,
     fetchClusterWorkers,
     fetchModels,
     fetchReplicas,
-    fetchRouterInstances,
   ]);
 
   const handleDeleteModel = () => {
-    if (!deleteTarget || isTokenRouterModel(deleteTarget)) return;
+    if (!deleteTarget || isVirtualModel(deleteTarget)) return;
     setDeleteConfirmLoading(true);
     const launchId = deleteTarget.instance?.launch_id;
     const query = launchId ? `launch_id=${encodeURIComponent(launchId)}` : '';
@@ -544,7 +503,7 @@ const RunningModel = ({ modelUid }: { modelUid?: string }) => {
       });
   };
   const handleDeleteReplica = () => {
-    if (!activeModel || isTokenRouterModel(activeModel) || !deleteReplicaId) return;
+    if (!activeModel || isVirtualModel(activeModel) || !deleteReplicaId) return;
     setDeleteReplicaLoading(true);
     request
       .delete(modelInstanceUrl(activeModel.id, `/replicas/${deleteReplicaId}`))
@@ -561,7 +520,7 @@ const RunningModel = ({ modelUid }: { modelUid?: string }) => {
   };
 
   const handleAddReplica = (body: AddReplicaRequest) => {
-    if (!addReplicaModel || isTokenRouterModel(addReplicaModel)) return;
+    if (!addReplicaModel || isVirtualModel(addReplicaModel)) return;
     void addReplica.submit(addReplicaModel.id, body);
   };
 
@@ -632,17 +591,9 @@ const RunningModel = ({ modelUid }: { modelUid?: string }) => {
           <div className="text-muted-foreground text-xs truncate">
             {model.model_name || model.router_uid || '-'}
           </div>
-          {!isTokenRouterModel(model) && (
-            <ModelStatusBadge status={model.instance?.status || 'READY'} />
-          )}
+          <ModelStatusBadge status={model.instance?.status || 'READY'} />
         </div>
-        {isTokenRouterModel(model) ? (
-          <div className="flex shrink-0 flex-col items-end gap-1.5">
-            <span className="flex items-center gap-1 rounded-full border border-primary/20 bg-primary/5 px-3 py-1 text-xs font-medium text-primary">
-              Token Router
-            </span>
-          </div>
-        ) : model.model_type ? (
+        {model.model_type ? (
           <span className="shrink-0 rounded-full border border-primary/20 bg-primary/5 text-primary px-3 py-1 text-xs font-medium text-muted-foreground">
             {model.model_type}
           </span>
@@ -660,13 +611,9 @@ const RunningModel = ({ modelUid }: { modelUid?: string }) => {
         />
       );
     }
-    const tokenRouterModel = isTokenRouterModel(activeModel);
-    const isAutostart = !tokenRouterModel && autostartModelIds.includes(activeModel.id);
+    const isAutostart = autostartModelIds.includes(activeModel.id);
     const isAutostartBusy = autostartBusyIds.includes(activeModel.id);
-    const routerInstances = routerRuntimeLogs[activeModel.id] || [];
-    const routerInstancesLoading = routerRuntimeLoadingIds.includes(activeModel.id);
     const canReconfigure =
-      !tokenRouterModel &&
       activeModelReady &&
       ['vllm', 'sglang'].includes((activeModel.model_engine || '').toLowerCase()) &&
       activeModel.model_type === 'LLM' &&
@@ -678,9 +625,7 @@ const RunningModel = ({ modelUid }: { modelUid?: string }) => {
           <div className="flex-1 min-w-0">
             <h4 className="mb-1 font-semibold truncate">{activeModel?.id}</h4>
             <div className="text-muted-foreground text-xs truncate">{activeModel?.model_name}</div>
-            {!tokenRouterModel && (
-              <ModelStatusBadge status={activeModel.instance?.status || 'READY'} />
-            )}
+            <ModelStatusBadge status={activeModel.instance?.status || 'READY'} />
           </div>
           <div className="flex flex-wrap items-center justify-end gap-2">
             {canReconfigure && (
@@ -768,24 +713,11 @@ const RunningModel = ({ modelUid }: { modelUid?: string }) => {
                   <Ban />
                 </Button>
               )}
-            {tokenRouterModel && canManageRouter ? (
-              <InfoTooltip content={t('runningModels.manageTokenRouter')}>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="icon"
-                  onClick={() => router.push('/token-router')}
-                  className="h-8 text-muted-foreground"
-                >
-                  <ExternalLink />
-                </Button>
-              </InfoTooltip>
-            ) : !tokenRouterModel &&
-              (clusterAuth?.auth === false || canWriteModels) &&
-              (activeModel.instance?.can_cancel_launch
-                ? Boolean(activeModel.instance.launch_id)
-                : (activeModel.runtimeAvailable || activeModel.instance?.status === 'ERROR') &&
-                  !isModelLaunching(activeModel)) ? (
+            {(clusterAuth?.auth === false || canWriteModels) &&
+            (activeModel.instance?.can_cancel_launch
+              ? Boolean(activeModel.instance.launch_id)
+              : (activeModel.runtimeAvailable || activeModel.instance?.status === 'ERROR') &&
+                !isModelLaunching(activeModel)) ? (
               <Button
                 type="button"
                 variant="outline"
@@ -807,381 +739,198 @@ const RunningModel = ({ modelUid }: { modelUid?: string }) => {
             ) : null}
           </div>
         </div>
-        {tokenRouterModel ? (
-          <div className="p-6 space-y-4 overflow-y-auto">
-            <h3 className="font-medium">{t('runningModels.virtualModelInfo')}</h3>
-            <div className="grid grid-cols-2 gap-4">
-              <ContentItemInfo
-                title={t('runningModels.modelType')}
-                value={activeModel.model_type || '-'}
-              />
-              <ContentItemInfo
-                title={t('runningModels.modelEngine')}
-                value={activeModel.model_engine || 'token_router'}
-              />
-              <ContentItemInfo title={t('runningModels.modelKind')} value="Virtual" />
-              <ContentItemInfo
-                title={t('runningModels.virtualModelType')}
-                value={activeModel.virtual_model_type || 'token_router'}
-              />
-              <ContentItemInfo
-                title={t('runningModels.modelAbility')}
-                value={(activeModel.model_ability || []).join(', ') || 'chat'}
-              />
-              <ContentItemInfo
-                title={t('runningModels.routerUid')}
-                value={activeModel.router_uid || '-'}
-              />
-              <ContentItemInfo
-                title={t('runningModels.routerStatus')}
-                value={
-                  activeModel.router_status ? (
-                    <RouterStatusBadge status={activeModel.router_status} />
-                  ) : (
-                    '-'
-                  )
-                }
-              />
-              <ContentItemInfo
-                title={t('runningModels.routeProfile')}
-                value={activeModel.route_profile || '-'}
-              />
-              <ContentItemInfo
-                title={t('runningModels.managementMode')}
-                value={activeModel.deployment?.management_mode || '-'}
-              />
-              <ContentItemInfo
-                title={t('runningModels.backendCount')}
-                value={activeModel.backend_count ?? 0}
-              />
-            </div>
+        <div className="p-6 space-y-3 overflow-y-auto">
+          {activeModel.instance?.status === 'ERROR' && (
+            <p
+              role="alert"
+              className="rounded-lg border border-destructive/30 bg-destructive/10 p-4 text-sm text-destructive"
+            >
+              {t('runningModels.launchFailed')}
+            </p>
+          )}
+          {(isModelLaunching(activeModel) || !activeModelReady) && activeModel.instance && (
+            <ReplicaLaunchProgress
+              replicaStatuses={activeModel.instance.replica_statuses || []}
+              progressDetails={launchProgress}
+              constrainHeight={false}
+            />
+          )}
+          {activeModel.runtimeAvailable && (
+            <>
+              <h3 className="font-medium">{t('runningModels.baseInfo')}</h3>
+              <div className="grid grid-cols-2 gap-4">
+                <ContentItemInfo
+                  title={t('runningModels.modelType')}
+                  value={activeModel.model_type || '-'}
+                />
+                {'model_engine' in activeModel && (
+                  <ContentItemInfo
+                    title={t('runningModels.modelEngine')}
+                    value={activeModel.model_engine || '-'}
+                  />
+                )}
+                <ContentItemInfo
+                  title={t('runningModels.modelFormat')}
+                  value={activeModel.model_format || '-'}
+                />
+                {'model_size_in_billions' in activeModel && (
+                  <ContentItemInfo
+                    title={t('runningModels.modelSize')}
+                    value={activeModel.model_size_in_billions ?? '-'}
+                  />
+                )}
 
-            <h3 className="font-medium">{t('runningModels.routerRuntimeSummary')}</h3>
-            <div className="grid grid-cols-2 gap-4 lg:grid-cols-3">
-              <ContentItemInfo
-                title={t('runningModels.runtimeInstances')}
-                value={activeModel.runtime_instances ?? 0}
-              />
-              <ContentItemInfo
-                title={t('runningModels.onlineInstances')}
-                value={activeModel.online_instances ?? 0}
-              />
-              <ContentItemInfo
-                title={t('runningModels.readyInstances')}
-                value={activeModel.ready_instances ?? 0}
-              />
-              <ContentItemInfo
-                title={t('runningModels.desiredReplicas')}
-                value={activeModel.deployment?.desired_replicas ?? '-'}
-              />
-              <ContentItemInfo
-                title={t('runningModels.readyReplicas')}
-                value={activeModel.deployment?.ready_replicas ?? 0}
-              />
-              <ContentItemInfo
-                title={t('runningModels.pendingReplicas')}
-                value={activeModel.deployment?.pending_replicas ?? 0}
-              />
-            </div>
-
-            <div className="flex items-center justify-between gap-3">
-              <h3 className="font-medium">{t('runningModels.routerRuntimeInstances')}</h3>
-              {canManageRouter && (
-                <Button variant="outline" size="sm" onClick={() => router.push('/token-router')}>
-                  <ExternalLink className="mr-1 size-3.5" />
-                  {t('runningModels.manageTokenRouter')}
-                </Button>
-              )}
-            </div>
-            {!canReadRouterRuntime ? (
-              <div className="rounded-lg border border-dashed p-4 text-sm text-muted-foreground">
-                {t('runningModels.routerRuntimePermissionRequired')}
+                <ContentItemInfo
+                  title={t('runningModels.quantization')}
+                  value={activeModel.quantization || '-'}
+                />
               </div>
-            ) : routerInstancesLoading ? (
-              <div className="flex items-center gap-2 rounded-lg border p-4 text-sm text-muted-foreground">
-                <Loader2 className="size-4 animate-spin" />
-                {t('runningModels.loadingRouterRuntimeInstances')}
-              </div>
-            ) : routerInstances.length === 0 ? (
-              <div className="rounded-lg border border-dashed p-4 text-sm text-muted-foreground">
-                {t('runningModels.noRouterRuntimeInstances')}
-              </div>
-            ) : (
-              <div className="space-y-3">
-                {routerInstances.map((instance) => (
-                  <div key={instance.instance_id} className="rounded-lg border p-3">
-                    <div className="flex items-center justify-between gap-3">
-                      <div className="flex min-w-0 items-center gap-2">
-                        <Route className="size-4 shrink-0 text-muted-foreground" />
-                        <div className="min-w-0">
+              <h3 className="font-medium">{t('runningModels.resources')}</h3>
+              <div className="grid grid-cols-2 gap-4">
+                <ContentItemInfo
+                  title={t('runningModels.replicaAddress')}
+                  value={
+                    activeModelReplicaAddresses.length > 0 ? (
+                      <div className="flex flex-col gap-0.5 text-xs font-mono">
+                        {activeModelReplicaAddresses.map((address) => (
+                          <span key={address}>{address}</span>
+                        ))}
+                      </div>
+                    ) : (
+                      '-'
+                    )
+                  }
+                />
+                <ContentItemInfo
+                  title={t('runningModels.deviceIndexes')}
+                  value={
+                    activeModelDeviceIndexes.groups.length > 0 ? (
+                      <div className="flex flex-col gap-1.5 text-xs">
+                        {activeModelDeviceIndexes.groups.map((group, groupIndex) => (
                           <div
-                            className="truncate font-mono text-sm"
-                            title={
-                              instance.node_address || instance.node_id || instance.endpoint || '-'
-                            }
+                            key={group.workerAddress || `device-group-${groupIndex}`}
+                            className="flex min-w-0 flex-wrap items-center gap-1"
                           >
-                            {instance.node_address || instance.node_id || instance.endpoint || '-'}
+                            {activeModelDeviceIndexes.showWorkerAddresses && (
+                              <span className="mr-1 break-all font-mono text-muted-foreground">
+                                {group.workerAddress || '-'}
+                              </span>
+                            )}
+                            {group.devices.length > 0 ? (
+                              group.devices.map((device) => (
+                                <span
+                                  key={`${group.workerAddress}-${device}`}
+                                  className="flex items-center gap-1 whitespace-nowrap rounded-full border border-primary/20 bg-primary/5 px-1 py-0.5 text-primary"
+                                >
+                                  <Cpu className="size-3" />
+                                  {device}
+                                </span>
+                              ))
+                            ) : (
+                              <span className="text-muted-foreground">-</span>
+                            )}
                           </div>
-                          <div
-                            className="truncate text-xs text-muted-foreground"
-                            title={instance.instance_id}
-                          >
-                            {t('runningModels.runtimeInstanceId')}: {instance.instance_id}
-                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      '-'
+                    )
+                  }
+                />
+                <ContentItemInfo
+                  title={t('runningModels.gpuMemory')}
+                  value={
+                    activeModel?.gpu_memory && Object.keys(activeModel.gpu_memory).length > 0 ? (
+                      <div className="flex flex-col gap-0.5 text-xs">
+                        {Object.keys(activeModel.gpu_memory)
+                          .sort()
+                          .map((workerAddress, _, workers) => {
+                            const perGpu = activeModel.gpu_memory![workerAddress];
+                            const multiWorker = workers.length > 1;
+                            return Object.keys(perGpu)
+                              .map((k) => [Number(k), perGpu[k]] as [number, number])
+                              .sort((a, b) => a[0] - b[0])
+                              .map(([gpuIdx, bytes]) => (
+                                <span key={`${workerAddress}-${gpuIdx}`}>
+                                  {multiWorker ? `${workerAddress} · ` : ''}
+                                  GPU {gpuIdx}: {formatGpuMemory(bytes)}
+                                </span>
+                              ));
+                          })}
+                      </div>
+                    ) : (
+                      '-'
+                    )
+                  }
+                />
+              </div>
+              <div className="flex items-center justify-between">
+                <h3 className="font-medium">{t('runningModels.replicaDetail')}</h3>
+                {activeModelReady && (
+                  <Button variant="outline" size="sm" onClick={openAddReplica}>
+                    <Plus className="size-3.5 mr-1" />
+                    {t('runningModels.addReplica')}
+                  </Button>
+                )}
+              </div>
+              {activeModelReady &&
+                (replicaLogs?.[activeModel.id] || []).map((replica) => (
+                  <div key={replica.replica_model_uid} className="p-3 rounded-lg border">
+                    <div className="flex items-center justify-between">
+                      <div className="flex items-center gap-2">
+                        <Server size={16} className="text-muted-foreground" />
+                        <span className="font-mono">{replica.replica_model_uid}</span>
+                        <div
+                          className={cn(
+                            'rounded-md border px-2 py-1 text-xs font-medium leading-none',
+                            replica.status === 'READY'
+                              ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300'
+                              : replica.status === 'ERROR'
+                                ? 'border-red-200 bg-red-50 text-red-700 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-300'
+                                : 'border-border bg-muted/40 text-muted-foreground'
+                          )}
+                        >
+                          {replica.status}
                         </div>
                       </div>
-                      <RouterStatusBadge
-                        status={instance.status || (instance.online ? 'ready' : 'offline')}
-                      />
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        className="shrink-0 h-8 w-8 rounded-full text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                        onClick={() => setDeleteReplicaId(String(replica.replica_id))}
+                      >
+                        <Trash2 />
+                      </Button>
                     </div>
-                    <div className="mt-2 grid gap-1 text-xs text-muted-foreground sm:grid-cols-2">
-                      <span>
-                        {t('runningModels.runtimeNodeAddress')}:{' '}
-                        {instance.node_address || instance.node_id || instance.endpoint || '-'}
-                      </span>
-                      <span>
-                        {t('runningModels.runtimeNode')}: {instance.node_id || '-'}
-                      </span>
-                      <span>
-                        {t('runningModels.runtimeOnline')}: {instance.online ? 'Yes' : 'No'}
-                      </span>
-                      <span>
-                        {t('runningModels.runtimeRevision')}: {instance.acked_revision ?? '-'}
-                      </span>
-                      <span>
-                        {t('runningModels.runtimeHeartbeatAge')}
-                        {': '}
-                        {Number.isFinite(instance.heartbeat_age_seconds)
-                          ? `${instance.heartbeat_age_seconds.toFixed(1)}s`
-                          : '-'}
-                      </span>
-                    </div>
-                    {instance.config_error && (
-                      <div className="mt-2 rounded-md bg-destructive/10 px-2 py-1 text-xs text-destructive">
-                        {instance.config_error}
-                      </div>
+                    <p className="text-xs text-muted-foreground mt-2">
+                      {t('runningModels.workerAddress')}: {replica.worker_address}
+                    </p>
+                    {replica.replica_uid && (
+                      <p className="text-xs text-muted-foreground">
+                        {t('launchModel.replicaUid')}: {replica.replica_uid}
+                      </p>
+                    )}
+                    <p className="text-xs text-muted-foreground">
+                      {t('runningModels.deviceIndexes')}: {formatReplicaDeviceIndexes(replica)}
+                    </p>
+                    {replica.error_message && (
+                      <p className="mt-2 whitespace-pre-wrap break-words text-xs text-destructive">
+                        {replica.error_message}
+                      </p>
                     )}
                   </div>
                 ))}
-              </div>
-            )}
-          </div>
-        ) : (
-          <div className="p-6 space-y-3 overflow-y-auto">
-            {activeModel.instance?.status === 'ERROR' && (
-              <p
-                role="alert"
-                className="rounded-lg border border-destructive/30 bg-destructive/10 p-4 text-sm text-destructive"
-              >
-                {t('runningModels.launchFailed')}
-              </p>
-            )}
-            {(isModelLaunching(activeModel) || !activeModelReady) && activeModel.instance && (
-              <ReplicaLaunchProgress
-                replicaStatuses={activeModel.instance.replica_statuses || []}
-                progressDetails={launchProgress}
-                constrainHeight={false}
-              />
-            )}
-            {activeModel.runtimeAvailable && (
-              <>
-                <h3 className="font-medium">{t('runningModels.baseInfo')}</h3>
-                <div className="grid grid-cols-2 gap-4">
-                  <ContentItemInfo
-                    title={t('runningModels.modelType')}
-                    value={activeModel.model_type || '-'}
-                  />
-                  {'model_engine' in activeModel && (
-                    <ContentItemInfo
-                      title={t('runningModels.modelEngine')}
-                      value={activeModel.model_engine || '-'}
-                    />
-                  )}
-                  <ContentItemInfo
-                    title={t('runningModels.modelFormat')}
-                    value={activeModel.model_format || '-'}
-                  />
-                  {'model_size_in_billions' in activeModel && (
-                    <ContentItemInfo
-                      title={t('runningModels.modelSize')}
-                      value={activeModel.model_size_in_billions ?? '-'}
-                    />
-                  )}
-
-                  <ContentItemInfo
-                    title={t('runningModels.quantization')}
-                    value={activeModel.quantization || '-'}
-                  />
-                </div>
-                <h3 className="font-medium">{t('runningModels.resources')}</h3>
-                <div className="grid grid-cols-2 gap-4">
-                  <ContentItemInfo
-                    title={t('runningModels.replicaAddress')}
-                    value={
-                      activeModelReplicaAddresses.length > 0 ? (
-                        <div className="flex flex-col gap-0.5 text-xs font-mono">
-                          {activeModelReplicaAddresses.map((address) => (
-                            <span key={address}>{address}</span>
-                          ))}
-                        </div>
-                      ) : (
-                        '-'
-                      )
-                    }
-                  />
-                  <ContentItemInfo
-                    title={t('runningModels.deviceIndexes')}
-                    value={
-                      activeModelDeviceIndexes.groups.length > 0 ? (
-                        <div className="flex flex-col gap-1.5 text-xs">
-                          {activeModelDeviceIndexes.groups.map((group, groupIndex) => (
-                            <div
-                              key={group.workerAddress || `device-group-${groupIndex}`}
-                              className="flex min-w-0 flex-wrap items-center gap-1"
-                            >
-                              {activeModelDeviceIndexes.showWorkerAddresses && (
-                                <span className="mr-1 break-all font-mono text-muted-foreground">
-                                  {group.workerAddress || '-'}
-                                </span>
-                              )}
-                              {group.devices.length > 0 ? (
-                                group.devices.map((device) => (
-                                  <span
-                                    key={`${group.workerAddress}-${device}`}
-                                    className="flex items-center gap-1 whitespace-nowrap rounded-full border border-primary/20 bg-primary/5 px-1 py-0.5 text-primary"
-                                  >
-                                    <Cpu className="size-3" />
-                                    {device}
-                                  </span>
-                                ))
-                              ) : (
-                                <span className="text-muted-foreground">-</span>
-                              )}
-                            </div>
-                          ))}
-                        </div>
-                      ) : (
-                        '-'
-                      )
-                    }
-                  />
-                  <ContentItemInfo
-                    title={t('runningModels.gpuMemory')}
-                    value={
-                      activeModel?.gpu_memory && Object.keys(activeModel.gpu_memory).length > 0 ? (
-                        <div className="flex flex-col gap-0.5 text-xs">
-                          {Object.keys(activeModel.gpu_memory)
-                            .sort()
-                            .map((workerAddress, _, workers) => {
-                              const perGpu = activeModel.gpu_memory![workerAddress];
-                              const multiWorker = workers.length > 1;
-                              return Object.keys(perGpu)
-                                .map((k) => [Number(k), perGpu[k]] as [number, number])
-                                .sort((a, b) => a[0] - b[0])
-                                .map(([gpuIdx, bytes]) => (
-                                  <span key={`${workerAddress}-${gpuIdx}`}>
-                                    {multiWorker ? `${workerAddress} · ` : ''}
-                                    GPU {gpuIdx}: {formatGpuMemory(bytes)}
-                                  </span>
-                                ));
-                            })}
-                        </div>
-                      ) : (
-                        '-'
-                      )
-                    }
-                  />
-                </div>
-                <div className="flex items-center justify-between">
-                  <h3 className="font-medium">{t('runningModels.replicaDetail')}</h3>
-                  {activeModelReady && (
-                    <Button variant="outline" size="sm" onClick={openAddReplica}>
-                      <Plus className="size-3.5 mr-1" />
-                      {t('runningModels.addReplica')}
-                    </Button>
-                  )}
-                </div>
-                {activeModelReady &&
-                  (replicaLogs?.[activeModel.id] || []).map((replica) => (
-                    <div key={replica.replica_model_uid} className="p-3 rounded-lg border">
-                      <div className="flex items-center justify-between">
-                        <div className="flex items-center gap-2">
-                          <Server size={16} className="text-muted-foreground" />
-                          <span className="font-mono">{replica.replica_model_uid}</span>
-                          <div
-                            className={cn(
-                              'rounded-md border px-2 py-1 text-xs font-medium leading-none',
-                              replica.status === 'READY'
-                                ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300'
-                                : replica.status === 'ERROR'
-                                  ? 'border-red-200 bg-red-50 text-red-700 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-300'
-                                  : 'border-border bg-muted/40 text-muted-foreground'
-                            )}
-                          >
-                            {replica.status}
-                          </div>
-                        </div>
-                        <Button
-                          variant="ghost"
-                          size="icon"
-                          className="shrink-0 h-8 w-8 rounded-full text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
-                          onClick={() => setDeleteReplicaId(String(replica.replica_id))}
-                        >
-                          <Trash2 />
-                        </Button>
-                      </div>
-                      <p className="text-xs text-muted-foreground mt-2">
-                        {t('runningModels.workerAddress')}: {replica.worker_address}
-                      </p>
-                      {replica.replica_uid && (
-                        <p className="text-xs text-muted-foreground">
-                          {t('launchModel.replicaUid')}: {replica.replica_uid}
-                        </p>
-                      )}
-                      <p className="text-xs text-muted-foreground">
-                        {t('runningModels.deviceIndexes')}: {formatReplicaDeviceIndexes(replica)}
-                      </p>
-                      {replica.error_message && (
-                        <p className="mt-2 whitespace-pre-wrap break-words text-xs text-destructive">
-                          {replica.error_message}
-                        </p>
-                      )}
-                    </div>
-                  ))}
-              </>
-            )}
-          </div>
-        )}
+            </>
+          )}
+        </div>
       </>
     );
   };
   useEffect(() => {
-    if (!activeModel) return;
-
-    if (isTokenRouterModel(activeModel)) {
-      if (
-        canReadRouterRuntime &&
-        !routerRuntimeLogs[activeModel.id] &&
-        !routerRuntimeLoadingIds.includes(activeModel.id)
-      ) {
-        fetchRouterInstances(activeModel);
-      }
-      return;
-    }
-
-    if (activeModelReady && !replicaLogs[activeModel.id]) {
+    if (activeModel && activeModelReady && !replicaLogs[activeModel.id]) {
       fetchReplicas(activeModel.id);
     }
-  }, [
-    activeModel,
-    activeModelReady,
-    canReadRouterRuntime,
-    fetchReplicas,
-    fetchRouterInstances,
-    replicaLogs,
-    routerRuntimeLoadingIds,
-    routerRuntimeLogs,
-  ]);
+  }, [activeModel, activeModelReady, fetchReplicas, replicaLogs]);
   useEffect(() => {
     fetchAutostartModels();
     fetchClusterWorkers();

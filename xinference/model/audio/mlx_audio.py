@@ -490,7 +490,7 @@ class MLXAudioTTSModel(MLXModelThreadMixin):
                 generate_kwargs["instruct"] = instruct
             if prompt_audio_path:
                 if not prompt_text:
-                    raise ValueError(
+                    raise InvalidModelRequestError(
                         "prompt_text is required when prompt_speech is provided"
                     )
                 generate_kwargs["ref_audio"] = prompt_audio_path
@@ -527,7 +527,7 @@ class MLXAudioTTSModel(MLXModelThreadMixin):
                 prompt_text = str(prompt_text).strip()
             ref_audio = prompt_audio_path or reference_audio_path
             if ref_audio and not prompt_text:
-                raise ValueError(
+                raise InvalidModelRequestError(
                     "Breeze-TTS-2 requires the reference audio transcript in "
                     "`prompt_text` when reference audio is provided."
                 )
@@ -629,17 +629,19 @@ class MLXAudioTTSModel(MLXModelThreadMixin):
         assert self._model is not None
         if self._model_spec.model_name.endswith("CustomVoice"):
             if not voice:
-                raise ValueError("CustomVoice model requires 'voice' (speaker name)")
+                raise InvalidModelRequestError(
+                    "CustomVoice model requires 'voice' (speaker name)"
+                )
             # This native method only reads immutable speaker metadata.
             speakers = self._model.get_supported_speakers()
             if voice.lower() not in [speaker.lower() for speaker in speakers]:
-                raise ValueError(
+                raise InvalidModelRequestError(
                     f"Speaker '{voice}' not supported. Available: {speakers}"
                 )
         elif self._model_spec.model_name.endswith("VoiceDesign") and not kwargs.get(
             "instruct"
         ):
-            raise ValueError(
+            raise InvalidModelRequestError(
                 "VoiceDesign model requires 'instruct' to describe the voice"
             )
 
@@ -668,7 +670,7 @@ class MLXAudioTTSModel(MLXModelThreadMixin):
                 self.speech, input, voice, response_format, speed, stream, **kwargs
             )
         if stream:
-            raise RuntimeError(
+            raise InvalidModelRequestError(
                 "Streaming mlx-audio output is not yet supported by Xinference"
             )
         return await self._batcher.submit(
@@ -810,7 +812,7 @@ class MLXAudioTTSModel(MLXModelThreadMixin):
 
         assert self._model is not None
         if stream:
-            raise RuntimeError(
+            raise InvalidModelRequestError(
                 "Streaming mlx-audio output is not yet supported by Xinference"
             )
 

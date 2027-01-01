@@ -27,6 +27,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from contextvars import copy_context
 from dataclasses import replace
+from types import AsyncGeneratorType
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -215,9 +216,15 @@ async def _await_owned_task(
 
 
 class _RealtimeFileStream:
-    def __init__(self, raw, request_id: Optional[str]):
+    def __init__(
+        self,
+        raw,
+        request_id: Optional[str],
+        execution_handle: Optional[str] = None,
+    ):
         self.raw = raw
         self.request_id = request_id
+        self.execution_handle = execution_handle
         self.entry_task = asyncio.current_task()
         self.finish: Optional[Callable[[bool, float], None]] = None
         self.cancelled = threading.Event()
@@ -228,6 +235,7 @@ class _RequestStream:
     def __init__(self, stream, release: Callable[[], None]):
         self.stream = stream
         self.release = release
+        self.execution_handle: Optional[str] = None
         self.entry_task = asyncio.current_task()
         self.finish: Optional[Callable[[bool, float], None]] = None
         self.task: Optional[asyncio.Task] = None
@@ -301,6 +309,24 @@ def _count_replica_work(
     return model._serve_count + realtime_count + reserved + forwarded
 
 
+def _priority_request_id(kwargs):
+    return kwargs.get("_priority_request_id") or kwargs.get("request_id")
+
+
+def _current_kv_request(model, request_id):
+    if request_id is None:
+        return None
+    kv_requests = getattr(model, "_kv_requests", None)
+    if kv_requests is None:
+        return None
+    return kv_requests.get(request_id)
+
+
+def _raise_if_kv_request_cancelled(request_id, kv_request):
+    if kv_request is not None and kv_request.cancelled:
+        raise RequestIdConflictError(f"The request has been aborted: {request_id}")
+
+
 async def _admit_request(self, kwargs, keep_chat_reservation):
     if self.__dict__.get("_replica_draining", False):
         raise ModelNotReadyError("Model replica is draining")
@@ -333,6 +359,8 @@ async def _admit_request(self, kwargs, keep_chat_reservation):
         if preflight_reservation_id is not None:
             self._chat_preflight_reservations.add(preflight_reservation_id)
         return preflight_reservation_id
+    request_id = _priority_request_id(kwargs)
+    kv_request = _current_kv_request(self, request_id)
     await self.record_metrics(
         "model_request_total",
         "add",
@@ -343,6 +371,7 @@ async def _admit_request(self, kwargs, keep_chat_reservation):
         "add",
         {"labels": self._metrics_labels, "value": 1},
     )
+    _raise_if_kv_request_cancelled(request_id, kv_request)
     error = (
         RequestQueueFullError
         if self.__dict__.get("_replica_concurrency") is not None
@@ -455,11 +484,17 @@ def request_limit(fn=None, *, keep_chat_reservation=False):
     operation = inspect.unwrap(fn).__name__
 
     async def serve_request(self, *args, **kwargs):
+        request_id = _priority_request_id(kwargs)
+        kv_request = _current_kv_request(self, request_id)
+        waited_for_reload = False
         if getattr(self, "_model_state", None) == "reloading":
             admission = self.__dict__.get("_reload_admission")
             if admission is None:
                 raise ModelNotReadyError("Model is reloading")
             await admission.wait()
+            waited_for_reload = True
+        _raise_if_kv_request_cancelled(request_id, kv_request)
+        if waited_for_reload:
             self._require_ready()
         logger.debug(
             f"Request {fn.__name__}, current serve request count: {self._serve_count}, request limit: {self._request_limits} for the model {self.model_uid()}"
@@ -548,11 +583,16 @@ def request_limit(fn=None, *, keep_chat_reservation=False):
                     "set",
                     {"labels": self._metrics_labels, "value": self._serve_count},
                 )
+                request_id = _priority_request_id(kwargs)
+                _raise_if_kv_request_cancelled(
+                    request_id, _current_kv_request(self, request_id)
+                )
                 if serial is None:
                     ret = await fn(self, *args, **kwargs)
                 else:
-                    request_id = kwargs.get("request_id")
-                    self._add_running_task(request_id)
+                    self._add_running_task(
+                        request_id, kwargs.get("inference_execution_handle")
+                    )
                     try:
                         async with serial:
                             ret = await fn(self, *args, **kwargs)
@@ -725,6 +765,26 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
     _realtime_runtime: Optional["RealtimeRuntime"]
     _model_state: str
     _publishes_scheduler_metrics = True
+
+    async def _target_supports_execution_handle(self, target) -> bool:
+        try:
+            supports = getattr(target, "supports_execution_handle", None)
+            if not callable(supports):
+                logger.warning("Execution handle capability probe unavailable")
+                return False
+            result = supports()
+            if inspect.isawaitable(result):
+                result = await xo.wait_for(result, timeout=1.0)
+        except asyncio.TimeoutError:
+            logger.warning("Execution handle capability probe timed out")
+            return False
+        except Exception:
+            logger.warning("Execution handle capability probe failed", exc_info=True)
+            return False
+        if result is True:
+            return True
+        logger.warning("Execution handle capability was not confirmed")
+        return False
 
     async def __pre_destroy__(self):
         await ModelActor._stop_scheduler_metrics(self)
@@ -980,6 +1040,10 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
             from ..model.llm.trt_llm.core import TRTLLMModel
 
             cast(TRTLLMModel, self._model).set_xavier_config(xavier_config)
+        elif xavier_config and _is_backend(self._model, "llm.mlx.core", "MLXModel"):
+            from ..model.llm.mlx.core import MLXModel
+
+            cast(MLXModel, self._model).set_xavier_config(xavier_config)
 
         if "_engine_load_reporter" in self.__dict__:
             self._engine_load_reporter.enable_engine_load_reporting()
@@ -1042,33 +1106,42 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         if finish is not None:
             finish(False, time.monotonic() if end_time is None else end_time)
 
+    async def _advance_async_stream(
+        self,
+        generator_uid: str,
+        generator: AsyncGeneratorType,
+        stream: Optional[_RequestStream],
+    ) -> Any:
+        # Check inside the read task, with no scheduling gap before anext.
+        # An explicit abort may have started aclose while this read was queued.
+        if stream is not None and stream.cancelled and generator.ag_running:
+            await stream.done.wait()
+        try:
+            return await anext(generator)
+        except StopAsyncIteration:
+            await self.__xoscar_destroy_generator__(generator_uid)
+            raise Exception("StopIteration") from None
+        except Exception as exc:
+            if not isinstance(exc, PrefillRedirect):
+                logger.exception("Failed to read generator %s", generator_uid)
+            await self.__xoscar_destroy_generator__(generator_uid)
+            raise
+
     async def __xoscar_next__(self, generator_uid: str):
         stream = self._get_request_stream(generator_uid)
+        generator = self._generators.get(generator_uid)
+        on_cancel = functools.partial(self._stop_stream_metrics, generator_uid)
         if (
             not getattr(self._model, "realtime_native_async", False)
             and self.__dict__.get("_request_priority_scheduler") is None
             and stream is None
         ):
-            generator = self._generators.get(generator_uid)
             if inspect.isasyncgen(generator):
                 # Bind the read before a concurrent destroy can drop the UID.
-                # Match Xoscar's async read task, cleanup and EOF signal.
-                async def advance_async():
-                    return await anext(generator)
-
-                try:
-                    return await _StreamRead(
-                        advance_async(),
-                        functools.partial(self._stop_stream_metrics, generator_uid),
-                    )
-                except StopAsyncIteration:
-                    await self.__xoscar_destroy_generator__(generator_uid)
-                    raise Exception("StopIteration") from None
-                except Exception as exc:
-                    if not isinstance(exc, PrefillRedirect):
-                        logger.exception("Failed to read generator %s", generator_uid)
-                    await self.__xoscar_destroy_generator__(generator_uid)
-                    raise
+                return await _StreamRead(
+                    self._advance_async_stream(generator_uid, generator, stream),
+                    on_cancel,
+                )
             try:
                 return await super().__xoscar_next__(generator_uid)
             except asyncio.CancelledError:
@@ -1078,8 +1151,10 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
             raise RuntimeError("Concurrent reads of one model stream")
 
         sync = stream is not None and inspect.isgenerator(stream.stream)
-        on_cancel = functools.partial(self._stop_stream_metrics, generator_uid)
-        advance = super().__xoscar_next__(generator_uid)
+        if stream is not None and inspect.isasyncgen(generator):
+            advance = self._advance_async_stream(generator_uid, generator, stream)
+        else:
+            advance = super().__xoscar_next__(generator_uid)
         task = asyncio.create_task(advance) if sync else _StreamRead(advance, on_cancel)
         self._native_stream_next[generator_uid] = task
         try:
@@ -1124,7 +1199,10 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                 return
             try:
                 if inspect.isasyncgen(generator):
-                    await generator.aclose()
+                    if stream is not None and stream.aborting and generator.ag_running:
+                        await stream.done.wait()
+                    else:
+                        await generator.aclose()
                 elif stream is not None and inspect.isgenerator(generator):
                     await asyncio.to_thread(generator.close)
             finally:
@@ -1310,6 +1388,12 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
 
     def is_sglang_backend(self) -> bool:
         return _is_backend(self._model, "llm.sglang.core", "SGLANGModel")
+
+    def check_lora_name(self, lora_name: str) -> None:
+        """Let the API reject an unknown LoRA before it queues the request."""
+        check = getattr(self._model, "check_lora_name", None)
+        if check is not None:
+            check(lora_name)
 
     def get_limit_mm_per_prompt(self) -> Optional[Dict[str, int]]:
         from ..model.llm.vllm.core import VLLMModel
@@ -2080,7 +2164,9 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
 
     def _queue_realtime_file_stream(self, output_type: str, raw, request_id):
         diagnostics = inference_diagnostics.current_chat.get()
-        lease = _RealtimeFileStream(raw, request_id)
+        lease = _RealtimeFileStream(
+            raw, request_id, self._request_handles.get(request_id)
+        )
         stop = object()
         stream_out: Union[queue.Queue, asyncio.Queue]
         if _is_sync_stream(raw):
@@ -2163,6 +2249,7 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         request_id = kwargs.pop("_priority_request_id", None) or kwargs.get(
             "request_id"
         )
+        execution_handle = kwargs.pop("inference_execution_handle", None)
         streams = self.__dict__.setdefault("_request_streams", {})
         task = None if request_id is None else self._running_tasks.get(request_id)
         if (
@@ -2181,7 +2268,7 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
             "_serialized_replica_admission" not in self.__dict__
             or task is not asyncio.current_task()
         ):
-            self._add_running_task(request_id)
+            self._add_running_task(request_id, execution_handle)
         if priority is None:
             result = await self._call_wrapper_inner(output_type, fn, *args, **kwargs)
             return await self._track_stream(result, request_id)
@@ -2235,6 +2322,22 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                 streams.pop(request_id, None)
 
         state = _RequestStream(iterator, release)
+        request_handles = getattr(self, "_request_handles", None)
+        execution_handles = getattr(self, "_execution_handles", None)
+        handle = (
+            request_handles.get(request_id) if request_handles is not None else None
+        )
+        record = (
+            execution_handles.get(handle)
+            if execution_handles is not None and handle is not None
+            else None
+        )
+        if (
+            isinstance(record, tuple)
+            and record == (request_id, entry_task)
+            and entry_task is asyncio.current_task()
+        ):
+            state.execution_handle = handle
 
         def sync_stream():
             try:
@@ -2502,6 +2605,15 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
             if not getattr(self._model, "supports_cache_salt", False):
                 raise ValueError("cache_salt is not supported by this model engine")
 
+    def _warn_ignored_params(self, args, kwargs) -> None:
+        warn = getattr(self._model, "warn_ignored_params", None)
+        if warn is not None:
+            config = dict((args[0] if args else kwargs.get("generate_config")) or {})
+            # The completions schema drops response_format, so check the raw value.
+            raw_params = kwargs.get("raw_params") or {}
+            config.setdefault("response_format", raw_params.get("response_format"))
+            warn(config)
+
     def _get_async_request_id(self, args: tuple, kwargs: dict) -> str:
         if "request_id" in kwargs:
             return str(kwargs["request_id"])
@@ -2566,6 +2678,7 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
     async def generate(self, prompt: str, *args, **kwargs):
         self._require_ready()
         self._validate_cache_salt(args, kwargs)
+        self._warn_ignored_params(args, kwargs)
         args, kwargs = self._prepare_request_priority(args, kwargs)
         start_time = time.time()
         # Directly delegate to model, let model decide how to handle (batching or not)
@@ -2636,9 +2749,14 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
             except Exception:
                 capacity = None
             issue = assistant_context_issue(capacity, minimum_context)
+            request_id = _priority_request_id(kwargs)
+            _raise_if_kv_request_cancelled(
+                request_id, _current_kv_request(self, request_id)
+            )
             if issue:
                 raise AssistantModelUnavailableError(issue)
         self._validate_cache_salt(args, kwargs)
+        self._warn_ignored_params(args, kwargs)
         raw_params = kwargs.get("raw_params")
         args, kwargs = self._prepare_request_priority(
             args,
@@ -2750,10 +2868,153 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         block_duration: float = XINFERENCE_DEFAULT_CANCEL_BLOCK_DURATION,
         stream_uid: Optional[str] = None,
         pending_stream_id: Optional[str] = None,
+        execution_handle: Optional[str] = None,
     ) -> str:
         from ..model.scheduler.core import AbortRequestMessage
 
         request = self.__dict__.get("_kv_requests", {}).get(request_id)
+        request_target_matches = (
+            execution_handle is not None
+            and request is not None
+            and request.target is not None
+            and getattr(request, "execution_handle", None) == execution_handle
+        )
+        generation_fanout_only = False
+        if (
+            execution_handle is not None
+            and request is not None
+            and request.target is not None
+        ):
+            generation_fanout_only = not request_target_matches
+            if (
+                request_target_matches
+                and not await self._target_supports_execution_handle(request.target)
+            ):
+                return AbortRequestMessage.NO_OP.name
+        if execution_handle is not None and (
+            not isinstance(execution_handle, str) or not execution_handle
+        ):
+            return AbortRequestMessage.NO_OP.name
+        if execution_handle is not None and not generation_fanout_only:
+            realtime_stream = next(
+                (
+                    stream
+                    for stream in self.__dict__.get("_realtime_file_streams", ())
+                    if stream.request_id == request_id
+                ),
+                None,
+            )
+            if realtime_stream is not None:
+                if realtime_stream.execution_handle != execution_handle:
+                    if not request_target_matches:
+                        generation_fanout_only = True
+            else:
+                stream = self.__dict__.get("_request_streams", {}).get(request_id)
+                if stream is not None:
+                    stream_handle_valid = (
+                        getattr(stream, "execution_handle", None) == execution_handle
+                        and not stream.done.is_set()
+                    )
+                    if not stream_handle_valid:
+                        if request_target_matches:
+                            if stream_uid is not None:
+                                generation_fanout_only = True
+                        elif (
+                            getattr(stream, "execution_handle", None)
+                            != execution_handle
+                        ):
+                            generation_fanout_only = True
+                        else:
+                            return AbortRequestMessage.NO_OP.name
+                elif request is None:
+                    has_generation_refs = bool(
+                        self.__dict__.get("_serving_generation")
+                        or self.__dict__.get("_retiring_generations")
+                    )
+                    if stream_uid or not has_generation_refs:
+                        ordinary_handle_valid = self._is_execution_handle_valid(
+                            request_id, execution_handle
+                        )
+                        if not ordinary_handle_valid:
+                            return AbortRequestMessage.NO_OP.name
+                elif getattr(request, "execution_handle", None) != execution_handle:
+                    generation_fanout_only = True
+
+        local_stream = (
+            self.__dict__.get("_request_streams", {}).get(request_id)
+            if isinstance(self.__dict__.get("_request_streams", {}), dict)
+            else None
+        )
+        local_realtime_stream = next(
+            (
+                stream
+                for stream in (self.__dict__.get("_realtime_file_streams", ()) or ())
+                if stream is not None
+                and getattr(stream, "request_id", None) == request_id
+                and getattr(stream, "execution_handle", None) == execution_handle
+                and not stream.done.done()
+            ),
+            None,
+        )
+        local_stream_live = (
+            local_stream is not None
+            and getattr(local_stream, "done", None) is not None
+            and not local_stream.done.is_set()
+            and getattr(local_stream, "execution_handle", None) == execution_handle
+        )
+        local_owner_match = (
+            execution_handle is not None
+            and bool(execution_handle)
+            and (
+                local_stream_live
+                or local_realtime_stream is not None
+                or (
+                    request is not None
+                    and getattr(request, "target", Ellipsis) is None
+                    and request.execution_handle is not None
+                    and request.execution_handle == execution_handle
+                )
+                or (
+                    not (
+                        local_stream is not None
+                        and getattr(local_stream, "execution_handle", None)
+                        != execution_handle
+                    )
+                    and not any(
+                        stream is not None
+                        and getattr(stream, "request_id", None) == request_id
+                        and getattr(stream, "execution_handle", None)
+                        != execution_handle
+                        for stream in (
+                            self.__dict__.get("_realtime_file_streams", ()) or ()
+                        )
+                    )
+                    and isinstance(self.__dict__.get("_request_handles"), dict)
+                    and self._is_execution_handle_valid(request_id, execution_handle)
+                )
+            )
+        )
+        foreign_owner_preregistered = (
+            execution_handle is not None
+            and request is not None
+            and request.target is None
+            and getattr(request, "lease", None) is None
+            and getattr(request, "execution_handle", None)
+            not in (None, execution_handle)
+        )
+        if (
+            local_owner_match
+            and request is not None
+            and (
+                (request.target is not None and not request_target_matches)
+                or foreign_owner_preregistered
+            )
+        ):
+            request = None
+            generation_fanout_only = False
+
+        if generation_fanout_only and stream_uid is not None:
+            return AbortRequestMessage.NO_OP.name
 
         def remember_abort():
             # Retain only the exact iterator UID until REST cleanup. Bound
@@ -2770,69 +3031,143 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                 if len(aborted) > 65536:
                     aborted.popitem(last=False)
 
-        if pending_stream_id is not None and getattr(self._model, "_kv_handoff", False):
+        if (
+            not generation_fanout_only
+            and pending_stream_id is not None
+            and getattr(self._model, "_kv_handoff", False)
+        ):
             # REST has not bound an iterator yet. A late disconnect must not
             # cancel a newer attempt or start an abort window for its ID.
             if request is None or request.pending_stream_id != pending_stream_id:
                 return AbortRequestMessage.NO_OP.name
             request.cancelled = True
-        if stream_uid is not None:
+        if not generation_fanout_only and stream_uid is not None:
             stream = self.__dict__.get("_request_streams", {}).get(request_id)
             if stream is None or self._get_request_stream(stream_uid) is not stream:
                 # A disconnected SSE response may outlive an explicit abort and
                 # a replacement with the same ID. Never cancel that replacement.
                 return AbortRequestMessage.NO_OP.name
 
-        if stream_uid is None and (
-            request_id in self.__dict__.get("_kv_blocked", {})
-            or (
-                block_duration > 0
-                and getattr(self.__dict__.get("_model"), "_kv_handoff", False)
+        if (
+            local_owner_match
+            and stream_uid is None
+            and pending_stream_id is None
+            and request is not None
+            and getattr(request, "execution_handle", None) == execution_handle
+            and request.target is None
+            and request.lease is None
+        ):
+            running_task = self.__dict__.get("_running_tasks", {}).get(request_id)
+            has_live_local_state = (
+                local_stream_live
+                or local_realtime_stream is not None
+                or (
+                    isinstance(self.__dict__.get("_request_handles"), dict)
+                    and running_task is not None
+                    and not running_task.done()
+                    and running_task.get_name() != self._CANCEL_TASK_NAME
+                    and self._is_execution_handle_valid(request_id, execution_handle)
+                )
+            )
+            if not has_live_local_state:
+                if getattr(request, "cancelled", False):
+                    return AbortRequestMessage.NO_OP.name
+                request.cancelled = True
+                self._block_kv_request(request_id, block_duration)
+                return AbortRequestMessage.DONE.name
+            request.cancelled = True
+
+        if (
+            not generation_fanout_only
+            and stream_uid is None
+            and execution_handle is None
+            and (
+                request_id in self.__dict__.get("_kv_blocked", {})
+                or (
+                    block_duration > 0
+                    and getattr(self.__dict__.get("_model"), "_kv_handoff", False)
+                )
             )
         ):
             self._block_kv_request(request_id, block_duration)
 
-        if request is not None and request.target is not None:
-            # An explicit abort can close an iterator whose reply is still
-            # in transit. Never install its already settled UID on the anchor.
-            if request.lease is None:
-                request.cancelled = True
+        if (
+            request is not None
+            and request.target is not None
+            and request.lease is None
+            and not generation_fanout_only
+        ):
+            request.cancelled = True
+
+        if (
+            not generation_fanout_only
+            and request is not None
+            and request.target is not None
+        ):
             result = await request.target.abort_request(
-                request_id, block_duration, pending_stream_id=pending_stream_id
+                request_id,
+                block_duration,
+                pending_stream_id=pending_stream_id,
+                **(
+                    {"execution_handle": execution_handle}
+                    if execution_handle is not None
+                    else {}
+                ),
             )
             if result == AbortRequestMessage.DONE.name:
+                if execution_handle is not None:
+                    self._block_kv_request(request_id, block_duration)
+                if request.lease is None:
+                    request.cancelled = True
                 remember_abort()
                 self._finish_kv_request(request)
             return result
 
         # Take the time before the engine and other generations clean up.
-        initial = self.__dict__.get("_request_streams", {}).get(request_id)
-        if initial is not None:
-            _queue_stream_stop(initial.finish)
         stream_cancelled = False
-        for stream in self.__dict__.get("_realtime_file_streams", ()):
-            if stream.request_id == request_id:
-                _queue_stream_stop(stream.finish)
-                stream.cancelled.set()
-                stream_cancelled = True
+        initial = None
+        if not generation_fanout_only:
+            initial = self.__dict__.get("_request_streams", {}).get(request_id)
+            if initial is not None:
+                _queue_stream_stop(initial.finish)
+            for stream in self.__dict__.get("_realtime_file_streams", ()):
+                if stream.request_id == request_id:
+                    _queue_stream_stop(stream.finish)
+                    stream.cancelled.set()
+                    stream_cancelled = True
 
         generation_result = AbortRequestMessage.NO_OP.name
         active_error = None
         active = self.__dict__.get("_serving_generation")
         # A UID-scoped disconnect has already matched this actor's iterator.
         # Only a request-ID abort should fan out to other generations.
-        generations = (
-            []
-            if stream_uid is not None or request is not None
-            else [
+        if generation_fanout_only:
+            generations = [
                 ref
                 for ref in (active, *self.__dict__.get("_retiring_generations", ()))
                 if ref is not None
             ]
-        )
+        elif local_owner_match or stream_uid is not None or request is not None:
+            generations = []
+        else:
+            generations = [
+                ref
+                for ref in (active, *self.__dict__.get("_retiring_generations", ()))
+                if ref is not None
+            ]
         for ref in generations:
+            if (
+                execution_handle is not None
+                and not await self._target_supports_execution_handle(ref)
+            ):
+                continue
             try:
-                value = await ref.abort_request(request_id, block_duration)
+                if execution_handle is not None:
+                    value = await ref.abort_request(
+                        request_id, block_duration, execution_handle=execution_handle
+                    )
+                else:
+                    value = await ref.abort_request(request_id, block_duration)
                 if (
                     value == AbortRequestMessage.DONE.name
                     or generation_result == AbortRequestMessage.NO_OP.name
@@ -2842,7 +3177,28 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                 if ref == active:
                     active_error = error
                 logger.debug("Generation could not abort request", exc_info=True)
-        if generations and not self._serve_count:
+        if generation_fanout_only:
+            if (
+                execution_handle is not None
+                and generation_result == AbortRequestMessage.DONE.name
+            ):
+                self._block_kv_request(request_id, block_duration)
+            if (
+                active_error is not None
+                and generation_result == AbortRequestMessage.NO_OP.name
+            ):
+                raise active_error
+            return generation_result
+        if (
+            not local_owner_match
+            and generations
+            and (not self._serve_count or execution_handle is not None)
+        ):
+            if (
+                execution_handle is not None
+                and generation_result == AbortRequestMessage.DONE.name
+            ):
+                self._block_kv_request(request_id, block_duration)
             if (
                 active_error is not None
                 and generation_result == AbortRequestMessage.NO_OP.name
@@ -2859,8 +3215,12 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
             task = self._running_tasks.get(request_id)
             if task is not None and task.get_name() != self._CANCEL_TASK_NAME:
                 self._running_tasks.pop(request_id, None)
-            self._cancel_running_task(request_id, block_duration)
+            self._cancel_running_task(
+                request_id, 0 if foreign_owner_preregistered else block_duration
+            )
             await stream.abort(self._model, request_id)
+            if execution_handle is not None:
+                self._block_kv_request(request_id, block_duration)
             self._finish_kv_request(request)
             if request is not None:
                 request.cancelled = True
@@ -2878,13 +3238,30 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
             and not task.done()
             and task.get_name() != self._CANCEL_TASK_NAME
         )
-        self._cancel_running_task(request_id, block_duration)
+        if not (
+            execution_handle is not None
+            and request is not None
+            and request.target is None
+            and request.lease is not None
+            and getattr(request, "execution_handle", None) == execution_handle
+            and not cancelled
+        ):
+            self._cancel_running_task(
+                request_id, 0 if foreign_owner_preregistered else block_duration
+            )
 
         # If model has abort_request method, delegate to it
         if hasattr(self._model, "abort_request"):
             result = await self._model.abort_request(request_id)
             if generation_result == AbortRequestMessage.DONE.name:
                 return generation_result
+            if (
+                result == AbortRequestMessage.DONE.name
+                and isinstance(execution_handle, str)
+                and execution_handle
+            ):
+                self._block_kv_request(request_id, block_duration)
+                return result
             if (
                 result is not None
                 and (
@@ -2904,6 +3281,8 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                 return result
 
         if cancelled or stream_cancelled:
+            if isinstance(execution_handle, str) and execution_handle:
+                self._block_kv_request(request_id, block_duration)
             return AbortRequestMessage.DONE.name
 
         # Otherwise return NO_OP for legacy models or when model doesn't handle abort
@@ -2990,6 +3369,10 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         self._require_ready()
         supports = getattr(self._model, "supports_agent_cache_lifecycle", None)
         return supports is not None and supports() is True
+
+    @rpc_context
+    def supports_execution_handle(self) -> bool:
+        return True
 
     @rpc_context
     def supports_chat_priority(self) -> bool:

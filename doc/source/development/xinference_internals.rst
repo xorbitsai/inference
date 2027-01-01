@@ -282,6 +282,59 @@ Set ``XINFERENCE_EXTENSIONS`` to comma-separated ``module:factory`` entries befo
 
 A factory returns an object with a unique ``name``, ``api_version = 1``, and four methods: ``configure_api(context)``, ``worker_metadata()``, ``filter_worker_resources(worker, workers)``, and ``control_operation(operation, payload)``. API context includes the app, router, authentication service, authentication mode, and an asynchronous supervisor reference getter. Routes and middleware are composed before the static frontend fallback. Reuse the authentication service when protecting extension routes.
 
+The completion execution handle is trusted internal state. It is copied from
+``request.state.inference_execution_handle`` only after a bounded capability
+check succeeds. Public request bodies and headers cannot set or override the
+handle. The trusted state is used by the OpenAI-compatible Completions and Chat
+Completions routes; Token Router virtual-model Chat Completions, Responses, and
+Anthropic are admission-only for this mechanism.
+Supervisor calls must not expose handle values. Invalid internal handles and
+live internal-handle collisions are not public request-id conflicts; public
+request-id conflicts remain HTTP 409.
+
+``configure_api(context)`` registers extension APIs. It may also register
+middleware, but the hook itself does not imply that such middleware runs after
+authorization. For routes that support inference admission, the authorized
+route flow invokes the async
+``request.state.inference_admission(request, model_uid)`` callback after
+authorization; the callback is invoked by the route flow rather than by
+middleware ordering.
+
+For routes that support execution handles, trusted server code copies
+``request.state.inference_execution_handle`` into ``model_call_kwargs`` only
+after ``_supports_execution_handle`` confirms support. A trusted Supervisor may
+call ``supervisor.abort_request(..., execution_handle=...)`` with that handle.
+The public ``/v1/abort`` endpoint does not accept this internal execution handle
+as an input value.
+
+Token Router virtual-model Chat Completions, Responses, and Anthropic routes use
+only the admission boundary; they do not accept or propagate internal execution
+handles.
+
+Execution handles are trusted internal state: one non-empty string handle is
+unique for each live execution until stream/task cleanup, and invalid or
+colliding handles fail closed rather than being converted to public request-id
+conflicts or retried by bare ID. Conditional abort returns ``DONE`` only for
+the matching owner and ``NO_OP`` for a mismatched owner or unsupported target.
+Rejection due to a mismatch or unsupported capability does not alter state
+for the mismatched party. A matching ``DONE`` may install the configured KV
+block window. A target or engine may also return ``NOT_FOUND``.
+When a request has a matching forwarding target and no lease, cancellation is
+recorded before the target is called and is not undone if the target returns
+``NO_OP`` or ``NOT_FOUND``.
+Callers and retry logic must preserve the execution handle and must not
+fabricate or reuse it.
+
+Generating a unique nonempty execution handle for each execution and setting
+``request.state.inference_execution_handle`` is the responsibility of an
+optional trusted server extension (for example, the authorized admission
+callback). REST does not generate one by default.
+
+The REST helper capability probe may fail or time out, in which case it omits
+the internal ``execution_handle`` from model kwargs, whereas the Supervisor
+conditional-abort capability probe fails closed and returns ``NO_OP`` without
+attempting a bare request-ID fallback.
+
 The supervisor verifies matching worker extensions and supplies the live worker inventory to resource filters. Filters may narrow visible GPU indices or raise to reject admission, including CPU launches. Allocation and process creation both check policy, covering preparation and recovery. Named control operations run on the supervisor; extensions must validate their operation names and payloads. The default frontend navigation configuration is empty and can be composed by a distribution build.
 
 Factories and runtime hooks must be synchronous and non-blocking; awaitable results are rejected. API and actor startup load configured factories before serving requests or registering workers. Actor hooks run on the actor's event loop.

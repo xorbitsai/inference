@@ -13,7 +13,7 @@ import torch
 
 from ..xavier.backends.torch.replica import LMCacheReplicaActor
 from ..xavier.backends.torch.storage import XavierCacheActor
-from ..xavier.contract import KVCacheContract, build_block_key
+from ..xavier.contract import KVBlockKey, KVCacheContract, build_block_key
 from .xavier import shard_key
 
 logger = logging.getLogger(__name__)
@@ -127,8 +127,9 @@ class PageTracker:
         self.contract = contract
         self.requests: dict = {}
 
-    def update(self, output):
-        allocated, complete = [], []
+    def update(self, output, prefixes: dict[int, tuple[list[int], list[str]]]):
+        allocated: list[int] = []
+        complete: list[tuple[str, int]] = []
         size = self.contract.block_size
         for request in output.new_requests:
             self.requests[request.request_id] = ([], [], None)
@@ -141,6 +142,19 @@ class PageTracker:
             allocated.extend(request.new_block_ids)
             slots.extend(request.new_block_ids)
             tail.extend(request.new_tokens)
+            # The first forward already has keys for every full prompt page.
+            # Resume the same causal chain when decode completes the next page.
+            if parent is None and (prefix := prefixes.get(request.request_id)):
+                tokens, keys = prefix
+                if tokens != tail:
+                    raise ValueError("TRT-LLM prompt changed before Xavier forward")
+                if keys:
+                    if len(slots) < len(keys):
+                        raise ValueError("TRT-LLM allocated too few prompt blocks")
+                    end = len(keys) * size
+                    complete.extend(zip(keys, slots))
+                    parent = KVBlockKey(self.contract.fingerprint, end, keys[-1])
+                    del tail[:end]
             end = len(tail) // size * size
             for offset in range(0, end, size):
                 start = parent.prefix_tokens if parent else 0

@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Literal, Optional, Union
 import numpy as np
 from tqdm import tqdm
 
+from ...core.exceptions import InvalidAudioInputError, InvalidModelRequestError
 from ...utils import dependency_import_guard
 from .utils import MLXModelThreadMixin
 
@@ -149,7 +150,7 @@ class F5TTSMLXModel(MLXModelThreadMixin):
         from .utils import encode_soundfile_audio, ensure_sample_rate
 
         if stream:
-            raise Exception("F5-TTS does not support stream generation.")
+            raise InvalidModelRequestError("F5-TTS does not support stream generation.")
 
         prompt_speech: Optional[bytes] = kwargs.pop("prompt_speech", None)
         prompt_text: Optional[str] = kwargs.pop("prompt_text", None)
@@ -172,7 +173,7 @@ class F5TTSMLXModel(MLXModelThreadMixin):
             prompt_speech_path = io.BytesIO(prompt_speech)
 
             if prompt_text is None:
-                raise ValueError("`prompt_text` cannot be empty")
+                raise InvalidAudioInputError("`prompt_text` cannot be empty")
 
         audio, sr = sf.read(prompt_speech_path)
         if audio.ndim > 1:
@@ -186,7 +187,9 @@ class F5TTSMLXModel(MLXModelThreadMixin):
             f"Got reference audio with duration: {ref_audio_duration:.2f} seconds"
         )
 
-        rms = mx.sqrt(mx.mean(mx.square(audio)))
+        rms = mx.sqrt(mx.mean(mx.square(audio))).item()
+        if not np.isfinite(rms) or rms <= 0:
+            raise InvalidAudioInputError("Prompt audio must have finite, nonzero RMS")
         if rms < TARGET_RMS:
             audio = audio * TARGET_RMS / rms
 

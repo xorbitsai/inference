@@ -213,7 +213,10 @@ def match_audio(
             ]
             if engine_families:
                 model_families = engine_families
-            elif getattr(model_families[0], "model_family", None) == ACE_MUSIC_FAMILY:
+            elif getattr(model_families[0], "model_family", None) in {
+                ACE_MUSIC_FAMILY,
+                "groovamusic",
+            }:
                 raise ValueError(
                     f"{model_name} cannot be run on engine {model_engine}."
                 )
@@ -543,6 +546,13 @@ def create_audio_model_instance(
             audio_cls.check_launch(
                 bool(enable_virtual_env), model_python_executable, model_env
             )
+
+    if model_spec.model_family == "groovamusic" and not cache_only:
+        if audio_cls is None:
+            raise ValueError(f"Unsupported GroovaMusic engine: {model_engine}")
+        host = audio_cls.check_host()
+        if isinstance(host, tuple):
+            raise ValueError(host[1])
 
     if model_spec.model_family == "zonos3_mini":
         if audio_cls is None:

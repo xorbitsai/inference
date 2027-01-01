@@ -1,6 +1,6 @@
 # Copyright 2022-2026 Xinference Holdings Pte. Ltd
 # Licensed under the Apache License, Version 2.0.
-"""vLLM 0.34 extensions. Imported only inside the native MP engine."""
+"""vLLM KV handoff extensions. Imported only inside the native MP engine."""
 import copy
 import fcntl
 import hashlib
@@ -16,22 +16,17 @@ import torch
 from vllm import envs
 from vllm.distributed.parallel_state import get_pp_group, get_tp_group
 from vllm.utils.hashing import get_hash_fn_by_name
+from vllm.v1 import kv_cache_interface
 from vllm.v1.core.kv_cache_utils import resolve_none_hash_seed
 from vllm.v1.core.sched.async_scheduler import AsyncScheduler
 from vllm.v1.core.sched.scheduler import Scheduler
 from vllm.v1.kv_cache_interface import (
-    CircularBufferSpec,
-    FullAttentionSpec,
     MambaAttentionBackendEnum,
     MambaSpec,
     MLAAttentionSpec,
-    SlidingWindowMLASpec,
-    SlidingWindowSpec,
-    UniformTypeKVCacheSpecs,
 )
 from vllm.v1.worker import gpu_worker
 from vllm.v1.worker.gpu import attn_utils
-from vllm.v1.worker.gpu.eplb_utils import preserve_serving_state
 
 from ..xavier.backends.torch.cuda_ipc import close_imports, import_caches
 from .kv_handoff import (
@@ -43,8 +38,89 @@ from .kv_handoff import (
     writer_lease,
 )
 
+_LAYER_CONFIGS = hasattr(kv_cache_interface, "KVCacheLayerConfig")
+if _LAYER_CONFIGS:
+    from vllm.v1.core.single_type_kv_cache_manager import (
+        CircularBufferManager,
+        FullAttentionManager,
+        MambaManager,
+        SlidingWindowManager,
+        get_kv_cache_kind,
+    )
+    from vllm.v1.kv_cache_interface import AttentionSpec, KVCacheLayerConfig
+else:
+    from vllm.v1.kv_cache_interface import (
+        CircularBufferSpec,
+        FullAttentionSpec,
+        SlidingWindowMLASpec,
+        SlidingWindowSpec,
+        UniformTypeKVCacheSpecs,
+    )
+
+try:
+    from vllm.v1.worker.gpu.warmup import preserve_serving_state
+except ImportError:  # vLLM 0.34 and 0.35
+    from vllm.v1.worker.gpu.eplb_utils import preserve_serving_state
+
+
+def _supports_layer(spec, policy, architecture: str) -> bool:
+    # Since vLLM 0.35 a tensor spec alone no longer identifies which
+    # blocks are immutable. Validate the manager and its parameters too.
+    manager, params = policy.manager_cls, policy.params
+    v41 = architecture == "DeepseekV41ForCausalLM"
+    if manager is MambaManager:
+        return (
+            type(spec) is MambaSpec
+            and spec.mamba_type == MambaAttentionBackendEnum.GDN_ATTN
+            and params.enable_prefix_caching
+            and not params.num_speculative_blocks
+            and not spec.tp_replicated
+        )
+    if manager is CircularBufferManager:
+        return v41 and type(spec) is AttentionSpec
+    if manager is SlidingWindowManager:
+        if params.extra_retained_tokens or params.rebuilt_by_replay:
+            return False
+        if type(spec) is MLAAttentionSpec:
+            return (
+                v41
+                and spec.model_version == "deepseek_v4"
+                and _supports_mla(spec, architecture)
+            )
+        if params.bounded_replay:
+            return False
+    elif manager is not FullAttentionManager:
+        return False
+    if type(spec) is AttentionSpec:
+        return spec.tokens_per_state == 1 and spec.cache_role is None
+    return type(spec) is MLAAttentionSpec and _supports_mla(spec, architecture)
+
+
+def _supports_mla(spec: MLAAttentionSpec, architecture: str) -> bool:
+    # 0.34 marks even dense MLA as SPARSE. Only newer specs distinguish
+    # dense attention from a sparse index group via cache_role.
+    v41 = architecture == "DeepseekV41ForCausalLM"
+    return (
+        (spec.model_version is None or (v41 and spec.model_version == "deepseek_v4"))
+        and (spec.tokens_per_state == 1 or (v41 and spec.tokens_per_state == 2))
+        and (
+            architecture == "GlmMoeDsaForCausalLM"
+            or (
+                (not _LAYER_CONFIGS or spec.cache_role is None)
+                and spec.topk_buffer_width is None
+                and not spec.is_index_group_leader
+            )
+        )
+    )
+
 
 def _supports_handoff(spec, architecture: str = "") -> bool:
+    if _LAYER_CONFIGS:
+        return (
+            type(spec) is KVCacheLayerConfig
+            and not spec.is_draft
+            and _supports_layer(spec.spec, spec.manager_config, architecture)
+        )
     v41 = architecture == "DeepseekV41ForCausalLM"
     dsa = architecture == "GlmMoeDsaForCausalLM"
     if type(spec) is UniformTypeKVCacheSpecs:
@@ -77,26 +153,41 @@ def _supports_handoff(spec, architecture: str = "") -> bool:
             and not spec.num_speculative_blocks
             and not spec.tp_replicated
         )
-    if type(spec) is MLAAttentionSpec:
-        if (
-            (
-                spec.model_version is not None
-                and not (v41 and spec.model_version == "deepseek_v4")
-            )
-            or (spec.tokens_per_state != 1 and not (v41 and spec.tokens_per_state == 2))
-            or (
-                not dsa
-                and (spec.topk_buffer_width is not None or spec.is_index_group_leader)
-            )
-            or spec.non_causal_multi_token_decode
-        ):
-            return False
+    if type(spec) is MLAAttentionSpec and (
+        spec.non_causal_multi_token_decode or not _supports_mla(spec, architecture)
+    ):
+        return False
     return (
         type(spec) in (FullAttentionSpec, MLAAttentionSpec)
         and spec.sliding_window is None
         and spec.attention_chunk_size is None
         and not spec.non_causal
     )
+
+
+def _supports_group(group, architecture: str) -> bool:
+    if group.host_resident:
+        return False
+    if hasattr(group, "kv_cache_specs"):
+        # A PP stage may have no layers for a global group. Keep its ID.
+        return all(
+            _supports_layer(spec, group.manager_config, architecture)
+            for spec in group.kv_cache_specs.values()
+        )
+    return _supports_handoff(group.kv_cache_spec, architecture)
+
+
+def _group_policy(group):
+    return getattr(group, "kv_cache_spec", group)
+
+
+def _group_kind(group) -> str:
+    # The scheduler sees a stage projection in 0.35 and global groups in
+    # 0.36. A ring has no native event kind, but must stay request-local.
+    if group.manager_cls is CircularBufferManager:
+        return "circular_buffer"
+    specs = getattr(group, "unprojected_specs", ()) or group.kv_cache_specs.values()
+    return get_kv_cache_kind(group.manager_config, specs).value
 
 
 def _fence_flashinfer_plans(runner) -> None:
@@ -223,12 +314,28 @@ class HandoffWorker(gpu_worker.Worker):
             gpu_worker.request_memory = original
 
     def get_kv_cache_spec(self):
-        specs = super().get_kv_cache_spec()
+        return self._check_layers(super().get_kv_cache_spec())
+
+    def get_kv_cache_layer_configs(self):
+        configs = super().get_kv_cache_layer_configs()
+        # 0.35 moved the multi-token decode flag off the MLA tensor spec.
+        layers = self.vllm_config.compilation_config.static_forward_context
+        non_causal = any(
+            getattr(layers.get(name), "non_causal_multi_token_decode", False)
+            for name in configs
+        )
+        return self._check_layers(configs, non_causal=non_causal)
+
+    def _check_layers(self, specs, *, non_causal=False):
         path = self._path
         # EngineCore collects all ranks' specs before profiling any rank.
         # Unsupported models can still launch, but cannot replace their engine.
         arch = self.vllm_config.model_config.architecture
-        if not specs or not all(_supports_handoff(s, arch) for s in specs.values()):
+        if (
+            non_causal
+            or not specs
+            or not all(_supports_handoff(s, arch) for s in specs.values())
+        ):
             if (path / "source").exists():
                 raise ValueError("Replacement engine cannot share the KV pool")
             (path / "unsupported").touch()
@@ -272,10 +379,7 @@ class HandoffWorker(gpu_worker.Worker):
         if (
             not groups
             or any(
-                g.host_resident
-                or not _supports_handoff(
-                    g.kv_cache_spec, self.vllm_config.model_config.architecture
-                )
+                not _supports_group(g, self.vllm_config.model_config.architecture)
                 for g in groups
             )
             or self.cache_config.enable_extensible_kv_cache
@@ -370,6 +474,19 @@ class HandoffWorker(gpu_worker.Worker):
         # compatible with previous engines.
         for group_id, group in enumerate(groups):
             for name in group.layer_names:
+                if hasattr(group, "kv_cache_specs"):
+                    spec = group.kv_cache_specs[name]
+                    views[name].extend(
+                        [
+                            group_id,
+                            runner.kernel_block_sizes[group_id],
+                            type(spec).__name__,
+                            asdict(spec),
+                            group.manager_cls.__name__,
+                            asdict(group.manager_config.params),
+                        ]
+                    )
+                    continue
                 spec = group.kv_cache_spec
                 if type(spec) is UniformTypeKVCacheSpecs:
                     spec = spec.kv_cache_specs[name]
@@ -424,7 +541,7 @@ class HandoffWorker(gpu_worker.Worker):
                 runner.kernel_block_sizes,
                 strict=True,
             ):
-                pages = group.kv_cache_spec.block_size // kernel
+                pages = _group_policy(group).block_size // kernel
                 for name in group.layer_names:
                     reserved.append(runner.kv_caches_by_layer[name][:pages])
             saved = [block.clone() for block in reserved]
@@ -517,7 +634,7 @@ class HandoffScheduler(Scheduler):
             self.partition = None
             return
         pool = self.kv_cache_manager.block_pool
-        specs = [g.kv_cache_spec for g in self.kv_cache_config.kv_cache_groups]
+        specs = [_group_policy(g) for g in self.kv_cache_config.kv_cache_groups]
         self._group_block_sizes = tuple(s.block_size for s in specs)
         parallel = vllm_config.parallel_config
         tp, pp = parallel.tensor_parallel_size, parallel.pipeline_parallel_size
@@ -557,26 +674,40 @@ class HandoffScheduler(Scheduler):
         # The native MP process owns a single EngineCore. Register only
         # the scoped command used by this scheduler.
         setattr(EngineCore, "xinference_kv_overlap", _kv_operation)
-        if len(specs) > 1:
+        if _LAYER_CONFIGS:
             self._geometry["groups"] = [
-                [s.block_size, getattr(s, "sliding_window", None)] for s in specs
+                [g.block_size, getattr(g.manager_config.params, "sliding_window", None)]
+                for g in specs
             ]
-        if any(
-            type(s)
-            in (MambaSpec, MLAAttentionSpec, SlidingWindowMLASpec, CircularBufferSpec)
-            for s in specs
-        ):
-            self._geometry["group_types"] = [type(s).__name__ for s in specs]
+            self._geometry["group_types"] = [_group_kind(g) for g in specs]
+            self._group_capacities = tuple(
+                g.max_allocated_blocks_per_request(vllm_config) for g in specs
+            )
+        else:
+            if len(specs) > 1:
+                self._geometry["groups"] = [
+                    [s.block_size, getattr(s, "sliding_window", None)] for s in specs
+                ]
+            if any(
+                type(s)
+                in (
+                    MambaSpec,
+                    MLAAttentionSpec,
+                    SlidingWindowMLASpec,
+                    CircularBufferSpec,
+                )
+                for s in specs
+            ):
+                self._geometry["group_types"] = [type(s).__name__ for s in specs]
+            self._group_capacities = tuple(
+                s.max_memory_usage_bytes(vllm_config) // s.page_size_bytes
+                for s in specs
+            )
         # Compressor rings and bounded-replay windows belong to the
         # request. vLLM reconstructs them from the committed prefix.
         private = [i for i, s in enumerate(specs) if not s.prefix_cacheable]
         if private:
             self._geometry["private_groups"] = private
-        # Full groups hold the context. Sliding groups recycle old pages
-        # and account for the scheduler's in-flight batches separately.
-        self._group_capacities = tuple(
-            s.max_memory_usage_bytes(vllm_config) // s.page_size_bytes for s in specs
-        )
         minimum = sum(self._group_capacities) + self.kv_cache_manager.watermark_blocks
         self.partition = LivePartition(self._path, pool, self._geometry, minimum)
         write_record(

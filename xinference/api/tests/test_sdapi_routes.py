@@ -363,3 +363,33 @@ async def test_sdapi_merges_object_kwargs(api):
     )
     assert result.status_code == 200
     assert actor.txt2img.call_args.kwargs["guidance_rescale"] == 0.5
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["sdapi_txt2img", "sdapi_img2img"])
+async def test_sdapi_internal_fields_are_not_expanded_to_model(api, route):
+    actor = SimpleNamespace(
+        uid="sd",
+        txt2img=AsyncMock(return_value='{"images": []}'),
+        img2img=AsyncMock(return_value='{"images": []}'),
+    )
+    api._get_supervisor_ref.return_value.get_model = AsyncMock(return_value=actor)
+    internal = {
+        "inference_execution_handle": "exec-handle",
+        "_priority_request_id": "priority-request",
+        "_request_priority": 9,
+        "_chat_reservation_id": "reservation",
+    }
+    payload = {
+        "model": "sd",
+        "kwargs": json.dumps({"guidance_rescale": 0.5, **internal}),
+    }
+    if route == "sdapi_img2img":
+        payload["init_images"] = ["image"]
+    result = await getattr(api, route)(request(payload))
+    assert result.status_code == 200
+    method = actor.txt2img if route == "sdapi_txt2img" else actor.img2img
+    forwarded = method.call_args.kwargs
+    assert "kwargs" not in forwarded
+    assert forwarded["guidance_rescale"] == 0.5
+    assert not set(internal).intersection(forwarded)

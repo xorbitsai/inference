@@ -23,6 +23,8 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tarfile
+import tomllib
 from http.client import IncompleteRead
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -192,9 +194,20 @@ def test_generate_package_lists_from_docker_sources(tmp_path, platform):
         gemma_source
         in next(pin for pin in pins if pin["spec"] == "vllm>=0.32.0")["sources"]
     )
+    by_spec = {pin["spec"]: pin for pin in pins}
+    # DT-OCR needs Paddle's Linux ARM64 wheel for both engines. The mirror
+    # must see the Simple index root, scoped to the PaddlePaddle pin.
+    paddle_index = "https://www.paddlepaddle.org.cn/packages/stable/cpu"
+    paddle = by_spec["paddlepaddle==3.3.0"]
+    assert paddle_index in paddle["extra_index_urls"]
+    for engine in ("transformers", "vllm"):
+        assert (
+            f"image/models/DT-OCR-1.0.json:DT-OCR-1.0 ({engine})" in paddle["sources"]
+        )
+    assert paddle_index not in by_spec["torch"].get("extra_index_urls", [])
+
     # Each group should resolve from one shared vLLM requirement without
     # retaining the old version-specific CUDA indexes.
-    by_spec = {pin["spec"]: pin for pin in pins}
     for spec, models in (
         # Preserve the vLLM stack used by the existing FlashInfer AOT hook.
         ("vllm==0.21.0", {"qwen3.5", "qwen3.6", "Ornith-1.0-35B"}),
@@ -406,6 +419,52 @@ def test_all_decord_requirements_are_scoped_to_supported_architectures():
             ), f"{rel}:{model_name} uses incompatible requirement {spec!r}"
 
     assert seen == set(expected_machines)
+
+
+@pytest.mark.parametrize("version", ["1.0.5", "1.0.6"])
+def test_minicpmo_arm64_wheel_keeps_extras_and_uses_decord2(tmp_path, version):
+    downloader = _load_script("download_packages")
+    root = f"minicpmo_utils-{version}"
+    sdist = tmp_path / f"{root}.tar.gz"
+    project = f"""
+[project]
+name = "minicpmo-utils"
+version = "{version}"
+dependencies = [
+  "decord==0.6.0; sys_platform != 'darwin'",
+  "eva-decord; sys_platform == 'darwin'",
+]
+[project.optional-dependencies]
+all = ["minicpmo-utils[tts]"]
+tts = ["torchaudio>=2.3.0"]
+""".encode()
+    with tarfile.open(sdist, "w:gz") as archive:
+        info = tarfile.TarInfo(f"{root}/pyproject.toml")
+        info.size = len(project)
+        archive.addfile(info, io.BytesIO(project))
+
+    assert downloader.wheel_build_source(sdist, "amd64", tmp_path) == sdist
+    source = downloader.wheel_build_source(sdist, "arm64", tmp_path)
+    meta = tomllib.loads((source / "pyproject.toml").read_text())["project"]
+    assert meta["version"] == f"{version}+xinference.1"
+    assert (
+        meta["version"] in Requirement("minicpmo-utils[all]>=1.0.5,<=1.0.6").specifier
+    )
+    assert (
+        meta["optional-dependencies"]
+        == tomllib.loads(project.decode())["project"]["optional-dependencies"]
+    )
+    for os_name, machine, expected in (
+        ("linux", "aarch64", "decord2==3.4.0"),
+        ("linux", "x86_64", "decord==0.6.0"),
+        ("darwin", "arm64", "eva-decord"),
+    ):
+        env = {"sys_platform": os_name, "platform_machine": machine}
+        assert [
+            f"{req.name}{req.specifier}"
+            for req in map(Requirement, meta["dependencies"])
+            if req.marker is None or req.marker.evaluate(env)
+        ] == [expected]
 
 
 def test_selfcheck_wheel_url_to_spec():
@@ -800,17 +859,6 @@ def test_transformers_optional_dependencies_are_scoped_and_mirrored(
     assert all("has_cuda" not in spec for spec in pin_specs)
     assert 'decord==0.6.0 ; platform_machine == "x86_64"' in pin_specs
     assert 'decord2==3.4.0 ; platform_machine == "aarch64"' in pin_specs
-    assert "flash-attn==2.8.3.post1" not in pin_specs
-    manifest = json.loads((out / "manifest.json").read_text())
-    assert manifest["find_links_only_pins"] == [
-        {
-            "spec": "flash-attn==2.8.3.post1",
-            "sources": [
-                "embedding/models/jina-embeddings-v3.json:jina-embeddings-v3",
-                "embedding/models/jina-embeddings-v3.json:jina-embeddings-v3 (sentence_transformers)",
-            ],
-        }
-    ]
     for spec in pin_specs:
         Requirement(spec)
 
@@ -838,6 +886,44 @@ def test_transformers_optional_dependencies_are_scoped_and_mirrored(
     for model_name in ("qwen3.5", "qwen3.6"):
         source = "llm/models/" + model_name + ".json:" + model_name + " (Transformers)"
         assert source in qwen_vl_sources
+
+
+@pytest.mark.parametrize("architecture", ["amd64", "arm64"])
+def test_flash_attn_wheel_pins_are_find_links_only(monkeypatch, tmp_path, architecture):
+    generator = _load_script("generate_package_lists")
+    out = tmp_path / "manifest"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "generate_package_lists.py",
+            "--platform",
+            architecture,
+            "--src-root",
+            str(REPO_ROOT),
+            "--out",
+            str(out),
+        ],
+    )
+    original_machine = generator._platform.machine
+    try:
+        generator.main()
+    finally:
+        generator._platform.machine = original_machine
+
+    pin_entries = json.loads((out / "pins.json").read_text())
+    assert "flash-attn==2.8.3.post1" not in {item["spec"] for item in pin_entries}
+    manifest = json.loads((out / "manifest.json").read_text())
+    assert manifest["find_links_only_pins"] == [
+        {
+            "spec": "flash-attn==2.8.3.post1",
+            "sources": [
+                "audio/models/GroovaMusic.json:GroovaMusic (SGLang)",
+                "embedding/models/jina-embeddings-v3.json:jina-embeddings-v3",
+                "embedding/models/jina-embeddings-v3.json:jina-embeddings-v3 (sentence_transformers)",
+            ],
+        }
+    ]
 
 
 def test_generate_package_lists_main_orchestration(monkeypatch, tmp_path):

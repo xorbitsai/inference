@@ -1,6 +1,6 @@
 # Copyright 2022-2026 Xinference Holdings Pte. Ltd
 # Licensed under the Apache License, Version 2.0.
-"""DeepSeek-V4.1 on SGLang: prompts through deepseek-recipe, images in order."""
+"""DeepSeek-V4 and V4.1 prompt rendering on SGLang."""
 
 import base64
 import sys
@@ -13,6 +13,33 @@ from ...llm_family import match_llm
 from ...reasoning_parser import ReasoningParser
 from .. import core
 from ..core import SGLANGVisionModel, _prompt_payload
+
+
+@pytest.mark.asyncio
+async def test_deepseek_v4_chat_uses_checkpoint_encoder(monkeypatch, tmp_path):
+    family = match_llm("DeepSeek-V4-Flash-0731", model_format="fp8")
+    monkeypatch.setattr(core, "SGLANG_INSTALLED", True)
+    monkeypatch.setattr(core, "_virtual_env_allows_missing_sglang", lambda: False)
+    monkeypatch.setattr(core, "_get_sglang_version", lambda: Version("0.5.22"))
+    match = core.SGLANGChatModel.match_json
+    assert match(family, family.model_specs[0], "fp8")[0] is False
+    monkeypatch.setattr(core, "_get_sglang_version", lambda: Version("0.5.23"))
+    assert match(family, family.model_specs[0], "fp8") is True
+    (tmp_path / "encoding").mkdir()
+    (tmp_path / "encoding" / "encoding_dsv4.py").write_text(
+        "def encode_messages(messages, thinking_mode):\n"
+        "    return messages[0]['tools'][0]['function']['name'] + messages[-1]['content']\n"
+    )
+    model = object.__new__(core.SGLANGChatModel)
+    model.model_family = family
+    model.model_path = str(tmp_path)
+    model.reasoning_parser = None
+    model._engine = SimpleNamespace(get_tokenizer=lambda: object())
+    prompt, *_ = await model._prepare_chat_inputs(
+        [{"role": "user", "content": "hello"}],
+        {"tools": [{"type": "function", "function": {"name": "echo"}}]},
+    )
+    assert prompt == "echohello"
 
 
 class FakeRecipe:

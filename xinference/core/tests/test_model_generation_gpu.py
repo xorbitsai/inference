@@ -197,7 +197,7 @@ async def test_gpu_upgrade_keeps_streams_and_requests_serving(
 @pytest.mark.asyncio
 @pytest.mark.skipif(
     os.getenv("XINFERENCE_TEST_KV_HANDOFF") != "1",
-    reason="Requires vLLM 0.34 and dedicated GPUs",
+    reason="Requires a supported vLLM release and dedicated GPUs",
 )
 @pytest.mark.parametrize("deployment", ["local", "distributed"])
 async def test_gpu_kv_handoff(tmp_path, deployment):
@@ -207,7 +207,7 @@ async def test_gpu_kv_handoff(tmp_path, deployment):
 @pytest.mark.asyncio
 @pytest.mark.skipif(
     os.getenv("XINFERENCE_TEST_KV_HANDOFF") != "1",
-    reason="Requires vLLM 0.34 and dedicated GPUs",
+    reason="Requires a supported vLLM release and dedicated GPUs",
 )
 @pytest.mark.parametrize("deployment", ["local", "distributed"])
 async def test_gpu_xavier_kv_handoff(tmp_path, deployment):
@@ -1177,19 +1177,24 @@ async def _verify_handoff(
     handles = read_handles()
     plan = root / before["kv_source"] / "ready.json"
     geometry = report["geometry"] = json.loads(plan.read_text())["geometry"]
+    # vLLM 0.34 uses spec names, later engines expose the group kind.
+    legacy_kinds = {
+        "FullAttentionSpec": "full_attention",
+        "MambaSpec": "mamba",
+        "MLAAttentionSpec": "mla_attention",
+        "SlidingWindowMLASpec": "sliding_window_mla",
+        "CircularBufferSpec": "circular_buffer",
+    }
+    kinds = [legacy_kinds.get(k, k) for k in geometry.get("group_types", ())]
     if report["linear"]:
-        assert set(geometry["group_types"]) == {"FullAttentionSpec", "MambaSpec"}
+        assert set(kinds) == {"full_attention", "mamba"}
     if report["mla"]:
-        assert geometry["group_types"] == ["MLAAttentionSpec"]
+        assert kinds == ["mla_attention"]
     if report["sparse"]:
-        assert "MLAAttentionSpec" in geometry["group_types"]
+        assert "mla_attention" in kinds
         if report["model_name"] == "DeepSeek-V4.1-Flash":
-            assert "SlidingWindowMLASpec" in geometry["group_types"]
-            rings = [
-                i
-                for i, kind in enumerate(geometry["group_types"])
-                if kind == "CircularBufferSpec"
-            ]
+            assert "sliding_window_mla" in kinds
+            rings = [i for i, kind in enumerate(kinds) if kind == "circular_buffer"]
             assert rings and set(rings) <= set(geometry["private_groups"])
     if report["hybrid"]:
         groups = geometry["groups"]

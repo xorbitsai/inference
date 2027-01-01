@@ -383,6 +383,7 @@ const MonitorCenter = () => {
                   <RotateCw className="size-4" />
                 </Button>
                 <Select
+                  aria-label={t('common.refreshInterval')}
                   options={REFRESH_OPTIONS}
                   className="w-32"
                   value={grafanaRefresh}

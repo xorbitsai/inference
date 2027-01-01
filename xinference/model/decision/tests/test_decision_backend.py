@@ -309,3 +309,28 @@ async def test_non_persisted_decision_handoff_and_rollback(monkeypatch):
             worker, {"decision": {"dedicated": json.dumps(invalid)}}, replace=True
         )
     assert CustomModelState.capture(worker) == snapshot
+
+
+@pytest.mark.parametrize(
+    "model_name,model_format,model_engine,expected_format,expected_engine",
+    [
+        ("d3-edge", "pytorch", None, "pytorch", None),
+        ("d3-edge", "PyTorch", None, "pytorch", None),
+        ("d3-edge", "PYTORCH", "vllm", "pytorch", "vLLM"),
+        ("clef-flash", "GGUF", None, "gguf", "llama.cpp"),
+        ("clef-flash", "Mlx", "MLX", "mlx", "MLX"),
+    ],
+)
+def test_decision_model_format_is_case_insensitive(
+    model_name, model_format, model_engine, expected_format, expected_engine
+):
+    spec = match_decision_spec(model_name, model_engine, model_format)
+    assert spec.model_format == expected_format
+    if expected_engine is not None:
+        assert spec.model_engine == expected_engine
+
+
+@pytest.mark.parametrize("model_format", ["not-a-format", "ggufv2"])
+def test_decision_unknown_model_format_is_still_rejected(model_format):
+    with pytest.raises(ValueError, match="no matching engine, format"):
+        match_decision_spec("d3-edge", None, model_format)

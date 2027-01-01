@@ -359,7 +359,7 @@ def _convert_tools(
 
 
 def _apply_tool_choice(
-    tools: List[Dict[str, Any]], choice: Any
+    tools: List[Dict[str, Any]], choice: Any, custom_tools: Set[str]
 ) -> tuple[List[Dict[str, Any]], Any]:
     """Convert tool_choice, narrowing tools to the allowed_tools subset."""
     if choice == "required" and not tools:
@@ -377,6 +377,13 @@ def _apply_tool_choice(
         if name not in names:
             raise ResponsesProtocolError(
                 f"tool_choice names a tool that is not in tools: {name}",
+                param="tool_choice",
+            )
+        declared_type = "custom" if name in custom_tools else "function"
+        if entry["type"] != declared_type:
+            raise ResponsesProtocolError(
+                f"tool_choice selects {name} as {entry['type']}, "
+                f"but it is declared as {declared_type}",
                 param="tool_choice",
             )
         return name
@@ -497,7 +504,7 @@ def parse_responses_request(raw: Any) -> ResponsesRequest:
                 "reasoning.effort must be a string", param="reasoning.effort"
             )
         body["reasoning_effort"] = effort
-    tools, choice = _apply_tool_choice(tools, raw.get("tool_choice"))
+    tools, choice = _apply_tool_choice(tools, raw.get("tool_choice"), custom_tools)
     if tools:
         body["tools"] = tools
         if choice is not None:

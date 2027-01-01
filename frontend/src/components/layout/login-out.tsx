@@ -4,7 +4,6 @@ import { SquareArrowRightExit } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
 
-import { InfoTooltip } from '@/components/ui/tooltip';
 import { LOGIN_PATH } from '@/constants';
 import { useI18n } from '@/contexts/i18n-context';
 import { removeAuthTokens } from '@/lib/auth-storage';
@@ -32,17 +31,15 @@ const LoginOut = ({ className }: LoginOutProps) => {
   };
 
   return (
-    <InfoTooltip content={t('common.loginOut')}>
-      <button
-        type="button"
-        onClick={loginout}
-        className={cn('text-muted-foreground hover:text-foreground transition-colors', className)}
-        aria-label={t('common.loginOut')}
-      >
-        <SquareArrowRightExit className="size-4" />
-        {t('common.loginOut')}
-      </button>
-    </InfoTooltip>
+    <button
+      type="button"
+      onClick={loginout}
+      className={cn('text-muted-foreground hover:text-foreground transition-colors', className)}
+      aria-label={t('common.loginOut')}
+    >
+      <SquareArrowRightExit className="size-4" />
+      {t('common.loginOut')}
+    </button>
   );
 };
 export default LoginOut;

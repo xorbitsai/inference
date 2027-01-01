@@ -33,6 +33,9 @@ export function StopGeneration({ task }: { task: GenerationTask }) {
   const { t } = useI18n();
   const context = useGenerationTasks();
   const [pending, setPending] = useState(false);
+  // No text-to-video backend implements request abort today: the engine always
+  // runs to completion, so offering Stop would only ever report "cannot stop".
+  if (task.type === 'text_to_video') return null;
   if (task.status === 'cancelling' && task.error === 'abort_unsupported') {
     return (
       <span role="status" className="text-xs text-muted-foreground">

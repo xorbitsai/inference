@@ -220,6 +220,49 @@ def qwen_lightning(monkeypatch, request):
     return model, observations, before_generate, base_scheduler, lightning_scheduler
 
 
+@pytest.mark.parametrize(
+    "names, selected, active",
+    [
+        (["style"], None, ["style"]),
+        (["style", "detail"], None, ["style", "detail"]),
+        # Adapters that the fuse options leave out must not stay active.
+        (["style", "detail"], ["default_0"], ["style"]),
+    ],
+)
+def test_every_launch_lora_is_fused(names, selected, active):
+    class Pipeline:
+        """Track adapters like diffusers with PEFT does."""
+
+        def __init__(self):
+            self.adapters, self.active, self.fused = {}, [], None
+
+        def load_lora_weights(self, path, adapter_name=None, **kwargs):
+            adapter_name = adapter_name or f"default_{len(self.adapters)}"
+            assert adapter_name not in self.adapters
+            self.adapters[adapter_name] = path
+            self.active = [adapter_name]
+
+        def get_list_adapters(self):
+            return {"transformer": list(self.adapters)}
+
+        def set_adapters(self, adapter_names):
+            assert set(adapter_names) <= set(self.adapters)
+            self.active = list(adapter_names)
+
+        def fuse_lora(self, lora_scale=1.0, adapter_names=None):
+            self.fused = [(self.adapters[name], lora_scale) for name in self.active]
+
+    model = DiffusionModel(
+        "test",
+        model_spec=match_diffusion("Qwen-Image"),
+        lora_model=[LoRA(name, f"/tmp/{name}.safetensors") for name in names],
+        lora_fuse_kwargs={"lora_scale": 0.8, "adapter_names": selected},
+    )
+    model._model = Pipeline()
+    model._apply_lora()
+    assert model._model.fused == [(f"/tmp/{name}.safetensors", 0.8) for name in active]
+
+
 @pytest.mark.asyncio
 async def test_qwen_rejects_lightning_without_a_loaded_adapter():
     model = DiffusionModel("base", model_spec=match_diffusion("Qwen-Image"))
