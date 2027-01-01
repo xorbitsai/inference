@@ -286,6 +286,21 @@ class LLMCacheManager(CacheManager):
                 ]
         return None
 
+    def _links_to_model_uri(self, specs: List[Any]) -> bool:
+        """Whether the cache directory is a link to the local model_uri of a spec.
+
+        An oci:// reference does not count: resolving it needs the network.
+        """
+        from ..utils import parse_uri
+
+        target = os.path.realpath(self._cache_dir)
+        for spec in specs:
+            if spec.model_uri:
+                scheme, path = parse_uri(spec.model_uri)
+                if scheme == "file" and os.path.realpath(path) == target:
+                    return True
+        return False
+
     def _source_record_path(self) -> str:
         return os.path.join(
             self._v2_cache_dir_prefix,
@@ -357,8 +372,8 @@ class LLMCacheManager(CacheManager):
         the same name is registered again for another repository or revision,
         reusing the directory would serve the old files, so a file is reused only
         if it came from a source the registration still declares. A link to local
-        files needs a model_uri in the registration. Nothing is deleted or moved:
-        only its owner can tell whether the old files are still wanted.
+        files needs their model_uri in the registration. Nothing is deleted or
+        moved: only its owner can tell whether the old files are still wanted.
 
         Record new hub downloads before they start, under the files they add: a
         GGUF directory can exist, with or without a record, while the download of
@@ -372,17 +387,26 @@ class LLMCacheManager(CacheManager):
         if specs is None:
             return  # a drafter, or a model that is not user-registered
         if os.path.islink(self._cache_dir):
-            # A link to the user's own model_uri directory, never a download.
-            if any(spec.model_uri is not None for spec in specs):
+            # A link to the user's own files, or to a download linked by hand.
+            if self._model_uri is not None:
+                return  # cache_uri() decides whether to keep the link
+            registered = self._links_to_model_uri(specs)
+            if registered and self.get_cache_status():
                 return
+            # A download of the files a GGUF directory lacks would replace the
+            # user's own ones.
+            problem = (
+                "are gone or lack files it needs. Add the missing files"
+                if registered
+                else "are not registered. Register that path as its model_uri"
+            )
             source = _source_of(self._llm_family.model_specs[0])
             raise ValueError(
                 f"Model {self._model_name} is registered with "
                 f"{_describe_source(source)}, but its cache directory "
                 f"{self._cache_dir} is a link to local files in "
-                f"{os.path.realpath(self._cache_dir)}. Remove that link to download "
-                f"the model, register it with a model_uri to use the local files, or "
-                f"register it under another name."
+                f"{os.path.realpath(self._cache_dir)}, which {problem}, remove that "
+                f"link to download the model, or register it under another name."
             )
         declared = [
             _source_of(spec, quantization)
@@ -806,6 +830,10 @@ class LLMCacheManager(CacheManager):
         if self._model_uri is not None:
             self._check_source(may_record=False)
             return self.cache_uri()
+        if os.path.islink(self._cache_dir):
+            # The lock below needs the parent of the linked folder, which can be
+            # gone as well.
+            self._check_source(may_record=False)
         if self._owner is not None and self.get_cache_status():
             # Nothing is downloaded, so the cache directory can be read-only.
             self._check_source(may_record=False)
