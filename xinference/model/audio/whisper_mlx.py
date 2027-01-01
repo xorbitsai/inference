@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, List, Optional
 
 from ...core.exceptions import InvalidModelRequestError
 from ...utils import dependency_import_guard, dependency_import_message
-from .utils import MLXModelThreadMixin, resolve_whisper_timestamps
+from .utils import MLXModelThreadMixin, decode_audio, resolve_whisper_timestamps
 
 if TYPE_CHECKING:
     from .core import AudioModelFamilyV2
@@ -185,11 +185,12 @@ class WhisperMLXModel(MLXModelThreadMixin):
 
             if granularity is None:
                 return {"text": text}
+            duration = len(decode_audio(audio, 16000)) / 16000
             if granularity == "segment":
                 return {
                     "task": task,
                     "language": language,
-                    "duration": segments[-1]["end"] if segments else 0,
+                    "duration": duration,
                     "text": text,
                     "segments": segments,
                 }
@@ -208,7 +209,7 @@ class WhisperMLXModel(MLXModelThreadMixin):
             return {
                 "task": task,
                 "language": language,
-                "duration": words[-1]["end"] if words else 0,
+                "duration": duration,
                 "text": text,
                 "words": words,
             }

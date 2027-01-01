@@ -119,7 +119,7 @@ class XavierBytesCacheActor(xo.Actor, CanonicalFragments):
         ):
             raise ValueError("Xavier page geometry differs from its contract")
 
-    def put(self, namespace, keys, pages, start=0):
+    def put(self, namespace, keys, pages, start=0, protected_tail=None):
         self._validate_put(namespace, keys, pages, start)
         if len(keys) > self._capacity:
             return [False] * len(keys)
@@ -132,7 +132,16 @@ class XavierBytesCacheActor(xo.Actor, CanonicalFragments):
         # Refresh an aged prefix before inserting any suffix pages. Otherwise
         # insertion can evict this chain's own head before the final refresh.
         self._touch(reversed(keys[:start]))
-        for key, page in reversed(list(zip(keys[start:], pages))):
+        suffix = list(zip(keys[start:], pages))
+        if protected_tail is None:
+            suffix.reverse()
+        else:
+            # An imported partial page has a different key from its extension.
+            # Protect both it and its ancestors for this write only, then admit
+            # the longest usable continuation in prefix order.
+            pinned.update(keys[:start])
+            pinned.add(protected_tail)
+        for key, page in suffix:
             if key not in self._pages:
                 if len(self._pages) >= self._capacity:
                     victim = next((k for k in self._pages if k not in pinned), None)
@@ -142,6 +151,8 @@ class XavierBytesCacheActor(xo.Actor, CanonicalFragments):
                     self._counts["evicted_pages"] += 1
                 self._pages[key] = page
                 self._counts["stored_pages"] += 1
+            if protected_tail is not None:
+                pinned.add(key)
         # Touch the whole chain, including its already cached prefix, so suffix
         # publication also keeps heads newer than tails. Pages remain immutable.
         self._touch(reversed(keys))

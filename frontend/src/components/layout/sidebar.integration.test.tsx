@@ -43,6 +43,7 @@ require.cache[require.resolve('@/lib/auth-refresh-lock')]!.exports = {
     Promise.resolve(action({ owner: 'test', expires: Date.now() + 15000 })),
 };
 Object.defineProperty(globalThis, 'navigator', { configurable: true, value: dom.window.navigator });
+let hasRouterList = false;
 let compactMode = false;
 Object.defineProperty(window, 'matchMedia', {
   configurable: true,
@@ -97,6 +98,8 @@ require('@/hooks/use-menu-auth');
 require.cache[require.resolve('@/hooks/use-menu-auth')]!.exports = {
   useMenuAuth: () => ({
     isAdmin,
+    hasRouterList,
+    canRegisterModel: isAdmin,
     hasModelsList,
     hasModelsRead,
     permissionsReady: true,
@@ -120,6 +123,7 @@ beforeEach(() => {
   locale = 'zh';
   isAdmin = true;
   hasModelsList = true;
+  hasRouterList = true;
   compactMode = false;
   hasModelsRead = false;
   hidden.clear();
@@ -147,6 +151,31 @@ async function render() {
 function section(path: string) {
   return host.querySelector(`a[href="${path}"]`)?.closest('section');
 }
+
+it('groups local deployment separately from gateway services and admin tools', async () => {
+  pathname = '/model-services';
+  await render();
+  const deployment = section('/launch-model')!;
+  const gateway = section('/model-services')!;
+  assert.notEqual(deployment, gateway);
+  assert.equal(section('/running-model'), deployment);
+  assert.equal(section('/register-model'), deployment);
+  assert.equal(section('/providers'), gateway);
+  assert.equal(section('/token-router'), undefined);
+  assert.match(gateway.textContent!, /menu.modelGateway.*menu.modelServices.*providers.title/);
+  isAdmin = false;
+  await render();
+  assert.ok(section('/model-services'));
+  assert.equal(section('/providers'), undefined);
+  assert.equal(section('/token-router'), undefined);
+  hasModelsList = false;
+  await render();
+  assert.ok(section('/model-services'));
+  hasRouterList = false;
+  await render();
+  assert.equal(section('/model-services'), undefined);
+  assert.doesNotMatch(host.textContent!, /menu.modelGateway/);
+});
 
 it('keeps legacy items in system and adds localized items to existing or custom sections', async () => {
   groups.push({ id: 'jobs', label: 'Jobs', labels: { zh: '任务' }, before: 'monitoring' });
@@ -494,6 +523,7 @@ it('shows the assistant only when model list access and the integration are avai
     assert.equal(assistantLauncher(), null);
 
     hasModelsList = true;
+    hasRouterList = true;
     await renderPage();
     assert.equal(availabilityChecks, 1);
     assert.equal(assistantLauncher(), null);
@@ -529,8 +559,14 @@ it('keeps generation history and account controls outside the page action bar', 
   assert.ok(header.textContent?.includes('Recent generations'));
   assert.ok(host.querySelector('main header')?.textContent?.includes('Create task'));
   assert.ok(!host.querySelector('main')?.textContent?.includes('Recent generations'));
-  const account = header.querySelector<HTMLButtonElement>('[aria-label="alice"]')!;
+  const account = header.querySelector<HTMLButtonElement>(
+    '[aria-label^="preferences.accountSettings"]'
+  )!;
   assert.equal(account.getAttribute('aria-expanded'), 'false');
+  // A disclosure over the account panel, not an ARIA menu: the panel is a plain
+  // container of links, so no menu popup role is advertised.
+  assert.equal(account.getAttribute('aria-haspopup'), null);
+  assert.equal(account.getAttribute('aria-controls'), 'account-menu-panel');
   await act(async () => account.click());
   assert.equal(account.getAttribute('aria-expanded'), 'true');
   assert.equal(
@@ -549,10 +585,20 @@ it('keeps generation history and account controls outside the page action bar', 
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
   });
   assert.equal(account.getAttribute('aria-expanded'), 'false');
+  assert.equal(document.getElementById('account-menu-panel')?.hasAttribute('hidden'), true);
 });
 
 async function openPassword() {
-  const button = host.querySelector<HTMLButtonElement>(
+  const account = host.querySelector<HTMLButtonElement>(
+    '[aria-label^="preferences.accountSettings"]'
+  )!;
+  if (account.getAttribute('aria-expanded') !== 'true') {
+    await act(async () => account.click());
+  }
+  const panel = document.getElementById('account-menu-panel');
+  assert.ok(panel);
+  assert.equal(panel.hasAttribute('hidden'), false);
+  const button = panel.querySelector<HTMLButtonElement>(
     '[aria-label="userManagement.changePassword"]'
   );
   assert.ok(button);

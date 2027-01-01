@@ -24,7 +24,7 @@ def model(cls=SGLANGChatModel):
         stop=None,
         chat_template="template",
         model_ability=["chat", "vision"],
-        has_architecture=lambda architecture: architecture == "Qwen3ForCausalLM",
+        has_architecture=lambda *architectures: "Qwen3ForCausalLM" in architectures,
     )
     instance.reasoning_parser = ReasoningParser(
         reasoning_content=True,
@@ -35,6 +35,8 @@ def model(cls=SGLANGChatModel):
     )
     instance._model_config = {"reasoning_parser": "xinference_test"}
     instance._active_request_ids = set()
+    instance._prefill_tokenizer = None
+    instance._prefill_tokenizer_lock = asyncio.Lock()
     return instance
 
 

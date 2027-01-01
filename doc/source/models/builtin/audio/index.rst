@@ -66,6 +66,8 @@ The following is a list of built-in audio models in Xinference:
   
    fun-asr-nano-2512
   
+   groovamusic
+
    indextts-2.5
   
    indextts2

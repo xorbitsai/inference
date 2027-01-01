@@ -654,3 +654,176 @@ msgstr ""
 "使用者必須登入並具備 ``models:list`` 權限才能開啟或續期 Widget 工作階段。工具授權最長有效 15 "
 "分鐘，若登入權杖提早到期，授權也會隨之失效。工具授權到期後，同一使用者可在一小時內使用有效的登入權杖續期。工作階段保存在記憶體中，Xinference "
 "重新啟動後必須重新開啟。"
+
+#: ../../source/getting_started/environments.rst:456
+msgid "XINFERENCE_GATEWAY_CONFIG"
+msgstr "XINFERENCE_GATEWAY_CONFIG"
+
+#: ../../source/getting_started/environments.rst:458
+msgid "Path to a JSON file that maps aliases to OpenAI-compatible chat endpoints. Set the provider key on the API server and restart it after changes. Use HTTPS except for loopback tests. In this example, requests to ``/v1/chat/completions`` with ``model=\"external:deepseek\"`` send the conversation to DeepSeek and may incur charges. Restrict access to this alias with Xinference authentication."
+msgstr "指定 JSON 檔案的路徑，將別名對應至相容於 OpenAI 的對話端點。在 API 伺服器設定供應商金鑰，變更後重新啟動服務。除了本機回送測試外，請使用 HTTPS。在此範例中，向 ``/v1/chat/completions`` 傳送 ``model=\"external:deepseek\"`` 的請求會將對話傳給 DeepSeek，並可能產生費用。請使用 Xinference 驗證機制限制此別名的存取權。"
+
+#: ../../source/getting_started/environments.rst:480
+msgid "With advanced authentication, administrators can also open **Providers** to test an endpoint, select or enter chat model IDs and assign aliases. Testing reads the model list without sending a chat request. Saving applies immediately on this API host. The server encrypts these settings in ``$XINFERENCE_HOME/gateway/providers.enc`` with a key derived from the authentication encryption secret. File aliases are read-only in the UI. External models reject requests that require ``cache_salt``."
+msgstr "啟用進階驗證後，管理員也可以在 **模型供應商** 頁面測試連線、選擇或輸入對話模型 ID 並設定別名。測試僅讀取模型清單，不會傳送對話請求。儲存後立即在目前的 API 主機生效。伺服器使用從驗證加密金鑰衍生的金鑰，將設定加密儲存在 ``$XINFERENCE_HOME/gateway/providers.enc`` 中。設定檔中的別名在介面上是唯讀的。外部模型會拒絕需要 ``cache_salt`` 的請求。"
+
+#: ../../source/getting_started/environments.rst:488
+msgid "Discovery excludes known non-chat models from the list and count. If the provider returns only model IDs, Xinference uses the built-in catalog and common naming patterns. Check unfamiliar IDs before adding them."
+msgstr "模型清單和數量會排除已知的非對話模型。如果供應商只傳回模型 ID，Xinference 會根據內建模型目錄和常見命名規則進行篩選。新增陌生的模型 ID 前，請先確認它支援對話。"
+
+#: ../../source/getting_started/environments.rst:492
+msgid "The provider name is visible to users who can see the alias. Model Services and the model list and detail APIs use the name set in **Providers**. For a file alias, set the optional ``provider_name`` field to supply this display name."
+msgstr "能檢視別名的使用者也能看到供應商名稱。模型服務頁面、模型清單和詳細資料 API 使用在 **模型供應商** 中設定的名稱。若透過檔案設定別名，可使用選用欄位 ``provider_name`` 指定顯示名稱。"
+
+#: ../../source/getting_started/environments.rst:496
+msgid "An invalid configuration or missing API key prevents startup. If a file alias conflicts with an enabled alias in **Providers**, Xinference omits it from the model list and returns HTTP 409 for that ID. Disable or rename the stored alias to resolve the conflict."
+msgstr "設定無效或缺少 API 金鑰會導致啟動失敗。若檔案中的別名與 **模型供應商** 中已啟用的別名衝突，模型清單會隱藏該 ID，存取時傳回 HTTP 409。請停用或重新命名已儲存的別名。"
+
+#: ../../source/getting_started/environments.rst:501
+msgid "An enabled autostart entry reserves its model ID even before the model starts. At startup, Xinference logs any conflict with a file alias. It hides the conflicting ID from the model list and returns HTTP 409 for requests to that ID until you resolve the conflict."
+msgstr "啟用自動啟動後，即使模型尚未啟動，其模型 ID 也已保留。Xinference 啟動時會在日誌中記錄與設定檔中別名的衝突。解決衝突前，模型清單會隱藏該 ID，對該 ID 的請求會收到 HTTP 409。"
+
+#: ../../source/getting_started/environments.rst:506
+msgid "Each API process shares a pool of 100 connections across external chat providers and keeps up to 20 idle connections. Requests wait up to 5 seconds for a connection from the pool before returning HTTP 504. Non-streaming responses larger than 8 MiB return HTTP 502."
+msgstr "每個 API 程序中的所有外部聊天供應商共用一個連線池，最多容納 100 個連線，其中最多保留 20 個閒置連線。請求等待 5 秒仍未從連線池取得連線時，Xinference 會傳回 HTTP 504。非串流回應超過 8 MiB 時，Xinference 會傳回 HTTP 502。"
+
+#: ../../source/getting_started/environments.rst:511
+msgid "For external chat requests, the connection timeout is 10 seconds. The read timeout is 300 seconds of inactivity, including gaps between chunks. A timeout before the response starts returns HTTP 504. If streaming has already started, the stream ends early."
+msgstr "外部聊天請求的連線逾時時間為 10 秒。連續 300 秒未收到資料就會觸發讀取逾時，此限制也適用於相鄰資料區塊之間的等待時間。如果在回應開始前逾時，Xinference 會傳回 HTTP 504。如果串流回應已經開始，串流會提早結束。"
+
+#: ../../source/getting_started/environments.rst:516
+msgid "Changing ``XINFERENCE_AUTH_ENCRYPTION_KEY`` makes ``providers.enc`` unreadable (HTTP 503). Restore the original key or move the file aside and reconfigure the providers."
+msgstr "變更 ``XINFERENCE_AUTH_ENCRYPTION_KEY`` 後將無法讀取 ``providers.enc`` （HTTP 503）。請還原原始金鑰，或移走該檔案後重新設定供應商。"
+
+#: ../../source/getting_started/environments.rst:520
+msgid "Keep provider settings and startup aliases identical on all API servers sharing a supervisor. Xinference does not synchronize them across hosts."
+msgstr "共用同一個 Supervisor 的所有 API 伺服器必須保持供應商設定及啟動檔中的別名一致。Xinference 不會在主機之間同步這些設定。"
+
+#: ../../source/getting_started/environments.rst:523
+msgid "Administrators can list, create, test, update and delete providers using these endpoints. Use the current ``revision`` in the update body or delete query."
+msgstr "管理員可透過下列端點列出、建立、測試、更新及刪除供應商。更新時請在請求本文中提供目前的 ``revision`` ，刪除時則作為查詢參數。"
+
+#: ../../source/getting_started/environments.rst:526
+msgid "These endpoints require advanced authentication and the ``admin`` scope. With advanced authentication disabled, they return HTTP 404."
+msgstr "這些端點要求啟用進階驗證並具備 ``admin`` 權限。未啟用進階驗證時，端點會傳回 HTTP 404。"
+
+#: ../../source/getting_started/environments.rst:529
+msgid "Create and update return the saved provider with ``id`` and ``revision``, without ``api_key``. Send the full ``models`` list on update. To reuse a stored key, keep ``base_url`` unchanged and omit ``api_key``. For discovery with a stored key, also supply ``id`` and ``revision``."
+msgstr "建立與更新會傳回已儲存的供應商資訊，包含 ``id`` 和 ``revision`` ，不包含 ``api_key`` 。更新時請提交完整的 ``models`` 清單。若要重用已儲存的金鑰，請保持 ``base_url`` 不變並省略 ``api_key`` 。使用已儲存的金鑰查詢模型清單時，還需提供 ``id`` 和 ``revision`` 。"
+
+#: ../../source/getting_started/environments.rst:567
+#: ../../source/getting_started/environments.rst:617
+msgid "Cause"
+msgstr "原因"
+
+#: ../../source/getting_started/environments.rst:569
+msgid "Invalid JSON or a body that is not an object"
+msgstr "JSON 無效或請求本文不是物件"
+
+#: ../../source/getting_started/environments.rst:570
+msgid "Stale revision, missing provider or model ID conflict"
+msgstr "版本已過期、供應商不存在或模型 ID 衝突"
+
+#: ../../source/getting_started/environments.rst:571
+msgid "Invalid fields, missing revision on delete or new key required"
+msgstr "欄位無效、刪除時缺少版本號或需要新金鑰"
+
+#: ../../source/getting_started/environments.rst:572
+msgid "Discovery failed or the provider returned an invalid catalog"
+msgstr "查詢失敗或供應商傳回的模型清單無效"
+
+#: ../../source/getting_started/environments.rst:573
+msgid "Provider storage or model ownership check unavailable"
+msgstr "供應商儲存空間無法使用或無法檢查模型 ID 歸屬"
+
+#: ../../source/getting_started/environments.rst:574
+msgid "Provider discovery timed out"
+msgstr "查詢供應商模型清單逾時"
+
+#: ../../source/getting_started/environments.rst:577
+msgid "Local-first chat routing"
+msgstr "優先使用本機模型的對話路由"
+
+#: ../../source/getting_started/environments.rst:580
+msgid "With advanced authentication, administrators configure routes separately on each API host. Routes do not sync across hosts. Each route requires a local chat model UID, an enabled external alias in ``fallback`` and explicit consent (``allow_external`` must be ``true``). Sending conversations may incur charges."
+msgstr "啟用進階驗證後，管理員需在每台 API 主機上分別設定路由。路由不會跨主機同步。每條路由都必須指定本機對話模型的 UID，在 ``fallback`` 中填入已啟用的外部模型別名，並將 ``allow_external`` 設為 ``true`` 以明確允許對外傳送。向供應商傳送對話可能產生費用。"
+
+#: ../../source/getting_started/environments.rst:595
+msgid "The route appears in ``/v1/models``. The caller needs access to the route, the local model and, for fallback, the external alias. Send the header ``X-Xinference-Local-Only: true`` to prevent external calls."
+msgstr "路由會出現在 ``/v1/models`` 中。呼叫者需要有權存取路由和本機模型，使用備用模型時還需有權存取外部別名。傳送 ``X-Xinference-Local-Only: true`` 標頭可禁止外部呼叫。"
+
+#: ../../source/getting_started/environments.rst:599
+msgid "Xinference uses the fallback when the primary is missing or loading. Set ``fallback_on_overload`` to ``true`` to include exhausted local capacity. Authorization and admission failures never trigger fallback. Once local inference starts, Xinference never replays the request, even if a stream fails."
+msgstr "主要模型不存在或正在載入時，Xinference 會使用備用模型。將 ``fallback_on_overload`` 設為 ``true`` 後，本機容量耗盡時也會切換到備用模型。授權或請求准入失敗不會觸發切換。本機推論一旦開始，即使串流中斷，Xinference 也不會重新傳送請求。"
+
+#: ../../source/getting_started/environments.rst:604
+msgid "Use ``GET /v1/routed_models`` to list configurations. Include the current ``revision`` in the full configuration for ``PUT`` or in the query for ``DELETE``. Both use ``/v1/routed_models/smart-chat`` in this example. Stale revisions return HTTP 409."
+msgstr "使用 ``GET /v1/routed_models`` 查看設定清單。用 ``PUT`` 更新時，請在完整設定中傳入目前的 ``revision``，用 ``DELETE`` 刪除時則透過查詢參數傳入。本例中兩個操作的路徑均為 ``/v1/routed_models/smart-chat``。版本過期時會傳回 HTTP 409。"
+
+#: ../../source/getting_started/environments.rst:609
+msgid "``PUT`` replaces the entire route. Omitting ``enabled`` resets it to ``true``. Omitting ``fallback_on_overload`` resets it to ``false``."
+msgstr "``PUT`` 會取代整條路由。省略 ``enabled`` 時，該欄位會重設為 ``true``。省略 ``fallback_on_overload`` 時，該欄位會重設為 ``false``。"
+
+#: ../../source/getting_started/environments.rst:612
+msgid "Requests with ``cache_salt`` can only run locally. An attempted fallback returns HTTP 400. With ``XINFERENCE_REQUIRE_CACHE_SALT=1``, external fallback is unavailable."
+msgstr "帶有 ``cache_salt`` 的請求只能在本機執行，嘗試切換到外部模型時會傳回 HTTP 400。設定 ``XINFERENCE_REQUIRE_CACHE_SALT=1`` 後無法使用外部備用模型。"
+
+#: ../../source/getting_started/environments.rst:619
+msgid "Invalid JSON or attempted fallback with cache isolation"
+msgstr "JSON 無效，或在啟用快取隔離時嘗試切換到外部模型"
+
+#: ../../source/getting_started/environments.rst:620
+msgid "Model ID conflict or stale revision"
+msgstr "模型 ID 衝突或版本已過期"
+
+#: ../../source/getting_started/environments.rst:621
+msgid "Invalid route, missing consent or unknown fallback alias"
+msgstr "路由無效、未明確允許對外傳送或備用模型別名不存在"
+
+#: ../../source/getting_started/environments.rst:622
+msgid "Route storage, ownership check or fallback unavailable"
+msgstr "路由儲存空間、模型歸屬檢查或備用模型無法使用"
+
+#: ../../source/getting_started/environments.rst:625
+msgid "Ordered chat fallback"
+msgstr "依序切換備援聊天模型"
+
+#: ../../source/getting_started/environments.rst:628
+msgid "Use ``fallback`` to try 2 to 8 distinct chat targets in order. You can mix local model UIDs and enabled external aliases. Set ``allow_external`` to ``true`` if any target is external."
+msgstr "使用 ``fallback`` 依序嘗試 2 到 8 個不同的聊天目標。可以混用本機模型 UID 和已啟用的外部別名。只要包含外部目標，就必須將 ``allow_external`` 設為 ``true``。"
+
+#: ../../source/getting_started/environments.rst:639
+msgid "Call ``routed:team-chat`` through ``/v1/chat/completions``. The caller needs access to the route and each attempted target. Both ``X-Xinference-Local-Only: true`` and ``cache_salt`` skip external targets."
+msgstr "透過 ``/v1/chat/completions`` 呼叫 ``routed:team-chat``。呼叫者必須有權存取路由及實際嘗試的每個目標。指定 ``X-Xinference-Local-Only: true`` 或 ``cache_salt`` 都會略過外部目標。"
+
+#: ../../source/getting_started/environments.rst:643
+msgid "Local targets follow the same fallback rules as ``local_first``. Xinference skips unavailable aliases and tries the next target if it cannot establish a connection or obtain one from the pool."
+msgstr "本機目標沿用 ``local_first`` 的備援規則。Xinference 會略過無法使用的別名。若無法建立連線或從連線池取得連線，Xinference 會嘗試下一個目標。"
+
+#: ../../source/getting_started/environments.rst:647
+msgid "Once a request may have reached a provider, Xinference stops switching targets. This includes HTTP errors, write or read timeouts and interrupted streams."
+msgstr "一旦請求可能已送達服務供應商，Xinference 就會停止切換目標。這包括 HTTP 錯誤、寫入或讀取逾時及串流回應中斷。"
+
+#: ../../source/getting_started/environments.rst:650
+msgid "For requests with ``logit_bias``, ``fallback`` follows the configured order. Xinference forwards the parameter unchanged to a selected external target. If it selects a local model, it returns HTTP 501 and stops."
+msgstr "請求包含 ``logit_bias`` 時，``fallback`` 仍會依設定的順序選擇目標。選到外部目標時，Xinference 會原樣轉送此參數。選到本機模型時，Xinference 會回傳 HTTP 501，並停止嘗試後續目標。"
+
+#: ../../source/getting_started/environments.rst:654
+msgid "Inspect a routed chat request"
+msgstr "查看聊天請求的路由過程"
+
+#: ../../source/getting_started/environments.rst:657
+msgid "For ``local_first`` and ``fallback``, inspect the response headers from ``/v1/chat/completions``. In this example a busy local model caused a switch to an external alias. The provider display name is optional. Decode percent escapes in the backend and provider values."
+msgstr "使用 ``local_first`` 或 ``fallback`` 時，可以查看 ``/v1/chat/completions`` 的回應標頭。下例中，本機模型忙碌，請求轉到了外部別名。供應商的顯示名稱為選填項目。讀取後端與供應商名稱時，請解碼百分比編碼。"
+
+#: ../../source/getting_started/environments.rst:671
+msgid "``primary`` means the first eligible target was selected. Otherwise the reason describes the last switch. Targets excluded by local-only or cache isolation rules do not count as attempts."
+msgstr "``primary`` 表示選取了第一個符合條件的目標。其他情況下，原因欄位說明最近一次切換的原因。因僅限本機或快取隔離規則而排除的目標不計入嘗試次數。"
+
+#: ../../source/getting_started/environments.rst:675
+msgid "Find ``X-Request-ID`` in the API host's ``routed_chat`` log to see the ordered attempts, outcome and elapsed time in milliseconds. This record excludes message content and credentials. Streaming duration includes generation. A stream can fail after HTTP 200. When OpenTelemetry is enabled, the request span also includes routing attributes and attempt events."
+msgstr "在 API 主機的 ``routed_chat`` 記錄中搜尋 ``X-Request-ID`` 的值，即可查看依序嘗試的目標、結果與耗時（毫秒）。此記錄不包含訊息內容或認證資訊。串流請求的耗時包括生成時間，回傳 HTTP 200 後仍可能發生串流錯誤。啟用 OpenTelemetry 後，請求的追蹤區段也會包含路由屬性與每次嘗試的事件。"
+
+#: ../../source/getting_started/environments.rst:681
+msgid "With metrics enabled, query ``/metrics`` on the API host. Each request contributes one outcome and one duration. Each switch contributes one fallback. Model names and request IDs stay out of metric labels."
+msgstr "啟用指標後，可在 API 主機上查詢 ``/metrics``。每個請求記錄一次結果和一次耗時，每次切換計為一次備援切換。指標標籤不包含模型名稱或請求 ID。"

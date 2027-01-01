@@ -11,3 +11,6 @@ numpy<2.5
 # Constrain transitive datasets as well as the packages installed directly.
 datasets==4.4.1
 diffusers==0.35.1
+# Match ACE-Music-V1-Flash. PyAV 19.2.0 buffers the first MP3 chunks
+# and fails to flush the 320 kbps stream in test_single_stream_container.
+av==16.1.0

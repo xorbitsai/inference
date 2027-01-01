@@ -493,8 +493,9 @@ class ToolParser:
                 return value
             python_literal = True
         types = ToolParser._schema_types(schema)
-        accepts_strings = types is not None and "string" in types
-        if python_literal or accepts_strings:
+        # A local $ref can allow only strings even when no type is inline.
+        may_accept_strings = types is None or "string" in types
+        if python_literal or (schema and may_accept_strings):
             text_allowed = ToolParser._schema_accepts(schema, value, root)
             if text_allowed != ToolParser._schema_accepts(schema, decoded, root):
                 return value if text_allowed else decoded

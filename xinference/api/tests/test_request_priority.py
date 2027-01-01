@@ -2,6 +2,7 @@
 # Licensed under the Apache License, Version 2.0.
 # CI: linux
 
+import asyncio
 import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -212,3 +213,183 @@ async def test_streaming_priority_configuration_errors_use_sse(
     chunks = [chunk async for chunk in response.body_iterator]
     assert len(chunks) == 1
     assert json.loads(chunks[0]["data"]) == {"error": message}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("endpoint", ["chat", "completion"])
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("state_handle", [None, "trusted-handle-0"])
+@pytest.mark.parametrize("supports_handle", [True, False])
+async def test_api_forwards_inference_execution_handle_from_state_only(
+    monkeypatch, endpoint, stream, state_handle, supports_handle
+):
+    async def chunks():
+        yield {"data": '{"choices": []}'}
+
+    model = SimpleNamespace(
+        uid=b"priority-model-0",
+        chat=AsyncMock(return_value=chunks() if stream else b'{"choices": []}'),
+        generate=AsyncMock(return_value=chunks() if stream else b'{"choices": []}'),
+        supports_execution_handle=AsyncMock(return_value=supports_handle),
+        is_vllm_backend=AsyncMock(return_value=False),
+        is_transformers_batching_enabled=AsyncMock(return_value=False),
+    )
+    supervisor = SimpleNamespace(
+        get_model=AsyncMock(return_value=model),
+        get_chat_model=AsyncMock(return_value=(model, False)),
+        describe_model=AsyncMock(
+            return_value={"model_family": "test-family", "model_engine": "transformers"}
+        ),
+    )
+    api = object.__new__(restful_api.RESTfulAPI)
+    api._get_supervisor_ref = AsyncMock(return_value=supervisor)
+    api._set_trace_model = api._set_trace_model_type = MagicMock()
+    api._check_model_access = MagicMock()
+    api._report_error_event = AsyncMock()
+    api._get_model_last_error = AsyncMock(side_effect=lambda uid, error: error)
+    monkeypatch.setattr(restful_api, "XINFERENCE_TOKEN_ROUTER_ENABLED", False)
+    body = dict(
+        model="priority-model",
+        messages=[{"role": "user", "content": "hello"}],
+        prompt="hello",
+        stream=stream,
+        inference_execution_handle="body-injected-handle",
+    )
+    if endpoint == "chat":
+        body["priority_hint"] = -1
+        monkeypatch.setattr(restful_api.inference_diagnostics, "ENABLED", True)
+    state = SimpleNamespace()
+    if state_handle is not None:
+        state.inference_execution_handle = state_handle
+    request = SimpleNamespace(
+        json=AsyncMock(return_value=body), headers={}, state=state
+    )
+    handler = (
+        api.create_chat_completion if endpoint == "chat" else api.create_completion
+    )
+    response = await handler(request)
+    if stream:
+        assert [item async for item in response.body_iterator]
+    call = model.chat if endpoint == "chat" else model.generate
+    call.assert_awaited_once()
+    assert "inference_execution_handle" not in call.await_args.args[1]
+    if state_handle is None or not supports_handle:
+        assert "inference_execution_handle" not in call.await_args.kwargs
+    else:
+        assert call.await_args.kwargs["inference_execution_handle"] == state_handle
+
+
+@pytest.mark.asyncio
+async def test_supports_execution_handle_uses_bounded_xoscar_probe(monkeypatch):
+    class TrueModel:
+        async def supports_execution_handle(self):
+            return True
+
+    class FalseModel:
+        async def supports_execution_handle(self):
+            return 1
+
+    async def fake_wait_for(awaitable, timeout):
+        assert timeout == 1.0
+        return await awaitable
+
+    monkeypatch.setattr(restful_api.xo, "wait_for", fake_wait_for)
+    assert await restful_api._supports_execution_handle(TrueModel()) is True
+    assert await restful_api._supports_execution_handle(FalseModel()) is False
+    assert await restful_api._supports_execution_handle(SimpleNamespace()) is False
+
+
+@pytest.mark.asyncio
+async def test_supports_execution_handle_fails_closed_on_timeout_and_error(monkeypatch):
+    class Model:
+        async def supports_execution_handle(self):
+            return True
+
+    async def timeout(awaitable, timeout):
+        assert timeout == 1.0
+        awaitable.close()
+        raise asyncio.TimeoutError
+
+    monkeypatch.setattr(restful_api.xo, "wait_for", timeout)
+    assert await restful_api._supports_execution_handle(Model()) is False
+
+    async def error(awaitable, timeout):
+        await awaitable
+        raise RuntimeError("reload not ready")
+
+    monkeypatch.setattr(restful_api.xo, "wait_for", error)
+    assert await restful_api._supports_execution_handle(Model()) is False
+
+
+@pytest.mark.parametrize("endpoint", ["chat", "completion"])
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.asyncio
+async def test_api_awaits_inference_admission_callback_and_forwards_trusted_handle(
+    monkeypatch, endpoint, stream
+):
+    async def chunks():
+        yield {"data": '{"choices": []}'}
+
+    model = SimpleNamespace(
+        uid=b"priority-model-0",
+        chat=AsyncMock(return_value=chunks() if stream else b'{"choices": []}'),
+        generate=AsyncMock(return_value=chunks() if stream else b'{"choices": []}'),
+        supports_execution_handle=AsyncMock(return_value=True),
+        is_vllm_backend=AsyncMock(return_value=False),
+        is_transformers_batching_enabled=AsyncMock(return_value=False),
+    )
+    supervisor = SimpleNamespace(
+        get_model=AsyncMock(return_value=model),
+        get_chat_model=AsyncMock(return_value=(model, False)),
+        describe_model=AsyncMock(
+            return_value={"model_family": "test-family", "model_engine": "transformers"}
+        ),
+    )
+    api = object.__new__(restful_api.RESTfulAPI)
+    api._get_supervisor_ref = AsyncMock(return_value=supervisor)
+    api._set_trace_model = api._set_trace_model_type = MagicMock()
+    api._check_model_access = MagicMock()
+    api._report_error_event = AsyncMock()
+    api._get_model_last_error = AsyncMock(side_effect=lambda uid, error: error)
+    monkeypatch.setattr(restful_api, "XINFERENCE_TOKEN_ROUTER_ENABLED", False)
+    body = dict(
+        model="priority-model",
+        messages=[{"role": "user", "content": "hello"}],
+        prompt="hello",
+        stream=stream,
+        inference_execution_handle="body-injected-handle",
+    )
+    if endpoint == "chat":
+        body["priority_hint"] = -1
+        monkeypatch.setattr(restful_api.inference_diagnostics, "ENABLED", True)
+    state = SimpleNamespace()
+    request = SimpleNamespace(
+        json=AsyncMock(return_value=body), headers={}, state=state
+    )
+    request.receive = asyncio.Event().wait
+
+    async def _set_trusted_admission_handle(*args, **kwargs):
+        request.state.inference_execution_handle = "trusted-admission-handle"
+        return None
+
+    admission = AsyncMock(side_effect=_set_trusted_admission_handle)
+    request.state.inference_admission = admission
+    handler = (
+        api.create_chat_completion if endpoint == "chat" else api.create_completion
+    )
+    response = await handler(request)
+    if stream:
+        assert [item async for item in response.body_iterator]
+    call = model.chat if endpoint == "chat" else model.generate
+    call.assert_awaited_once()
+    assert "inference_execution_handle" not in call.await_args.args[1]
+    admission.assert_awaited_once()
+    assert call.await_args.kwargs["inference_execution_handle"] == (
+        "trusted-admission-handle"
+    )
+    assert (
+        call.await_args.kwargs["inference_execution_handle"] != "body-injected-handle"
+    )
+    raw_params = call.await_args.kwargs["raw_params"]
+    assert raw_params["inference_execution_handle"] == "body-injected-handle"
+    assert "execution_handle" not in raw_params

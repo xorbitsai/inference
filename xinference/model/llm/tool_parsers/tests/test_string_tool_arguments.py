@@ -404,6 +404,29 @@ def test_nullable_enum_parameters_follow_allowed_values(parser_name):
 
 
 @pytest.mark.parametrize("parser_name", PARSERS)
+def test_referenced_string_enum_arguments(parser_name):
+    parser_cls, render = PARSERS[parser_name]
+    model = _model(parser_cls)
+    tools = _tools("save")
+    parameters = tools[0]["function"]["parameters"]
+    parameters["$defs"] = {"Status": {"type": "string", "enum": ["404", "true"]}}
+    status = {"$ref": "#/$defs/Status"}
+    nullable = {"anyOf": [status, {"type": "null"}]}
+    parameters["properties"].update(status=status, enabled=nullable, note=nullable)
+    text = render([("status", "404"), ("enabled", "true"), ("note", "null")])
+    expected = {"status": "404", "enabled": "true", "note": None}
+
+    result = model._post_process_completion(
+        None, "test-model", _completion(text), tools
+    )
+    tool_calls = result["choices"][0]["message"]["tool_calls"]
+    assert json.loads(tool_calls[0]["function"]["arguments"]) == expected
+
+    chunks = model._to_tool_completion_chunks(_chunks(text), tools=tools)
+    assert _streamed_arguments(chunks) == [expected]
+
+
+@pytest.mark.parametrize("parser_name", PARSERS)
 def test_string_or_array_parameters_still_decode_arrays(parser_name):
     parser_cls, render = PARSERS[parser_name]
     model = _model(parser_cls)
