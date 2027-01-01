@@ -16,8 +16,9 @@
 import asyncio
 from concurrent.futures import Future
 from copy import deepcopy
+from importlib import import_module
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 import torch
@@ -307,7 +308,9 @@ class _TokenStreamRuntime:
         return {"input_ids": torch.ones((len(prompts), 1), dtype=torch.long)}
 
 
-def _load_token_stream_model(monkeypatch, tmp_path, model_class, model_config):
+def _load_token_stream_model(
+    monkeypatch, tmp_path, model_class, model_config, load=True
+):
     family = SimpleNamespace(
         model_name="test",
         model_family=None,
@@ -343,7 +346,8 @@ def _load_token_stream_model(monkeypatch, tmp_path, model_class, model_config):
     monkeypatch.setattr(model, "build_decode_kwargs", runtime.build_decode_kwargs)
     if hasattr(model, "chat"):
         monkeypatch.setattr(model, "_get_full_prompt", lambda *args: "prompt")
-    model.load()
+    if load:
+        model.load()
     return model
 
 
@@ -870,3 +874,116 @@ async def test_legacy_prefill_stop_keeps_batch_peer(monkeypatch, tmp_path):
     result = peer.result(timeout=0)
     assert result["choices"][0]["finish_reason"] == "length"
     assert result["choices"][0]["text"] == "5" + "2" * 39
+
+
+def _model_actor(monkeypatch, model):
+    from .....core.model import ModelActor
+    from ..core import logger
+
+    model.model_family.to_description = lambda: {}
+    actor = ModelActor("supervisor", "worker", model, "test-0")
+    actor._model_state, actor.record_metrics = "ready", AsyncMock()
+    warning = Mock()
+    monkeypatch.setattr(logger, "warning", warning)
+    return actor, warning
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("max_num_seqs", [1, 16])
+async def test_ignored_params_warn_direct_and_batched(
+    monkeypatch, tmp_path, max_num_seqs
+):
+    from ..gemma4 import Gemma4ChatModel
+
+    model = _load_token_stream_model(
+        monkeypatch, tmp_path, Gemma4ChatModel, {"max_num_seqs": max_num_seqs}
+    )
+    assert (model._batch_scheduler is None) == (max_num_seqs == 1)
+    monkeypatch.setattr(model, "build_direct_chat_result", Mock(return_value={}))
+    actor, warning = _model_actor(monkeypatch, model)
+    messages = [{"role": "user", "content": "hi"}]
+    try:
+        for config in (
+            {"seed": None, "logprobs": False, "presence_penalty": 0.0},
+            {"response_format": {"type": "text"}},
+            {"seed": 0, "response_format": {"type": "json_object"}},
+            {"seed": 1, "logprobs": 0, "guided_decoding_backend": "outlines"},
+        ):
+            await actor.chat(
+                messages, {"max_tokens": 2, "repetition_penalty": 1.0, **config}
+            )
+    finally:
+        model.stop()
+    assert [call.args[-1] for call in warning.call_args_list] == [
+        "response_format, seed",
+        "guided_decoding_backend, logprobs",
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "module, name",
+    [
+        ("chatglm", "ChatglmPytorchChatModel"),
+        ("gpt_oss", "GPTOSSPytorchChatModel"),
+        ("multimodal.glm4v", "Glm4VModel"),
+        ("multimodal.minicpmv26", "MiniCPMV26Model"),
+        ("multimodal.minicpmv45", "MiniCPMV45Model"),
+        ("multimodal.minicpmv46", "MiniCPMV46Model"),
+        ("multimodal.minicpmv47", "MiniCPMV47Model"),
+        ("multimodal.qwen2_vl", "Qwen2VLChatModel"),
+    ],
+)
+async def test_ignored_params_warn_for_overriding_models(
+    monkeypatch, tmp_path, module, name
+):
+    model_class = getattr(import_module(f"...{module}", __name__), name)
+    model = _load_token_stream_model(monkeypatch, tmp_path, model_class, {}, load=False)
+    monkeypatch.setattr(model, "chat", AsyncMock(return_value={}))
+    monkeypatch.setattr(model, "generate", AsyncMock(return_value={}))
+    actor, warning = _model_actor(monkeypatch, model)
+    await actor.chat([], {"seed": 1})
+    await actor.generate("prompt", {"presence_penalty": 1.5})
+    assert [call.args[-1] for call in warning.call_args_list] == [
+        "seed",
+        "presence_penalty",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_ignored_response_format_warns_for_completions(monkeypatch, tmp_path):
+    from .....api.restful_api import RESTfulAPI
+    from ..core import PytorchModel
+
+    model = _load_token_stream_model(
+        monkeypatch, tmp_path, PytorchModel, {}, load=False
+    )
+    generate = AsyncMock(return_value="{}")
+    monkeypatch.setattr(model, "generate", generate)
+    actor, warning = _model_actor(monkeypatch, model)
+    ref = SimpleNamespace(
+        uid=b"m-0",
+        is_vllm_backend=AsyncMock(return_value=False),
+        generate=actor.generate,
+    )
+    supervisor = SimpleNamespace(
+        get_model=AsyncMock(return_value=ref),
+        describe_model=AsyncMock(return_value={"model_engine": "transformers"}),
+    )
+    api = object.__new__(RESTfulAPI)
+    api._get_supervisor_ref = AsyncMock(return_value=supervisor)
+    api._set_trace_model = api._set_trace_model_type = Mock()
+    api._check_model_access = Mock()
+    api._report_error_event = AsyncMock()
+
+    counts = []
+    for kind in ("text", "json_object", "json_object"):
+        body = {"model": "m", "prompt": "hi", "response_format": {"type": kind}}
+        request = SimpleNamespace(
+            json=AsyncMock(return_value=body), headers={}, state=SimpleNamespace()
+        )
+        await api.create_completion(request)
+        assert "response_format" not in generate.await_args.args[1]
+        counts.append(warning.call_count)
+    assert counts == [0, 1, 1]
+    assert warning.call_args.args[-1] == "response_format"

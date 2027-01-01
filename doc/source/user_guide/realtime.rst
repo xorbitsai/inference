@@ -7,7 +7,7 @@ Use ``WS /v1/models/{model_uid}/realtime`` for continuous media input. When auth
 
 The configured ``XINFERENCE_ALLOWED_IPS`` allowlist also applies before WebSocket upgrade.
 
-The initial adapter is opt-in segmental transcription for PyTorch ``Fun-ASR-Nano-2512``. Launch with ``realtime=True`` and a FunASR version providing ``DynamicStreamingVAD``. It reuses loaded ASR and FSMN VAD weights; it does not load vLLM or promise incremental acoustic encoding. Other instances remain unchanged.
+For segmental transcription on PyTorch, launch ``Fun-ASR-Nano-2512`` or ``Fun-ASR-MLT-Nano-2512`` with ``realtime=True``. Both reuse the loaded ASR and FSMN VAD weights without vLLM. The model environment needs FunASR with ``DynamicStreamingVAD``.
 
 .. code-block:: python
 
@@ -21,6 +21,13 @@ The initial adapter is opt-in segmental transcription for PyTorch ``Fun-ASR-Nano
        realtime=True,
    )
 
+For MLT-Nano, omit ``--model-engine``. This command uses the worker's FunASR installation. Set ``language`` to ``auto`` in the session to transcribe without a language hint.
+
+.. code-block:: bash
+
+   xinference launch --model-type audio --model-name Fun-ASR-MLT-Nano-2512 \
+     --disable-virtual-env --realtime true
+
 Send the configuration below, wait for ``session.started``, then send binary mono 16 kHz PCM16 little-endian audio without a WAV header. Send ``input.end`` to flush accepted audio, or ``session.cancel`` to cancel. Results use increasing ``seq`` values; replace cumulative ``sentences`` and mutable ``partial`` snapshots instead of appending them. Success requires one final output and ``session.closed`` with reason ``completed``.
 
 .. code-block:: json
@@ -32,7 +39,7 @@ Send the configuration below, wait for ``session.started``, then send binary mon
      "input": {
        "audio": {"encoding": "pcm_s16le", "sample_rate": 16000, "channels": 1}
      },
-     "parameters": {"language": "zh", "hotwords": []}
+     "parameters": {"language": "auto", "hotwords": []}
    }
 
 Only connection initialization uses Actor routing. Media and results use an authenticated persistent connection to the model process. Configure ``XINFERENCE_REALTIME_BIND_HOST`` and ``XINFERENCE_REALTIME_ADVERTISE_HOST`` when the Worker address is unsuitable. Keep internal ports on a trusted private network or encrypted tunnel; this endpoint does not provide TLS itself. The Web UI uses the same origin by default. Set ``XINFERENCE_REALTIME_ALLOWED_ORIGINS`` to restrict browsers to an explicit list of origins.
@@ -54,7 +61,7 @@ Run the repository probe with a mono PCM16 WAV, using ``XINFERENCE_API_KEY`` fro
    python benchmark/realtime_ws_probe.py \
      --url "ws://localhost:9997/v1/models/<MODEL_UID>/realtime" \
      --audio ./samples/zh_60s.wav \
-     --chunk-ms 100 --require-interim \
+     --language auto --chunk-ms 100 --require-interim \
      --report ./reports/nano_realtime.json
 
 VibeVoice streaming ASR

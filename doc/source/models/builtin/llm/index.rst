@@ -361,6 +361,11 @@ The following is a list of built-in LLM in Xinference:
      - 8192
      - Hy-MT3-7B is a dense multilingual translation model from Tencent Hunyuan. It supports 102 languages and follows translation instructions.
 
+   * - :ref:`hy4 <models_llm_hy4>`
+     - chat, vision, tools, reasoning, hybrid
+     - 1048576
+     - Tencent Hy4 is a multimodal mixture-of-experts model with 774B total and 49B active parameters.
+
    * - :ref:`internlm3-instruct <models_llm_internlm3-instruct>`
      - chat, tools
      - 32768
@@ -1063,6 +1068,8 @@ The following is a list of built-in LLM in Xinference:
    hy-mt3-30b-a3b
 
    hy-mt3-7b
+
+   hy4
 
    internlm3-instruct
   

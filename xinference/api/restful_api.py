@@ -478,6 +478,20 @@ def _reject_duplex_only_completion(desc: Dict[str, Any]) -> None:
         )
 
 
+async def _reject_unknown_lora(model: Any, lora_name: Optional[str]) -> None:
+    """Return 400 for an unknown LoRA before the request is queued."""
+    if not lora_name:
+        return
+    try:
+        await model.check_lora_name(lora_name)
+    except InvalidModelRequestError as exc:
+        raise InferenceRequestRejected(
+            400, exc.client_message, reason="invalid_model_request"
+        ) from exc
+    except AttributeError:
+        pass  # Model actors of an older release do not have this check.
+
+
 async def _read_llm_request_body(request: Request) -> dict:
     try:
         raw_body = await request.json()
@@ -1692,6 +1706,21 @@ def _encode_embeddings_base64(embedding: Union[bytes, str]) -> str:
             else:
                 item["embedding"] = encode_row(vector)
     return json.dumps(result)
+
+
+def _validate_launch_string_fields(payload: dict) -> None:
+    """Answer 400 when a launch field that must be a string is something else.
+
+    A non-string ``model_uid`` reached ``strip()`` or a dict lookup and failed
+    with a 500 that repeated the Python error.
+    """
+    for name in ("model_uid", "model_name", "model_type", "model_engine"):
+        value = payload.get(name)
+        if value is not None and not isinstance(value, str):
+            raise HTTPException(
+                status_code=400,
+                detail=f"Invalid input. The `{name}` field must be a string.",
+            )
 
 
 def _validate_replica(value: Any) -> int:
@@ -3520,6 +3549,7 @@ class RESTfulAPI(CancelMixin):
         self, request: Request, wait_ready: bool = Query(True)
     ) -> JSONResponse:
         payload = await _read_json_object(request)
+        _validate_launch_string_fields(payload)
         requested_uid = payload.get("model_uid")
         model_name = payload.get("model_name")
         model_engine = payload.get("model_engine")
@@ -3943,6 +3973,7 @@ class RESTfulAPI(CancelMixin):
         self, request: Request, wait_ready: bool = Query(True)
     ) -> JSONResponse:
         payload = await _read_json_object(request)
+        _validate_launch_string_fields(payload)
         requested_uid = payload.get("model_uid")
         model_engine = payload.get("model_engine")
         model_type = payload.get("model_type")
@@ -4492,6 +4523,8 @@ class RESTfulAPI(CancelMixin):
             is_vllm_backend,
             stream=bool(body.stream),
         )
+        if not is_vllm_backend:
+            await _reject_unknown_lora(model, kwargs.get("lora_name"))
         model_call_kwargs: Dict[str, Any] = {
             "raw_params": raw_kwargs,
             "request_id": request_id,
@@ -4735,7 +4768,7 @@ class RESTfulAPI(CancelMixin):
                 request_id,
                 error_type="invalid_request_error",
             )
-        if kind == "multimodal_limit_exceeded":
+        if kind in ("multimodal_limit_exceeded", "invalid_model_request"):
             message = error.get("message")
             if not isinstance(message, str):
                 message = INVALID_MULTIMODAL_INPUT_DETAIL
@@ -8188,6 +8221,8 @@ class RESTfulAPI(CancelMixin):
             stream=bool(body.stream),
             tools=has_tools,
         )
+        if not is_vllm_backend:
+            await _reject_unknown_lora(model, kwargs.get("lora_name"))
 
         supports_tools = desc.get("supports_chat_tools")
         if supports_tools is None:
@@ -8352,8 +8387,20 @@ class RESTfulAPI(CancelMixin):
                     media_counts,
                 )
 
+        from ..model.llm.tool_controls import is_forced_tool_choice
+
+        hy4_sglang = (
+            (model_family or desc.get("model_name")) == "Hy4"
+            and (desc.get("model_engine") or "").lower() == "sglang"
+            and (
+                is_forced_tool_choice(kwargs)
+                or (kwargs.get("response_format") or {}).get("type")
+                in ("json_object", "json_schema")
+            )
+        )
         if (
-            self._needs_vllm_forced_tool_preflight(desc, kwargs, is_vllm_backend)
+            hy4_sglang
+            or self._needs_vllm_forced_tool_preflight(desc, kwargs, is_vllm_backend)
             or (
                 controls_requested
                 and (kwargs.get("chat_template_kwargs") or {}).get("thinking_budget")
@@ -8361,16 +8408,29 @@ class RESTfulAPI(CancelMixin):
             )
             or (
                 self._is_vllm_reasoning_backend(desc, is_vllm_backend)
-                and ChatModelMixin.get_deepseek_v41_json_thinking_context(
+                and ChatModelMixin.get_json_schema_thinking_context(
                     kwargs, model_family
                 )
                 is not None
             )
         ):
             try:
+                preflight_config = kwargs
+                if hy4_sglang:
+                    # Only an assistant continuation can override the template default.
+                    assistant = (
+                        messages[-1]
+                        if messages and messages[-1].get("role") == "assistant"
+                        else None
+                    )
+                    preflight_config = {**kwargs, "_hy4_preflight_assistant": assistant}
                 prepared = self._load_reasoning_preflight(
-                    await model.prepare_reasoning_request(kwargs, **reservation_options)
+                    await model.prepare_reasoning_request(
+                        preflight_config, **reservation_options
+                    )
                 )
+                if hy4_sglang:
+                    prepared.pop("_hy4_preflight_assistant", None)
                 if "error" in prepared:
                     error = prepared["error"]
                     raise InferenceRequestRejected(

@@ -2821,11 +2821,14 @@ async def test_nemotron_undecodable_token_ids_only_fail_their_own_request(
 @pytest.mark.parametrize(
     "tokens,truncate,status",
     [
-        ([9468, 19044], 1, 400),  # cuts the emoji in the middle of its bytes
+        ([9468, 19044], 1, 200),  # cuts the emoji in the middle of its bytes
         ([9468, 19044], 2, 200),  # whole emoji
         ([9468, 19044], 0, 200),  # nothing is decoded
         ([9906, 1917, 151000], 2, 200),  # the undecodable id is cut off
         ([9906, 151000], 2, 400),
+        ([9906, 9468, 1917], 3, 400),  # half an emoji between two words
+        ([9906, 169, 253], 3, 200),  # ends with ED 9F, the start of a character
+        ([9906, 169, 254], 3, 400),  # ends with ED A0, which no character starts with
     ],
 )
 async def test_token_ids_are_validated_after_truncation(
