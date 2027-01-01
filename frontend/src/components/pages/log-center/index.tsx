@@ -144,6 +144,7 @@ export default function LogCenter() {
                 </span>
                 <TimeRangePicker value={historicalTimeRange} onChange={setHistoricalTimeRange} />
                 <Select
+                  aria-label={t('common.refreshInterval')}
                   value={historicalRefreshInterval}
                   onChange={(value) => setHistoricalRefreshInterval(Number(value || 0))}
                   options={LOG_REFRESH_OPTIONS.map((option) => ({

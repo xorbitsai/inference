@@ -16,10 +16,14 @@
 
 import os
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Literal, Optional, Tuple, Union
 from urllib.parse import quote
 
+from PIL import Image
+
+from ...core.exceptions import InvalidModelRequestError
 from .modular import ModularDiffusionModel
+from .utils import MAX_IMAGE_SEED, resolve_image_seed_list
 
 if TYPE_CHECKING:
     from .core import ImageModelFamilyV2
@@ -30,6 +34,85 @@ MINIMAX_H3_IMAGE_NATIVE_CACHE_ENGINES = {
     f"{MINIMAX_H3_IMAGE_NAME}-vllm": "vLLM",
     f"{MINIMAX_H3_IMAGE_NAME}-sglang": "SGLang",
 }
+
+
+def prepare_native_edit(
+    image: Union[Image.Image, List[Image.Image]],
+    prompt: Union[str, List[str]],
+    kwargs: Dict[str, Any],
+) -> Tuple[str, List[Image.Image]]:
+    """Normalize edit inputs for the native SGLang and vLLM pipelines."""
+    if isinstance(prompt, list) and len(prompt) == 1:
+        prompt = prompt[0]
+    if not isinstance(prompt, str):
+        raise InvalidModelRequestError("MiniMax-H3-Image requires a string prompt")
+    # The REST edit endpoint sends whitespace when no negative prompt is supplied.
+    negative_prompt = kwargs.get("negative_prompt")
+    if isinstance(negative_prompt, str) and not negative_prompt.strip():
+        kwargs.pop("negative_prompt")
+    images = list(image) if isinstance(image, (list, tuple)) else [image]
+    references = kwargs.pop("reference_images", None)
+    if references is not None:
+        images.extend(
+            references if isinstance(references, (list, tuple)) else [references]
+        )
+    if not 1 <= len(images) <= 16 or not all(
+        isinstance(reference, Image.Image) for reference in images
+    ):
+        raise InvalidModelRequestError(
+            "MiniMax-H3-Image requires 1 to 16 reference images"
+        )
+    return prompt, images
+
+
+def prepare_native_sampling(
+    prompt: str,
+    n: int,
+    width: int,
+    height: int,
+    response_format: str,
+    generate_config: Dict[str, Any],
+) -> List[int]:
+    """Validate the distilled sampler and resolve one seed per engine request."""
+    if response_format not in ("url", "b64_json"):
+        raise InvalidModelRequestError("response_format must be 'url' or 'b64_json'")
+    if not isinstance(prompt, str) or not prompt.strip():
+        raise InvalidModelRequestError("MiniMax-H3-Image requires a prompt")
+    if width <= 0 or height <= 0:
+        raise InvalidModelRequestError("Image dimensions must be positive")
+    if generate_config.get("negative_prompt") is not None:
+        raise InvalidModelRequestError(
+            "MiniMax-H3-Image does not support negative_prompt"
+        )
+    steps = generate_config.get("num_inference_steps", 6)
+    if not isinstance(steps, int) or steps != 6:
+        raise InvalidModelRequestError(
+            "MiniMax-H3-Image requires num_inference_steps=6"
+        )
+    for key in ("guidance_scale", "true_cfg_scale"):
+        scale = generate_config.get(key, 1)
+        if isinstance(scale, bool) or scale != 1:
+            raise InvalidModelRequestError(f"MiniMax-H3-Image requires {key}=1")
+    seed = generate_config.get("seed")
+    # The native sampler generates one image per request.
+    if seed is None or (isinstance(seed, int) and seed == -1):
+        seed = []
+    elif not isinstance(seed, (list, tuple)):
+        if (
+            isinstance(seed, bool)
+            or not isinstance(seed, int)
+            or not (0 <= seed <= MAX_IMAGE_SEED)
+        ):
+            raise InvalidModelRequestError(
+                f"Image seeds must be -1 or between 0 and {MAX_IMAGE_SEED}"
+            )
+        seed = [(seed + index) % (MAX_IMAGE_SEED + 1) for index in range(n)]
+    try:
+        seeds = resolve_image_seed_list(seed, n)
+    except ValueError as exc:
+        raise InvalidModelRequestError(str(exc)) from exc
+    assert seeds is not None
+    return seeds
 
 
 def get_native_cache_name(model_spec: "ImageModelFamilyV2", cache_name: str) -> str:

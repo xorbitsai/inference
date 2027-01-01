@@ -1,0 +1,40 @@
+[
+  {
+    "version": 2,
+    "model_name": "DT-OCR-1.0",
+    "model_family": "ocr",
+    "model_ability": ["ocr"],
+    "virtualenv": {
+      "packages": [
+        "#system_torch# ; #engine# == \"transformers\"",
+        "#system_torchvision# ; #engine# == \"transformers\"",
+        "transformers==5.25.0 ; #engine# == \"transformers\"",
+        "vllm==0.34.0 ; #engine# == \"vllm\"",
+        "transformers==5.22.2 ; #engine# == \"vllm\"",
+        "flashinfer-cubin==0.7.3 ; #engine# == \"vllm\"",
+        "paddlepaddle==3.3.0",
+        "paddlex[ocr]==3.8.0",
+        "pillow>=10.4",
+        "pypdfium2>=4.30",
+        "numpy>=1.24,<2.4"
+      ],
+      "extra_index_url": [
+        "https://download.pytorch.org/whl/cu130",
+        "https://flashinfer.ai/whl"
+      ],
+      "find_links": ["https://www.paddlepaddle.org.cn/packages/stable/cpu/paddlepaddle/"],
+      "index_strategy": "unsafe-best-match"
+    },
+    "model_specs": [
+      {
+        "model_format": "pytorch",
+        "model_src": {
+          "huggingface": {
+            "model_id": "inclusionAI/DT-OCR-1.0",
+            "model_revision": "main"
+          }
+        }
+      }
+    ]
+  }
+]

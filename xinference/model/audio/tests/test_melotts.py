@@ -15,7 +15,31 @@
 # CI: linux
 
 import os
+import sys
 import tempfile
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+
+
+@pytest.mark.parametrize("installed", [True, False])
+def test_melotts_only_downloads_missing_tagger(monkeypatch, installed):
+    from ..melotts import MeloTTSModel
+
+    find = Mock(side_effect=None if installed else LookupError)
+    download = Mock()
+    nltk = SimpleNamespace(data=SimpleNamespace(find=find), download=download)
+    monkeypatch.setitem(sys.modules, "nltk", nltk)
+    monkeypatch.setitem(sys.modules, "melo.api", SimpleNamespace(TTS=Mock()))
+    monkeypatch.setattr(sys, "path", sys.path.copy())
+    model = MeloTTSModel("melo", "unused", SimpleNamespace(language="EN"))
+    model.load()
+    find.assert_called_once_with("taggers/averaged_perceptron_tagger_eng/")
+    if installed:
+        download.assert_not_called()
+    else:
+        download.assert_called_once_with("averaged_perceptron_tagger_eng")
 
 
 def test_melotts(setup):
@@ -55,8 +79,6 @@ def test_melotts(setup):
 
 
 def test_melotts_pcm_response_format_returns_raw_s16le():
-    from types import SimpleNamespace
-
     import numpy as np
 
     from ..melotts import MeloTTSModel

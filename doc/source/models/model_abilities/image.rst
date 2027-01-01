@@ -121,9 +121,9 @@ for faster inference:
 * Z-Image-Turbo
 * sd3.5-medium (vLLM only)
 
-These engines support text-to-image generation. The ``SGLang`` engine also
-supports image editing for MiniMax-H3-Image. Use ``diffusers`` for editing with
-the other models where supported.
+Both engines support text-to-image generation and can edit images with
+MiniMax-H3-Image. Use ``diffusers`` for editing with the other models where
+supported.
 
 On the vLLM engine, models whose vllm-omni pipeline supports request-level
 batching (e.g. sd3.5-medium, Qwen-Image, FLUX.1-dev) can additionally batch
@@ -145,24 +145,30 @@ OpenAI-compatible image APIs stay the same, and requests that cannot be batched
 safely keep using the serial path. See :ref:`user_guide_continuous_batching` for
 the batching behavior and launch examples.
 
-:ref:`MiniMax-H3-Image <models_builtin_minimax-h3-image>` supports text-to-image
-generation and editing with up to 16 ordered reference images on ``SGLang``.
-This engine requires ``sglang[diffusion]>=1.0.0,<2``. PyPI provides SGLang 1.0.0
-Linux wheels for CPython 3.11 through 3.13. On ARM64, installing the diffusion
-extra builds ``xatlas`` from source and needs a C++ compiler. The ``vLLM``
-engine supports text-to-image generation with ``vllm-omni==0.34.*`` and
-``vllm==0.34.*``.
+:ref:`MiniMax-H3-Image <models_builtin_minimax-h3-image>` accepts up to 16
+ordered reference images on ``SGLang`` and ``vLLM``. Send one ``image`` field per
+reference to ``/v1/images/edits``. The first image sets the output size when
+you omit ``size``. Both engines require an edit prompt and reject masks and
+negative prompts.
+
+The ``vLLM`` engine uses ``vllm-omni==0.34.*`` and ``vllm==0.34.*``. Each
+reference must be a still image with both dimensions at least 32 pixels and
+an aspect ratio between 1:8 and 8:1. The ``SGLang`` engine requires
+``sglang[diffusion]>=1.0.0,<2``. PyPI provides SGLang 1.0.0 Linux wheels for
+CPython 3.11 through 3.13. On ARM64, installing the diffusion extra builds
+``xatlas`` from source and needs a C++ compiler.
 
 Both engines use the native checkpoint from Hugging Face (``main``) or
 ModelScope (``master``). Generation uses six distilled steps with guidance
-scale 1. The SGLang sampler does not accept negative prompts. Each output
-in a multi-image response is generated in a separate engine request.
+scale 1. Each output in a multi-image response is generated in a separate
+engine request.
 
 .. code-block:: bash
 
    xinference launch --model-name MiniMax-H3-Image --model-type image --model-engine SGLang --download_hub huggingface
    xinference launch --model-name MiniMax-H3-Image --model-type image --model-engine SGLang --download_hub modelscope
-   xinference launch --model-name MiniMax-H3-Image --model-type image --model-engine vLLM
+   xinference launch --model-name MiniMax-H3-Image --model-type image --model-engine vLLM --download_hub huggingface
+   xinference launch --model-name MiniMax-H3-Image --model-type image --model-engine vLLM --download_hub modelscope
 
 By default, Xinference installs the engine dependencies in a per-model virtual
 environment. For manual installs of Qwen-Image-2.1 or Qwen-Image-2.1-Turbo, use

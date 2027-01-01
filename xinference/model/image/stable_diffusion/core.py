@@ -486,6 +486,15 @@ class DiffusionModel(SDAPIDiffusionModelMixin):
                 self._model.load_lora_weights(
                     lora_model.local_path, **self._lora_load_kwargs
                 )
+            if len(self._lora_model) > 1:
+                # Each load deactivates the adapters loaded before it, and
+                # fuse_lora() skips inactive adapters.
+                loaded = self._model.get_list_adapters().values()
+                names = self._lora_fuse_kwargs.get("adapter_names") or sorted(
+                    {name for adapters in loaded for name in adapters}
+                )
+                if names:
+                    self._model.set_adapters(names)
             self._model.fuse_lora(**self._lora_fuse_kwargs)
             logger.info(f"Successfully loaded the LoRA for model {self._model_uid}.")
 

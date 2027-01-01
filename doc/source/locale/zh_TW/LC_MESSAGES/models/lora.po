@@ -92,3 +92,20 @@ msgstr "對於 ``LLM`` 聊天模型，目前僅支援那些微調後不改變原
 #: ../../source/models/lora.rst:85
 msgid "When using GPU, both LoRA and its base model occupy the same devices."
 msgstr "使用 GPU 時，LoRA 模型與其基礎模型在同樣的設備上，不會對其他模型造成影響。"
+
+#: ../../source/models/lora.rst:86
+msgid ""
+"On the Transformers engine, Ling-3.0-flash, ``glm-edge-chat`` and the "
+"``pytorch`` format of the text models from GLM-4 to GLM-4.7 always use "
+"the first LoRA, even if ``lora_name`` names another one. With "
+"``max_num_seqs=1``, this also applies to Gemma 4 and Ling-3.0-tiny."
+msgstr ""
+"在 Transformers 引擎上，Ling-3.0-flash、``glm-edge-chat`` 以及 ``pytorch`` 格式的 "
+"GLM-4 至 GLM-4.7 文字模型一律使用第一個 LoRA，即使 ``lora_name`` 指定了其他 LoRA。設定 "
+"``max_num_seqs=1`` 時，Gemma 4 和 Ling-3.0-tiny 也是如此。"
+
+#: ../../source/models/lora.rst:88
+msgid ""
+"On the Transformers engine, ``enable_prefix_cache`` has no effect if a "
+"model has more than one LoRA."
+msgstr "在 Transformers 引擎上，如果模型帶有多個 LoRA，則 ``enable_prefix_cache`` 不會生效。"

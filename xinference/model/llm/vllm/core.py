@@ -109,11 +109,13 @@ from ..tool_controls import (
     convert_forced_completion,
     is_forced_tool_choice,
     is_vllm_forced_tool_choice,
+    omit_hy4_json_tools,
     prepare_forced_tools,
     single_tool_completion,
     single_tool_stream,
     stream_forced_completion,
     validate_forced_tool_choice,
+    validate_hy4_forced_tools,
 )
 from ..tool_parsers.muse_tool_parser import (
     is_muse_family,
@@ -129,6 +131,8 @@ from ..utils import (
     ChatModelMixin,
     continuous_usage_requested,
     generate_completion_chunk,
+    hy4_prompt_is_closed,
+    prompt_opens_reasoning,
     with_continuous_usage,
     with_prompt_reasoning,
 )
@@ -699,7 +703,7 @@ class VLLMModel(WeightCachedModel, LLM):
     def _prepare_openai_json_thinking(self, config: Dict, anthropic: bool) -> None:
         if anthropic:
             return
-        context = ChatModelMixin.get_deepseek_v41_json_thinking_context(
+        context = ChatModelMixin.get_json_schema_thinking_context(
             config, self._model_family_name()
         )
         parser = getattr(self, "reasoning_parser", None)
@@ -722,10 +726,17 @@ class VLLMModel(WeightCachedModel, LLM):
             or getattr(structured, "enable_in_reasoning", False)
             or (GuidedDecodingParams is None and StructuredOutputsParams is None)
         ):
+            if self._model_family_name() == "Hy4":
+                raise InvalidModelRequestError(
+                    "Hy4 JSON with thinking requires vLLM structured outputs with "
+                    "a reasoning parser and enable_in_reasoning=False"
+                )
             return
         schema = config["response_format"].get("json_schema") or {}
-        if not isinstance(schema.get("schema_"), dict) and not isinstance(
-            schema.get("schema"), dict
+        if (
+            config["response_format"]["type"] == "json_schema"
+            and not isinstance(schema.get("schema_"), dict)
+            and not isinstance(schema.get("schema"), dict)
         ):
             raise InvalidModelRequestError(
                 "JSON Schema with thinking requires a schema object"
@@ -760,16 +771,6 @@ class VLLMModel(WeightCachedModel, LLM):
     def _remove_reasoning_content(completion: ChatCompletion) -> None:
         for choice in completion["choices"]:
             choice["message"].pop("reasoning_content", None)
-
-    @staticmethod
-    async def _stream_without_reasoning(
-        chunks: AsyncGenerator[ChatCompletionChunk, None],
-    ) -> AsyncGenerator[ChatCompletionChunk, None]:
-        async with contextlib.aclosing(chunks):
-            async for chunk in chunks:
-                for choice in chunk["choices"]:
-                    choice["delta"].pop("reasoning_content", None)
-                yield chunk
 
     def _use_legacy_constraints(
         self, config: Mapping[str, Any], anthropic: bool
@@ -833,15 +834,19 @@ class VLLMModel(WeightCachedModel, LLM):
             )
         # GLM-5.3 and GLM-5.4 always start with reasoning. DeepSeek defaults to no
         # thinking for forced calls unless an explicit control requests it.
-        context = (
-            ChatModelMixin._get_chat_template_kwargs_from_generate_config(config) or {}
-        )
         parser = getattr(self, "reasoning_parser", None)
+        family = self._model_family_name()
+        context = (
+            ChatModelMixin._get_chat_template_kwargs_from_generate_config(
+                config, parser if family == "Hy4" else None
+            )
+            or {}
+        )
         effort = context.get("reasoning_effort")
         thinking = context.get("enable_thinking", context.get("thinking"))
         if thinking is None and effort is not None:
             thinking = getattr(parser, "enable_thinking", False)
-        enabled = self._model_family_name() in ("glm-5.3", "glm-5.4") or (
+        enabled = family in ("glm-5.3", "glm-5.4") or (
             thinking is True and effort != "none"
         )
         # The tool-call schema is applied after reasoning ends. Reject missing
@@ -860,7 +865,10 @@ class VLLMModel(WeightCachedModel, LLM):
                 "thinking": enabled,
             },
         }
-        validate_forced_tool_choice(config)
+        if self._model_family_name() == "Hy4":
+            validate_hy4_forced_tools(config)
+        else:
+            validate_forced_tool_choice(config)
         self._validate_forced_tools(config)
         if enabled:
             # Defer the tool-call grammar until the reasoning block closes,
@@ -916,6 +924,8 @@ class VLLMModel(WeightCachedModel, LLM):
             return prompt
         if isinstance(prompt, dict) and "prompt_token_ids" in prompt:
             # The native tokenizer already opens the reasoning block.
+            return prompt
+        if hy4_prompt_is_closed(prompt, parser):
             return prompt
         text = prompt["prompt"] if isinstance(prompt, dict) else prompt
         if text.rfind(parser.reasoning_start_tag) <= text.rfind(
@@ -1864,7 +1874,7 @@ class VLLMModel(WeightCachedModel, LLM):
         # The rank probe remains authoritative. Skip shared storage when
         # checkpoint metadata already rules out the supported attention groups.
         config = self._model_config
-        path = config.get("hf_config_path") or self.model_path
+        path = cast(Optional[str], config.get("hf_config_path") or self.model_path)
         saved = _read_checkpoint_config(self.model_family, "vllm", path)
         # A Hub ID or a non-HF directory can be valid for vLLM but unreadable
         # here. Leave unknown layouts with the native allocator.
@@ -3336,7 +3346,8 @@ class VLLMModel(WeightCachedModel, LLM):
             # We must set them to avoid falling back to the defaults
             # ("127.0.0.1" and 29501).
             if self._address and ":" in self._address:
-                master_addr = self._address.split(":", 1)[0]
+                # rsplit keeps IPv6 hosts such as "fd00::1" in "fd00::1:31000".
+                master_addr = self._address.rsplit(":", 1)[0].strip("[]")
             else:
                 master_addr = self._address
             model_config.setdefault("master_addr", master_addr)  # type: ignore
@@ -3413,6 +3424,9 @@ class VLLMModel(WeightCachedModel, LLM):
                 "Qwen4's native tokenizer requires XINFERENCE_TRUST_REMOTE_CODE=1"
             )
         model_config.setdefault("max_model_len", None)
+        if "HYV4VLForConditionalGeneration" in architectures:
+            model_config.setdefault("enable_thinking", True)
+            model_config.setdefault("reasoning_content", True)
         model_config.setdefault("reasoning_content", False)
         if (
             QWEN4_MOE_ARCHITECTURE in architectures
@@ -5205,6 +5219,13 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
                 raise ValueError(
                     f"Muse-Spark-Open requires vLLM >= {MUSE_MIN_VLLM_VERSION}; found {installed}"
                 )
+        if self.model_family.has_architecture("HYV4VLForConditionalGeneration"):
+            with dependency_import_guard("vllm"):
+                import vllm
+
+            installed = _get_vllm_runtime_version(vllm.__version__)
+            if installed < version.parse("0.35.0"):
+                raise ValueError(f"Hy4 requires vLLM >= 0.35.0; found {installed}")
         if self.model_family.has_architecture("KimiK31ForConditionalGeneration"):
             # A reused virtualenv can differ from the version declared by the family.
             with dependency_import_guard("vllm"):
@@ -5287,6 +5308,10 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
                     return False, error
             _append_unique(supported_architectures, QWEN4_MOE_ARCHITECTURE)
         effective_version = _get_effective_vllm_version_for_family(llm_family)
+        if llm_family.has_architecture("HYV4VLForConditionalGeneration"):
+            if effective_version < version.parse("0.35.0"):
+                return False, "Hy4 requires vLLM >= 0.35.0"
+            supported_architectures.append("HYV4VLForConditionalGeneration")
         if llm_family.has_architecture("MuseSparkForConditionalGeneration"):
             if effective_version < MUSE_MIN_VLLM_VERSION:
                 return (
@@ -5643,6 +5668,13 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
         self, messages: List[ChatCompletionMessage], generate_config: Optional[Dict]
     ):
         self._validate_glm_loop_content(messages)
+        generate_config = dict(generate_config or {})
+        omit_hy4_json_tools(
+            generate_config,
+            getattr(self, "model_family", None),
+            native_json=generate_config.get("guided_json") is not None
+            or bool(generate_config.get("guided_json_object")),
+        )
         tools = (
             list(generate_config.pop("tools", None) or []) if generate_config else None
         )
@@ -5651,7 +5683,6 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
         audios, images, videos, video_kwargs = None, None, None, None
         chat_template_kwargs: Dict[str, Any] = {}
         is_minicpmv47 = model_family == "MiniCPM-V-4.7"
-        generate_config = dict(generate_config or {})
         is_qwen4 = self.model_family.has_architecture(QWEN4_MOE_ARCHITECTURE)
         is_deepseek_v41 = self.model_family.has_architecture("DeepseekV41ForCausalLM")
         processor_kwargs: Dict[str, Any] = dict(
@@ -5714,7 +5745,7 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
                         )
                         or {}
                     )
-                    if model_family == "glm-5.4":
+                    if model_family in ("glm-5.4", "Hy4"):
                         generate_config["chat_template_kwargs"] = chat_template_kwargs
                     # V4.1 lets effort="none" override both thinking flags.
                     if (
@@ -5868,14 +5899,18 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
         anthropic = generate_config.pop("_anthropic_request", False)
         muse = is_muse_family(getattr(self, "model_family", None))
         muse_json = muse and validate_muse_response_format(generate_config)
+        response_format = generate_config.get("response_format") or {}
+        hy4_json = self._model_family_name() == "Hy4" and response_format.get(
+            "type"
+        ) in {"json_schema", "json_object"}
+        # Explicit null/false defaults must not mask response_format in
+        # _sanitize_generate_config, including schemas built for forced tools.
+        if muse_json or hy4_json:
+            if generate_config.get("guided_json") is None:
+                generate_config.pop("guided_json", None)
+            if not generate_config.get("guided_json_object"):
+                generate_config.pop("guided_json_object", None)
         if muse:
-            # Explicit null/false defaults must not mask response_format in
-            # _sanitize_generate_config.
-            if muse_json:
-                if generate_config.get("guided_json") is None:
-                    generate_config.pop("guided_json", None)
-                if not generate_config.get("guided_json_object"):
-                    generate_config.pop("guided_json_object", None)
             validate_muse_tools(generate_config, anthropic=anthropic)
             if anthropic:
                 generate_config = cast(
@@ -5935,12 +5970,28 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
             **(chat_template_kwargs or {}),
             "_anthropic_request": anthropic,
         }
+        # A raw assistant prefill can already be inside reasoning even when
+        # the template was told not to open a new reasoning block.
+        if (
+            hy4_json
+            and not chat_template_kwargs.get("enable_thinking")
+            and prompt_opens_reasoning(inputs, parser)
+        ):
+            chat_template_kwargs.update(enable_thinking=True, reasoning_effort="high")
+            generate_config["chat_template_kwargs"] = chat_template_kwargs
+            self._prepare_openai_json_thinking(generate_config, anthropic=False)
+            chat_context_var.set(chat_template_kwargs)
+            plain_json = False
         if plain_json:
             inputs = await self._close_reasoning_input(inputs)
             parser = None
         inputs = self._prepare_structured_reasoning_prompt(
             inputs, generate_config, chat_template_kwargs
         )
+        if hy4_prompt_is_closed(inputs, parser):
+            # Tool conversion reads the request context even without a parser.
+            chat_template_kwargs["enable_thinking"] = False
+            parser = None
         stream = generate_config.get("stream", False)
         hide_reasoning = self._force_structured_reasoning_extraction(
             generate_config, chat_template_kwargs

@@ -29,7 +29,7 @@ import httpx
 import pytest
 import xoscar as xo
 from fastapi import FastAPI, Request
-from PIL import Image
+from PIL import Image, features
 
 from ...core.exceptions import InvalidModelRequestError, RequestQueueFullError
 from ...core.model import ModelActor
@@ -56,6 +56,10 @@ from ...model.image.sglang.core import SGLangDiffusionModel
 from ...model.image.tests.test_sglang_engine import (
     fake_sglang_sampling_params as fake_sglang_sampling_params,
 )
+from ...model.image.tests.test_vllm_image_engine import (
+    fake_vllm_omni_sampling_params as fake_vllm_omni_sampling_params,
+)
+from ...model.image.vllm.core import VLLMDiffusionModel
 from ...model.video.diffusers import DiffusersVideoModel
 from ...model.video.tests.test_ltx2 import (
     DISTILLED_SIGMAS,
@@ -1296,13 +1300,12 @@ async def test_modular_image_request_validation(
     report_error.assert_not_awaited()
 
 
-@pytest.fixture
-def minimax_sglang_generator(api_client, fake_sglang_sampling_params):
+def _minimax_generator(api_client, engine, model_cls, output):
     model_name = "MiniMax-H3-Image"
     families = {}
     load_model_family_from_json(f"models/{model_name}.json", families)
-    model = SGLangDiffusionModel("test", "unused", model_spec=families[model_name][0])
-    generate = Mock(return_value=SimpleNamespace(frames=[Image.new("RGB", (1, 1))]))
+    model = model_cls("test", "unused", model_spec=families[model_name][0])
+    generate = Mock(return_value=output)
     model._model = SimpleNamespace(generate=generate)
     actor = ModelActor("test:123", "test:345", model, "test-rep0")  # type: ignore
     actor._model_state = "ready"
@@ -1313,9 +1316,119 @@ def minimax_sglang_generator(api_client, fake_sglang_sampling_params):
     supervisor = api_client.api._get_supervisor_ref.return_value
     supervisor.describe_model.return_value = {
         "model_name": model_name,
-        "model_engine": "SGLang",
+        "model_engine": engine,
     }
     return generate
+
+
+@pytest.fixture
+def minimax_sglang_generator(api_client, fake_sglang_sampling_params):
+    output = SimpleNamespace(frames=[Image.new("RGB", (1, 1))])
+    return _minimax_generator(api_client, "SGLang", SGLangDiffusionModel, output)
+
+
+@pytest.fixture
+def minimax_vllm_generator(api_client, fake_vllm_omni_sampling_params):
+    output = [SimpleNamespace(images=[Image.new("RGB", (32, 32))])]
+    return _minimax_generator(api_client, "vLLM", VLLMDiffusionModel, output)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ("edits", "variations"))
+async def test_minimax_vllm_edit_passes_uploads_in_order(
+    api_client, minimax_vllm_generator, operation
+):
+    files = []
+    exif = Image.Exif()
+    exif[0x0112] = 6  # Rotate landscape pixels to portrait.
+    for color in ("red", "blue"):
+        image = io.BytesIO()
+        Image.new("RGB", (64, 32), color).save(image, format="PNG", exif=exif)
+        files.append(("image", (f"{color}.png", image.getvalue(), "image/png")))
+    async with api_client.client as client:
+        response = await client.post(
+            f"/v1/images/{operation}",
+            data={
+                "model": "test",
+                "prompt": "combine the colors",
+                "size": "512x768",
+                "response_format": "b64_json",
+            },
+            files=files,
+        )
+    assert response.status_code == 200, response.text
+    assert response.json()["data"][0]["b64_json"]
+    if operation == "variations":
+        supervisor = api_client.api._get_supervisor_ref.return_value
+        supervisor.describe_model.assert_not_awaited()
+    minimax_vllm_generator.assert_called_once()
+    [payload] = minimax_vllm_generator.call_args.args
+    assert payload["prompt"] == "combine the colors"
+    assert "negative_prompt" not in payload
+    images = payload["multi_modal_data"]["image"]
+    assert [im.size for im in images] == [(32, 64), (32, 64)]
+    assert [im.getpixel((0, 0)) for im in images] == [(255, 0, 0), (0, 0, 255)]
+    [params] = minimax_vllm_generator.call_args.kwargs["sampling_params_list"]
+    assert (params.width, params.height) == (512, 768)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("image_format", ["GIF", "PNG", "WEBP"])
+@pytest.mark.parametrize(
+    "operation,animated_index",
+    [("edits", 0), ("variations", 0), ("variations", 1)],
+)
+async def test_minimax_vllm_rejects_animated_upload_before_model_rpc(
+    api_client, operation, animated_index, image_format
+):
+    if image_format == "WEBP" and not features.check("webp"):
+        pytest.skip("Pillow was built without WebP support")
+    supervisor = api_client.api._get_supervisor_ref.return_value
+    supervisor.describe_model.return_value = {
+        "model_name": "MiniMax-H3-Image",
+        "model_engine": "vLLM",
+    }
+    image = io.BytesIO()
+    Image.new("RGB", (32, 32), "red").save(
+        image,
+        format=image_format,
+        save_all=True,
+        append_images=[Image.new("RGB", (32, 32))],
+    )
+    files = []
+    if animated_index:
+        still = io.BytesIO()
+        Image.new("RGB", (32, 32), "blue").save(still, format="PNG")
+        files.append(("image", ("still.png", still.getvalue(), "image/png")))
+    ext = image_format.lower()
+    files.append(("image", (f"animated.{ext}", image.getvalue(), f"image/{ext}")))
+    async with api_client.client as client:
+        response = await client.post(
+            f"/v1/images/{operation}",
+            data={"model": "test", "prompt": "a fox"},
+            files=files,
+        )
+    _assert_client_error(response, api_client)
+    assert "animated" in response.json()["detail"]
+    supervisor.describe_model.assert_awaited_once_with(
+        "test", selected_replica_uid="test-rep0"
+    )
+
+
+@pytest.mark.asyncio
+async def test_minimax_vllm_rejects_small_references(
+    api_client, minimax_vllm_generator
+):
+    async with api_client.client as client:
+        response = await client.post(
+            "/v1/images/edits",
+            data={"model": "test", "prompt": "a fox"},
+            files=_uploads(("image",)),
+        )
+    assert response.status_code == 400, response.text
+    assert "32 pixels" in response.json()["detail"]
+    minimax_vllm_generator.assert_not_called()
+    api_client.api._report_error_event.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -1418,9 +1531,15 @@ async def test_unsupported_image_response_format_is_rejected_before_generation(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("stream", ("false", "true"))
-async def test_minimax_sglang_rejects_masked_edits_before_generation(
-    api_client, minimax_sglang_generator, stream
+@pytest.mark.parametrize("engine", ("SGLang", "vLLM"))
+async def test_minimax_rejects_masked_edits_before_generation(
+    api_client, stream, engine
 ):
+    supervisor = api_client.api._get_supervisor_ref.return_value
+    supervisor.describe_model.return_value = {
+        "model_name": "MiniMax-H3-Image",
+        "model_engine": engine,
+    }
     async with api_client.client as client:
         response = await client.post(
             "/v1/images/edits",
@@ -1429,9 +1548,8 @@ async def test_minimax_sglang_rejects_masked_edits_before_generation(
         )
     _assert_client_error(response, api_client)
     assert response.json() == {
-        "detail": "MiniMax-H3-Image does not support masked editing with SGLang"
+        "detail": f"MiniMax-H3-Image does not support masked editing with {engine}"
     }
-    minimax_sglang_generator.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -1624,6 +1742,46 @@ async def test_valid_json_kwargs(api_client, path, handler, payload, required, k
     forwarded = getattr(api_client.model, method).call_args.kwargs
     assert "kwargs" not in forwarded
     if kwargs and kwargs != "{}":
+        assert forwarded["seed"] == 7
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path,handler,payload,required", JSON_ENDPOINTS)
+async def test_internal_request_fields_are_dropped_before_model(
+    api_client, path, handler, payload, required
+):
+    internal = {
+        "inference_execution_handle": "exec-handle",
+        "_priority_request_id": "priority-request",
+        "_request_priority": 9,
+        "_chat_reservation_id": "reservation",
+    }
+    request_id = "public-request"
+    opts = {"request_id": request_id, **internal}
+    kwargs_json = json.dumps({**opts, "seed": 7})
+    if handler in ("create_embedding", "convert_ids_to_tokens"):
+        body = {**payload, **opts}
+        if handler == "create_embedding":
+            body["dimensions"] = 128
+    else:
+        body = {**payload, "kwargs": kwargs_json}
+    async with api_client.client as client:
+        response = await client.post(path, json=body)
+    assert response.status_code == 200, response.text
+    method = {
+        "create_embedding": "create_embedding",
+        "convert_ids_to_tokens": "convert_ids_to_tokens",
+        "rerank": "rerank",
+        "create_images": "text_to_image",
+        "create_videos": "text_to_video",
+        "create_speech": "speech",
+    }[handler]
+    forwarded = getattr(api_client.model, method).call_args.kwargs
+    assert not set(internal).intersection(forwarded)
+    assert forwarded["request_id"] == request_id
+    if handler == "create_embedding":
+        assert forwarded["dimensions"] == 128
+    elif handler not in ("convert_ids_to_tokens",):
         assert forwarded["seed"] == 7
 
 
@@ -2662,11 +2820,14 @@ async def test_nemotron_undecodable_token_ids_only_fail_their_own_request(
 @pytest.mark.parametrize(
     "tokens,truncate,status",
     [
-        ([9468, 19044], 1, 400),  # cuts the emoji in the middle of its bytes
+        ([9468, 19044], 1, 200),  # cuts the emoji in the middle of its bytes
         ([9468, 19044], 2, 200),  # whole emoji
         ([9468, 19044], 0, 200),  # nothing is decoded
         ([9906, 1917, 151000], 2, 200),  # the undecodable id is cut off
         ([9906, 151000], 2, 400),
+        ([9906, 9468, 1917], 3, 400),  # half an emoji between two words
+        ([9906, 169, 253], 3, 200),  # ends with ED 9F, the start of a character
+        ([9906, 169, 254], 3, 400),  # ends with ED A0, which no character starts with
     ],
 )
 async def test_token_ids_are_validated_after_truncation(

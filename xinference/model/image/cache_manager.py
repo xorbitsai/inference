@@ -62,6 +62,10 @@ class ImageCacheManager(CacheManager):
         return cache_dir
 
     def get_cache_status(self):
+        if self._model_family.model_name == "DT-OCR-1.0":
+            from .ocr.dt_ocr_cache import RECOGNITION_FILES, complete
+
+            return complete(self.get_cache_dir(), RECOGNITION_FILES)
         if self._checkpoint_files:
             return all(
                 os.path.isfile(os.path.join(self.get_cache_dir(), filename))
@@ -95,16 +99,28 @@ class ImageCacheManager(CacheManager):
         cache_name = getattr(self._model_family, "cache_name", None)
         # Both native engines link the same hub snapshot, including on older
         # Hugging Face Hub releases whose default path uses a local directory.
-        return self._cache(
+        directory = self._cache(
             use_shared_hf_snapshot=bool(
                 cache_name and parse_native_cache_version(cache_name)
             )
         )
+        # Older hub clients download directly into the destination.
+        if (
+            self._model_family.model_name == "DT-OCR-1.0"
+            and not self.get_cache_status()
+        ):
+            raise ValueError(f"Incomplete DT-OCR-1.0 checkpoint in {directory}")
+        return directory
 
     def _link_snapshot(self, download_dir: str, cache_dir: str) -> None:
         from ..utils import create_symlink, symlink_local_file
         from .minimax_h3 import MINIMAX_H3_IMAGE_NAME
 
+        if self._model_family.model_name == "DT-OCR-1.0":
+            from .ocr.dt_ocr_cache import RECOGNITION_FILES, complete
+
+            if not complete(download_dir, RECOGNITION_FILES):
+                raise ValueError(f"Incomplete DT-OCR-1.0 snapshot in {download_dir}")
         if not self._checkpoint_files:
             if self._model_family.model_name == MINIMAX_H3_IMAGE_NAME:
                 patterns = (self._model_family.cache_config or {}).get("allow_patterns")
