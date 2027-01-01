@@ -792,11 +792,11 @@ class DiffusersVideoModel:
             )
             group_offload_kwargs = {}
             if kwargs.get("use_stream", False):
-                group_offload_kwargs["offload_type"] = "block_level"
-                group_offload_kwargs["num_blocks_per_group"] = 4
-            else:
                 group_offload_kwargs["offload_type"] = "leaf_level"
                 group_offload_kwargs["use_stream"] = True
+            else:
+                group_offload_kwargs["offload_type"] = "block_level"
+                group_offload_kwargs["num_blocks_per_group"] = 4
             pipeline.transformer.enable_group_offload(
                 onload_device=onload_device,
                 offload_device=offload_device,
