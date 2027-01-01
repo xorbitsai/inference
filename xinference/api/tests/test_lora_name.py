@@ -100,7 +100,7 @@ async def served_model(monkeypatch):
         del api.handle_request_limit_error  # Use the real one.
         api._get_supervisor_ref = AsyncMock(
             return_value=SimpleNamespace(
-                get_model=AsyncMock(return_value=actor),
+                get_chat_model=AsyncMock(return_value=(actor, False)),
                 describe_model=AsyncMock(return_value={"model_name": "m"}),
             )
         )
