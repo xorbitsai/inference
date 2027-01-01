@@ -3234,7 +3234,57 @@ def test_prepare_virtual_env_jina_flash_attn_uses_dedicated_hook_and_fingerprint
     assert os.path.exists(os.path.join(manager.env_path, ".xinference_setup_done"))
 
 
-def test_prepare_virtual_env_non_jina_keeps_flash_attn_in_regular_install(
+@pytest.mark.parametrize("engine", ["PyTorch", "SGLang"])
+def test_prepare_virtual_env_groovamusic_routes_only_sglang_flash_attn_to_hook(
+    tmp_path, monkeypatch, engine
+):
+    from xinference.core import virtual_env_manager
+
+    manager = DummyVirtualEnvManager()
+    manager.env_path = str(tmp_path / "groovamusic-venv")
+    os.makedirs(manager.env_path)
+    install_order = []
+    install = manager.install_packages
+
+    def install_packages(packages, **kwargs):
+        install_order.append("regular")
+        install(packages, **kwargs)
+
+    def install_wheel(model_name, packages, venv_manager, conf, cuda, **kwargs):
+        install_order.append("wheel")
+        assert model_name == "GroovaMusic"
+        assert venv_manager is manager
+        assert conf["find_links"] == ["/wheels/groovamusic"]
+        assert packages == (["flash-attn==2.8.3.post1"] if engine == "SGLang" else [])
+        assert cuda == (engine == "SGLang")
+
+    monkeypatch.setattr(manager, "install_packages", install_packages)
+    monkeypatch.setattr(
+        virtual_env_manager, "apply_flash_attn_wheel_post_install", install_wheel
+    )
+    monkeypatch.setattr(
+        WorkerActor, "_is_cuda_device_available", staticmethod(lambda: True)
+    )
+
+    WorkerActor._prepare_virtual_env(
+        manager,
+        VirtualEnvSettings(
+            packages=["pkgA==1.0.0", 'flash-attn==2.8.3.post1 ; #engine# == "SGLang"'],
+            inherit_pip_config=False,
+            find_links=["/wheels/groovamusic"],
+        ),
+        None,
+        model_engine=engine,
+        model_name="GroovaMusic",
+        model_format="pytorch",
+    )
+
+    assert "pkgA==1.0.0" in manager.calls[0][0]
+    assert not any(package.startswith("flash-attn") for package in manager.calls[0][0])
+    assert install_order == ["regular", "wheel"]
+
+
+def test_prepare_virtual_env_other_model_keeps_flash_attn_in_regular_install(
     tmp_path, monkeypatch
 ):
     import xinference.core.virtual_env_manager as virtual_env_manager_module

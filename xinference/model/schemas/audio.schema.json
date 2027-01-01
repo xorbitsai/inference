@@ -51,6 +51,7 @@
         "MLX",
         "transformers",
         "diffusers",
+        "SGLang",
         "SGLang-Omni",
         "GGML",
         "llama.cpp"

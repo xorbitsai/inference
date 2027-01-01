@@ -43,6 +43,7 @@ from .f5tts_mlx import F5TTSMLXModel
 from .fireredasr2 import FireRedASR2Model
 from .fish_speech import FishSpeechModel
 from .funasr import FunASRModel
+from .groovamusic import GroovaMusicModel
 from .irodori_tts import IrodoriTTSModel
 from .kokoro import KokoroModel
 from .kokoro_mlx import KokoroMLXModel
@@ -778,6 +779,41 @@ class PyTorchAceStepAudioModel(AceStepModel, AudioEngineModel):
         return model_family.model_family == "ace_step_1_5"
 
 
+class _GroovaMusicAudioEngine(GroovaMusicModel, AudioEngineModel):
+    engine_name: str
+    required_libs: Tuple[str, ...] = (
+        "torch",
+        "transformers",
+        "tokenizers",
+        "safetensors",
+        "einops",
+        "av",
+    )
+
+    @classmethod
+    def check_host(cls) -> Union[bool, Tuple[bool, str]]:
+        if platform.system() != "Linux" or not has_cuda_device():
+            return False, "GroovaMusic requires Linux with NVIDIA CUDA."
+        return True
+
+    @classmethod
+    def match(cls, model_family: "AudioModelFamilyV2") -> bool:
+        return model_family.model_family == "groovamusic" and _is_engine(
+            model_family, cls.engine_name
+        )
+
+
+class PyTorchGroovaMusicAudioModel(_GroovaMusicAudioEngine):
+    engine_name = "PyTorch"
+    backend = "native"
+
+
+class SGLangGroovaMusicAudioModel(_GroovaMusicAudioEngine):
+    engine_name = "SGLang"
+    backend = "sglang"
+    required_libs = _GroovaMusicAudioEngine.required_libs + ("sglang", "flash_attn")
+
+
 class PyTorchYuE2AudioModel(YuE2Model, AudioEngineModel):
     required_libs = ("yue2",)
 
@@ -995,6 +1031,7 @@ def register_builtin_audio_engines() -> None:
     SUPPORTED_ENGINES["PyTorch"] = [
         PyTorchAceMusicAudioModel,
         PyTorchAceStepAudioModel,
+        PyTorchGroovaMusicAudioModel,
         PyTorchYuE2AudioModel,
         PyTorchF5TTSAudioModel,
         PyTorchKokoroAudioModel,
@@ -1010,6 +1047,7 @@ def register_builtin_audio_engines() -> None:
         PyTorchMeloTTSAudioModel,
         PyTorchVoxCPMAudioModel,
     ]
+    SUPPORTED_ENGINES["SGLang"] = [SGLangGroovaMusicAudioModel]
     SUPPORTED_ENGINES["llama.cpp"] = [LlamaR2T2AudioModel]
     SUPPORTED_ENGINES["vLLM"] = [
         VLLMAceMusicAudioModel,
