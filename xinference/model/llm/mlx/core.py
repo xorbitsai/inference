@@ -521,10 +521,13 @@ class MLXBatchModel:
             if len(cached_tokens) != cache_boundary:
                 continue
 
+            salt = gen_dict.get("cache_salts", {}).get(result.uid)
+            if getattr(self, "_xavier", None) is not None:
+                prompt_cache = self._xavier.track_prefix(
+                    prompt_cache, cached_tokens, salt
+                )
             self._prompt_cache.insert_cache(
-                self._scoped_prompt_cache_key(
-                    gen_dict.get("cache_salts", {}).get(result.uid)
-                ),
+                self._scoped_prompt_cache_key(salt),
                 list(cached_tokens),
                 prompt_cache,
                 cache_type="system",
@@ -1191,8 +1194,28 @@ class MLXModel(PrefillMixin, LLM, ChatModelMixin):
         model_config.setdefault("enable_thinking", False)
         return model_config
 
+    def set_xavier_config(self, config: dict) -> None:
+        if (
+            not config.get("native_scale_in")
+            or config.get("autoscaling_lmcache")
+            or self._xavier_config is not None
+            or isinstance(self, MLXVisionModel)
+        ):
+            raise ValueError("MLX replica handoff requires native Xavier text replicas")
+        self._xavier_config = dict(config["cpu_prefix_cache"], native_scale_in=True)
+
+    async def preserve_replica_prefix_cache(self, lease: str) -> None:
+        if self._batch_model is None or self._xavier is None:
+            raise RuntimeError("MLX Xavier replica cache is unavailable")
+        await asyncio.wait_for(
+            self._xavier.preserve(lease, self._batch_model._prompt_cache), timeout=110
+        )
+
     def enable_engine_load_reporting(self) -> None:
-        if (self._n_worker or 1) != 1 or self._xavier_config is not None:
+        if (self._n_worker or 1) != 1 or (
+            self._xavier_config is not None
+            and not self._xavier_config.get("native_scale_in")
+        ):
             raise ValueError("MLX replica autoscaling requires ordinary replicas")
 
     def get_engine_load(self) -> EngineLoad:
@@ -2482,16 +2505,13 @@ class MLXModel(PrefillMixin, LLM, ChatModelMixin):
                 )
             # Claim/copy/release the lease before returning a lazy stream. Even
             # an unconsumed or disconnected response cannot strand the handoff.
+            fetch_options: Dict[str, Any] = {}
+            if generate_config.get("cache_salt") is not None:
+                fetch_options["cache_salt"] = generate_config["cache_salt"]
+            if generate_config.get("prompt_cache_prefix_len") is not None:
+                fetch_options["prefix_len"] = generate_config["prompt_cache_prefix_len"]
             xavier_inputs = dict(
-                prepared_cache=await xavier.fetch(
-                    tokens,
-                    transfer,
-                    **(
-                        {"cache_salt": generate_config["cache_salt"]}
-                        if generate_config.get("cache_salt") is not None
-                        else {}
-                    ),
-                ),
+                prepared_cache=await xavier.fetch(tokens, transfer, **fetch_options),
                 prompt_token_ids=tokens,
             )
 
