@@ -1069,19 +1069,26 @@ def test_single_worker_layer_names_are_unchanged(connector):
 
 
 @pytest.mark.parametrize(
-    "role,gpu_bytes,allowed",
+    "role,gpu_bytes,world_size,tp,pp,allowed",
     [
-        ("hybrid", None, True),
-        ("hybrid", 0, False),
-        ("prefill", None, False),
-        ("decode", None, False),
+        ("hybrid", None, 3, 1, 1, True),
+        ("hybrid", 0, 2, 1, 1, True),
+        ("hybrid", 0, 3, 2, 1, True),
+        ("hybrid", 0, 3, 1, 2, True),
+        ("hybrid", 0, 3, 1, 1, False),
+        ("hybrid", 1024, 2, 2, 1, False),
+        ("prefill", None, 3, 1, 1, False),
+        ("decode", None, 3, 1, 1, False),
     ],
 )
 def test_cacheable_sliding_group_requires_cpu_snapshots(
-    connector_module, shared_config, role, gpu_bytes, allowed
+    connector_module, shared_config, role, gpu_bytes, world_size, tp, pp, allowed
 ):
+    shared_config.parallel_config.tensor_parallel_size = tp
+    shared_config.parallel_config.pipeline_parallel_size = pp
     shared_config.kv_transfer_config.get_from_extra_config = lambda *a: {
         "rank": 1,
+        "world_size": world_size,
         "role": role,
         "gpu_cache_bytes": gpu_bytes,
     }
@@ -1093,10 +1100,30 @@ def test_cacheable_sliding_group_requires_cpu_snapshots(
             connector_module.XavierConnector(shared_config, None, caches)
         return
     instance = connector_module.XavierConnector(shared_config, None, caches)
-    instance.shutdown()
+    try:
+        assert instance._shared_snapshots and instance._gpu_budget is None
+    finally:
+        instance.shutdown()
 
 
-def test_cpu_snapshots_store_full_and_sliding_groups(shared_config):
+def test_single_gpu_sliding_snapshots_require_one_block_size(
+    connector_module, shared_config
+):
+    full = _spec(block_size=32)
+    full.manager_cls = type("FullAttentionManager", (), {})
+    window = _spec(block_size=16)
+    window.manager_cls = type("SlidingWindowManager", (), {})
+    caches = SimpleNamespace(num_blocks=8, kv_cache_groups=[full, window])
+    with pytest.raises(ValueError, match=r"one block size.*\[16, 32\]"):
+        connector_module.XavierConnector(shared_config, None, caches)
+
+
+@pytest.mark.parametrize(
+    "tp,full_size,window_size", [(2, 16, 16), (1, 32, 32), (1, 32, 16)]
+)
+def test_cpu_snapshots_store_full_and_sliding_groups(
+    shared_config, tp, full_size, window_size
+):
     vllm = pytest.importorskip("vllm")
     if vllm.__version__.split("+")[0] not in ("0.35.0", "0.36.0"):
         pytest.skip("Requires vLLM 0.35/0.36 KV cache groups")
@@ -1109,21 +1136,29 @@ def test_cpu_snapshots_store_full_and_sliding_groups(shared_config):
 
     from ..v1_connector import XavierConnector, XavierConnectorMetadata
 
-    shared_config.parallel_config.tensor_parallel_size = 2
+    shared_config.parallel_config.tensor_parallel_size = tp
     shared_config.model_config.architecture = "Gemma3ForCausalLM"
     spec = AttentionSpec(
-        block_size=16, num_kv_heads=1, head_size=64, dtype=torch.float16
+        block_size=window_size, num_kv_heads=1, head_size=64, dtype=torch.float16
     )
+    full = FullAttentionManager.layer_config(replace(spec, block_size=full_size))
     window = SlidingWindowManager.layer_config(spec, sliding_window=512)
     groups = [
-        KVCacheGroup.from_layers({"full": FullAttentionManager.layer_config(spec)}),
+        KVCacheGroup.from_layers({"full": full}),
         KVCacheGroup.from_layers({"window": window}),
     ]
     caches = SimpleNamespace(num_blocks=8, kv_cache_groups=groups)
+    if full_size != window_size:
+        for role in (KVConnectorRole.SCHEDULER, KVConnectorRole.WORKER):
+            with pytest.raises(ValueError, match=r"one block size.*\[16, 32\]"):
+                XavierConnector(shared_config, role, caches)
+        return
     instance = XavierConnector(shared_config, KVConnectorRole.SCHEDULER, caches)
     try:
+        assert instance._block_size == full_size
         meta = XavierConnectorMetadata()
-        instance._add_store_request(meta, "r", list(range(33)), [[1, 2], [3, 4]])
+        tokens = list(range(2 * full_size + 1))
+        instance._add_store_request(meta, "r", tokens, [[1, 2], [3, 4]])
         (store,) = meta.store_requests
         assert store.block_ids_by_group == [[1, 2], [3, 4]]
     finally:

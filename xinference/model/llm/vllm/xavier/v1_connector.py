@@ -512,15 +512,18 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         )
         self._block_size = vllm_config.cache_config.block_size
         self._cache_dtype = vllm_config.cache_config.cache_dtype
+        parallel = vllm_config.parallel_config
+        snapshot_budget = snapshot_gpu_budget(self._xavier_config, parallel)
         cpu_snapshots = (
             self._shards_snapshots
             and self._xavier_config.get("role") == "hybrid"
-            and self._xavier_config.get("gpu_cache_bytes") is None
+            and snapshot_budget is None
         )
         v41 = (
             getattr(vllm_config.model_config, "architecture", None)
             == "DeepseekV41ForCausalLM"
         )
+        has_cacheable_window = False
         self._recurrent_groups = set()
         for i, group in enumerate(kv_cache_config.kv_cache_groups):
             if hasattr(group, "kv_cache_spec"):
@@ -539,6 +542,7 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
                 and manager == "SlidingWindowManager"
                 and group.prefix_cacheable
             ):
+                has_cacheable_window = True
                 continue
             # V4.1 reconstructs these private groups locally after a prefix hit.
             if (
@@ -592,7 +596,6 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
                     raise ValueError(
                         "Xavier recurrent handoff requires mamba_cache_mode=none"
                     )
-        parallel = vllm_config.parallel_config
         self._direct_handoff = uses_direct_handoff(self._xavier_config)
         # Ordinary replicas publish content-addressed CPU snapshots. Only this
         # mode shards snapshots by worker rank and keys blocks by multimodal items;
@@ -604,7 +607,7 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
             and not shared_recurrent_prefix
         )
         self._gpu_budget = (
-            snapshot_gpu_budget(self._xavier_config, parallel)
+            snapshot_budget
             if self._shared_snapshots
             else self._xavier_config.get("gpu_cache_bytes")
         )
@@ -694,7 +697,8 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
                     i for i, g in enumerate(specs) if _group_spec(g).prefix_cacheable
                 )
         self._block_size = self._resolve_block_size(
-            kv_cache_config, strict=self._snapshot_shards > 1 or multimodal
+            kv_cache_config,
+            strict=self._snapshot_shards > 1 or multimodal or has_cacheable_window,
         )
         if (
             self._direct_handoff
@@ -6088,8 +6092,8 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
     ) -> int:
         """Tokens per shared block, common to every content-addressed group.
 
-        TP shards and multimodal keys require it; single-GPU text replicas keep
-        the engine's configured block size as before.
+        A shared hash indexes the same block position in every stored group,
+        including cacheable sliding windows on a single GPU.
         """
         if not self._shared_snapshots:
             return self._block_size
@@ -6104,8 +6108,8 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         if len(sizes) > 1:
             if strict:
                 raise ValueError(
-                    "Xavier V1 with TP>1 or multimodal prompts requires one block "
-                    f"size across prefix-cacheable KV cache groups; got {sorted(sizes)}"
+                    "Xavier V1 snapshots require one block size across "
+                    f"prefix-cacheable KV cache groups; got {sorted(sizes)}"
                 )
             return self._block_size
         return sizes.pop() if sizes else self._block_size
