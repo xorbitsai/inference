@@ -65,6 +65,22 @@ from .utils import (
 
 logger = logging.getLogger(__name__)
 
+# Parameters this engine does not implement, with values that ask for nothing.
+_IGNORED_PARAMS = {
+    "frequency_penalty": 0,
+    "guided_choice": None,
+    "guided_decoding_backend": None,
+    "guided_grammar": None,
+    "guided_json": None,
+    "guided_json_object": None,
+    "guided_regex": None,
+    "guided_whitespace_pattern": None,
+    "logprobs": None,
+    "presence_penalty": 0,
+    "response_format": {"type": "text"},
+    "seed": None,
+}
+
 # !!!!! Do not add model_name to this list; register architectures via `register_non_default_model` instead!
 NON_DEFAULT_MODEL_LIST: List[str] = []
 
@@ -125,6 +141,25 @@ class PytorchModel(LLM):
         self._batch_scheduler: Optional[Any] = None
         self._chunked_engine = None
         self._chunked_runner = None
+        self._warned_params: Set[str] = set()
+
+    def warn_ignored_params(self, generate_config: Optional[Dict]) -> None:
+        """Log each requested but unsupported parameter once per model."""
+        config = generate_config or {}
+        ignored = [
+            name
+            for name, noop in _IGNORED_PARAMS.items()
+            if config.get(name) is not None
+            and config[name] is not False  # logprobs=0 is a request, False is not
+            and config[name] != noop
+            and name not in self._warned_params
+        ]
+        if ignored:
+            self._warned_params.update(ignored)
+            logger.warning(
+                "Transformers engine ignores unsupported parameters: %s",
+                ", ".join(ignored),
+            )
 
     def _sanitize_model_config(
         self, pytorch_model_config: Optional[PytorchModelConfig]

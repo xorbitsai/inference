@@ -191,6 +191,10 @@ msgid ""
 "the default backend for models in PyTorch format."
 msgstr "Transformers는 대부분의 최신 출시 모델을 지원합니다. Pytorch 형식 모델의 기본 엔진입니다."
 
+#: ../../source/user_guide/backends.rst:113
+msgid "The Transformers engine does not support the ``seed``, ``presence_penalty``, ``frequency_penalty``, ``logprobs``, ``response_format`` and ``guided_*`` request parameters. It ignores them and logs a warning the first time each one is used."
+msgstr "Transformers 엔진은 요청 매개변수 ``seed``, ``presence_penalty``, ``frequency_penalty``, ``logprobs``, ``response_format``, ``guided_*`` 를 지원하지 않습니다. 이 매개변수는 무시되며, 각 매개변수가 처음 사용될 때 경고가 로그에 기록됩니다."
+
 #: ../../source/user_guide/backends.rst:120
 msgid "vLLM"
 msgstr "vLLM"
