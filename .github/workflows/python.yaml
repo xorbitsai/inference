@@ -790,6 +790,7 @@ jobs:
             xinference/model/embedding/vllm/tests/test_native_pooling.py::test_native_accepts_normalize_embeddings_false
             xinference/model/three_d/tests
             xinference/model/image/tests/test_image_continuous_batching.py
+            xinference/model/llm/tests/test_hy4.py
             xinference/model/llm/tests/test_audio_url.py
             xinference/model/llm/transformers/tests/test_qwen2_audio.py
             xinference/model/llm/sglang/tests/test_xavier.py
@@ -1018,6 +1019,7 @@ jobs:
         run: |
           pytest -vv --timeout=600 \
             xinference/model/llm/transformers/tests/test_chunked_prefill.py \
+            xinference/model/llm/transformers/tests/test_gemma3.py \
             xinference/model/llm/transformers/tests/test_prefill_sdpa.py \
             xinference/model/scheduler/tests
 

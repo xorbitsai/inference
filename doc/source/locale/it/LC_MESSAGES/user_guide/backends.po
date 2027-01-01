@@ -208,6 +208,10 @@ msgstr ""
 "uscita. È il motore predefinito utilizzato per i modelli in formato "
 "Pytorch."
 
+#: ../../source/user_guide/backends.rst:113
+msgid "The Transformers engine does not support the ``seed``, ``presence_penalty``, ``frequency_penalty``, ``logprobs``, ``response_format`` and ``guided_*`` request parameters. It ignores them and logs a warning the first time each one is used."
+msgstr "Il motore Transformers non supporta i parametri di richiesta ``seed``, ``presence_penalty``, ``frequency_penalty``, ``logprobs``, ``response_format`` e ``guided_*``. Li ignora e registra un avviso al primo utilizzo di ciascuno."
+
 #: ../../source/user_guide/backends.rst:120
 msgid "vLLM"
 msgstr "vLLM"

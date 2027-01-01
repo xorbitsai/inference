@@ -375,6 +375,44 @@ def test_config_validation(change):
         validate_config({**CONFIG, **change})
 
 
+@pytest.mark.parametrize("name", ["Fun-ASR-Nano-2512", "Fun-ASR-MLT-Nano-2512"])
+async def test_load_realtime_nano(monkeypatch, nano, name):
+    loaded = []
+
+    def load(**kwargs):
+        loaded.append(kwargs)
+        return nano.owner._model
+
+    monkeypatch.setitem(sys.modules, "funasr", SimpleNamespace(AutoModel=load))
+    spec = SimpleNamespace(model_name=name, default_transcription_config={})
+    owner = FunASRModel("nano", "/unused", spec, device="cpu", realtime=True)
+    assert owner.get_realtime_capabilities() == {}
+    owner.load()
+    assert loaded == [{"model": "/unused", "device": "cpu", "vad_model": "fsmn-vad"}]
+    task = owner.get_realtime_capabilities()["tasks"]["audio.transcription"]
+    assert task["execution_mode"] == "segmental"
+
+    config = {**CONFIG, "parameters": {"language": "auto"}}
+    session = owner.create_realtime_session(config, nano.runtime)
+    try:
+        await session.receive_input(speech(960))
+        await session.finish_input()
+        data = await collect(session)
+        assert data[-1]["is_final"] and data[-1]["text"]
+        assert nano.calls[-1][1]["language"] is None
+    finally:
+        await session.close("test")
+
+
+def test_realtime_rejects_other_funasr_models(monkeypatch):
+    monkeypatch.setitem(sys.modules, "funasr", SimpleNamespace(AutoModel=pytest.fail))
+    spec = SimpleNamespace(model_name="SenseVoiceSmall")
+    owner = FunASRModel("other", "/unused", spec, device="cpu", realtime=True)
+    with pytest.raises(ValueError, match="Nano"):
+        owner.load()
+    assert owner.get_realtime_capabilities() == {}
+
+
 def test_disabled_instances_do_not_claim_streaming():
     model = FunASRModel("nano", "/unused", SimpleNamespace())
     assert model.get_realtime_capabilities() == {}

@@ -887,3 +887,13 @@ msgstr "텍스트 입력과 위임 모드의 비동기 도구 호출을 지원�
 
 msgid "Full-duplex speech and visual interaction on a continuous audio clock. Use the realtime WebSocket endpoint."
 msgstr "연속 오디오에 맞춰 음성과 영상을 처리하는 전이중 대화입니다. 실시간 WebSocket 엔드포인트를 사용하세요."
+
+#: doc/source/models/builtin/llm/index.rst:364
+msgid ":ref:`hy4 <models_llm_hy4>`"
+msgstr ":ref:`hy4 <models_llm_hy4>`"
+
+#: doc/source/models/builtin/llm/index.rst:367
+msgid ""
+"Tencent Hy4 is a multimodal mixture-of-experts model with 774B total and 49B"
+" active parameters."
+msgstr "Tencent Hy4는 전체 매개변수 7,740억 개 중 490억 개를 활성화하는 멀티모달 전문가 혼합 모델입니다."
