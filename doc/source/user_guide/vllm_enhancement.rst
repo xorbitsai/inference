@@ -79,6 +79,8 @@ model requirements and GPU history settings.
 
    Ordinary replicas that share CPU snapshots (``xavier_cache_bytes`` unset) can span several GPUs with tensor parallelism and serve multimodal models. Give every replica the same ``tensor_parallel_size`` and ``n_gpu``. Each TP rank stores and loads its own shard of a block; a block is shared once all of its shards are stored. Blocks that cover image placeholders are keyed by the image content. Only the cache groups that vLLM itself reuses for prefix hits are shared. Shared groups must use the same block size when TP or PP exceeds one or inputs are multimodal. On vLLM 0.35 and 0.36, this rule also applies to single-GPU text models with prefix-cacheable sliding windows.
 
+   On vLLM 0.35 and 0.36, prefix-cacheable sliding windows require Xavier CPU snapshots on ordinary replicas (``hybrid`` role). Omit ``xavier_gpu_cache_bytes``. You can also set it to ``0`` for a single replica or when TP or PP exceeds 1. Xavier rejects P/D roles, positive GPU budgets and ``0`` on multiple unsharded replicas at launch.
+
    With vLLM >= ``0.34.0``, ordinary TP replicas with PP=1 can load resident peer GPU blocks through NIXL when ``xavier_gpu_cache_bytes`` is omitted, with CPU fallback. A positive ``xavier_gpu_cache_bytes`` retains independent GPU history and supports pipeline parallelism; its budget is divided across TP and PP ranks. NIXL requires Linux, NVIDIA GPUs and ``xoscar[nixl]>=0.11.1`` in worker and model environments. Reserve additional memory for transfer buffers and CUDA contexts.
 
    With TP>1, do not set ``XINFERENCE_VLLM_EXECUTOR_BACKEND=native_mp``; Xavier starts vLLM's multiprocessing executor itself.

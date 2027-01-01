@@ -1068,6 +1068,24 @@ def test_single_worker_layer_names_are_unchanged(connector):
     assert connector._shard_args() == ()
 
 
+def _sliding_group(extra_retained_tokens=0):
+    window = _spec()
+    window.manager_cls = type("SlidingWindowManager", (), {})
+    window.manager_config = SimpleNamespace(
+        params=SimpleNamespace(extra_retained_tokens=extra_retained_tokens)
+    )
+    return window
+
+
+def test_sliding_snapshots_reject_extra_retained_tokens(
+    connector_module, shared_config
+):
+    window = _sliding_group(extra_retained_tokens=1)
+    caches = SimpleNamespace(num_blocks=8, kv_cache_groups=[window])
+    with pytest.raises(ValueError, match="extra_retained_tokens"):
+        connector_module.XavierConnector(shared_config, None, caches)
+
+
 @pytest.mark.parametrize(
     "role,gpu_bytes,world_size,tp,pp,allowed",
     [
@@ -1092,11 +1110,9 @@ def test_cacheable_sliding_group_requires_cpu_snapshots(
         "role": role,
         "gpu_cache_bytes": gpu_bytes,
     }
-    window = _spec()
-    window.manager_cls = type("SlidingWindowManager", (), {})
-    caches = SimpleNamespace(num_blocks=8, kv_cache_groups=[window])
+    caches = SimpleNamespace(num_blocks=8, kv_cache_groups=[_sliding_group()])
     if not allowed:
-        with pytest.raises(ValueError, match="Unsupported Xavier KV cache manager"):
+        with pytest.raises(ValueError, match="omit xavier_gpu_cache_bytes"):
             connector_module.XavierConnector(shared_config, None, caches)
         return
     instance = connector_module.XavierConnector(shared_config, None, caches)
@@ -1111,18 +1127,17 @@ def test_single_gpu_sliding_snapshots_require_one_block_size(
 ):
     full = _spec(block_size=32)
     full.manager_cls = type("FullAttentionManager", (), {})
-    window = _spec(block_size=16)
-    window.manager_cls = type("SlidingWindowManager", (), {})
-    caches = SimpleNamespace(num_blocks=8, kv_cache_groups=[full, window])
+    caches = SimpleNamespace(num_blocks=8, kv_cache_groups=[full, _sliding_group()])
     with pytest.raises(ValueError, match=r"one block size.*\[16, 32\]"):
         connector_module.XavierConnector(shared_config, None, caches)
 
 
 @pytest.mark.parametrize(
-    "tp,full_size,window_size", [(2, 16, 16), (1, 32, 32), (1, 32, 16)]
+    "tp,full_size,window_size,extra_retained_tokens",
+    [(2, 16, 16, 0), (1, 32, 32, 0), (1, 32, 16, 0), (1, 16, 16, 1)],
 )
 def test_cpu_snapshots_store_full_and_sliding_groups(
-    shared_config, tp, full_size, window_size
+    shared_config, tp, full_size, window_size, extra_retained_tokens
 ):
     vllm = pytest.importorskip("vllm")
     if vllm.__version__.split("+")[0] not in ("0.35.0", "0.36.0"):
@@ -1143,12 +1158,19 @@ def test_cpu_snapshots_store_full_and_sliding_groups(
         block_size=window_size, num_kv_heads=1, head_size=64, dtype=torch.float16
     )
     full = FullAttentionManager.layer_config(replace(spec, block_size=full_size))
-    window = SlidingWindowManager.layer_config(spec, sliding_window=512)
+    window = SlidingWindowManager.layer_config(
+        spec, sliding_window=512, extra_retained_tokens=extra_retained_tokens
+    )
     groups = [
         KVCacheGroup.from_layers({"full": full}),
         KVCacheGroup.from_layers({"window": window}),
     ]
     caches = KVCacheConfig(num_blocks=128, kv_cache_tensors=[], kv_cache_groups=groups)
+    if extra_retained_tokens:
+        assert groups[1].prefix_cacheable
+        with pytest.raises(ValueError, match="extra_retained_tokens"):
+            XavierConnector(shared_config, KVConnectorRole.SCHEDULER, caches)
+        return
     if full_size != window_size:
         for role in (KVConnectorRole.SCHEDULER, KVConnectorRole.WORKER):
             with pytest.raises(ValueError, match=r"one block size.*\[16, 32\]"):

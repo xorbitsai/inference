@@ -357,6 +357,21 @@ msgstr ""
 
 #: ../../source/user_guide/vllm_enhancement.rst
 msgid ""
+"On vLLM 0.35 and 0.36, prefix-cacheable sliding windows require Xavier CPU "
+"snapshots on ordinary replicas (``hybrid`` role). Omit "
+"``xavier_gpu_cache_bytes``. You can also set it to ``0`` for a single "
+"replica or when TP or PP exceeds 1. Xavier rejects P/D roles, positive GPU "
+"budgets and ``0`` on multiple unsharded replicas at launch."
+msgstr ""
+"No vLLM 0.35 e 0.36, as janelas deslizantes com cache de prefixos exigem "
+"snapshots do Xavier em CPU em réplicas comuns (função ``hybrid``). Omita "
+"``xavier_gpu_cache_bytes``. Também é possível usar ``0`` com uma única "
+"réplica ou quando TP ou PP for maior que 1. Na inicialização, o Xavier "
+"rejeita funções P/D, orçamentos de GPU positivos e o valor ``0`` com várias "
+"réplicas sem particionamento."
+
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid ""
 "With vLLM >= ``0.34.0``, ordinary TP replicas with PP=1 can load resident "
 "peer GPU blocks through NIXL when ``xavier_gpu_cache_bytes`` is omitted, "
 "with CPU fallback. A positive ``xavier_gpu_cache_bytes`` retains independent"

@@ -323,6 +323,19 @@ msgstr ""
 
 #: ../../source/user_guide/vllm_enhancement.rst
 msgid ""
+"On vLLM 0.35 and 0.36, prefix-cacheable sliding windows require Xavier CPU "
+"snapshots on ordinary replicas (``hybrid`` role). Omit "
+"``xavier_gpu_cache_bytes``. You can also set it to ``0`` for a single "
+"replica or when TP or PP exceeds 1. Xavier rejects P/D roles, positive GPU "
+"budgets and ``0`` on multiple unsharded replicas at launch."
+msgstr ""
+"vLLM 0.35와 0.36에서 접두사 캐싱을 지원하는 슬라이딩 윈도우를 사용하려면 일반 복제본(``hybrid`` 역할)에서 "
+"Xavier CPU 스냅샷을 사용해야 합니다. ``xavier_gpu_cache_bytes`` 설정은 생략하세요. 복제본이 하나이거나 "
+"TP 또는 PP가 1보다 크면 ``0`` 으로 설정할 수도 있습니다. Xavier는 시작 시 P/D 역할, 양수인 GPU 예산, 분할되지"
+" 않은 여러 복제본에서의 ``0`` 설정을 거부합니다."
+
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid ""
 "With vLLM >= ``0.34.0``, ordinary TP replicas with PP=1 can load resident "
 "peer GPU blocks through NIXL when ``xavier_gpu_cache_bytes`` is omitted, "
 "with CPU fallback. A positive ``xavier_gpu_cache_bytes`` retains independent"

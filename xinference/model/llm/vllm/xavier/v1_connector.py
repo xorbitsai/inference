@@ -536,12 +536,20 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
                 continue
             if manager == "FullAttentionManager":
                 continue
-            if (
-                cpu_snapshots
-                and not v41
-                and manager == "SlidingWindowManager"
-                and group.prefix_cacheable
-            ):
+            if manager == "SlidingWindowManager" and not v41 and group.prefix_cacheable:
+                if not cpu_snapshots:
+                    raise ValueError(
+                        "Unsupported Xavier KV cache manager: cacheable sliding "
+                        "windows require CPU snapshots. Use ordinary hybrid "
+                        "replicas and omit xavier_gpu_cache_bytes."
+                    )
+                # vLLM still marks windows extended for speculative decoding
+                # as cacheable. Snapshot hashes do not include lookahead tokens.
+                if group.manager_config.params.extra_retained_tokens:
+                    raise ValueError(
+                        "Xavier sliding-window snapshots require "
+                        "extra_retained_tokens=0. Disable speculative decoding."
+                    )
                 has_cacheable_window = True
                 continue
             # V4.1 reconstructs these private groups locally after a prefix hit.
@@ -689,9 +697,7 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
             has_cacheable_window
             or any(
                 self._is_store_group(i)
-                and getattr(
-                    getattr(group, "kv_cache_spec", None), "sliding_window", None
-                )
+                and getattr(_group_spec(group), "sliding_window", None)
                 for i, group in enumerate(kv_cache_config.kv_cache_groups)
             )
         )

@@ -312,6 +312,18 @@ msgstr ""
 
 #: ../../source/user_guide/vllm_enhancement.rst
 msgid ""
+"On vLLM 0.35 and 0.36, prefix-cacheable sliding windows require Xavier CPU "
+"snapshots on ordinary replicas (``hybrid`` role). Omit "
+"``xavier_gpu_cache_bytes``. You can also set it to ``0`` for a single "
+"replica or when TP or PP exceeds 1. Xavier rejects P/D roles, positive GPU "
+"budgets and ``0`` on multiple unsharded replicas at launch."
+msgstr ""
+"在 vLLM 0.35 和 0.36 中，支援前綴快取的滑動視窗要求一般副本（``hybrid`` 角色）使用 Xavier CPU 快照。請省略 "
+"``xavier_gpu_cache_bytes``。如果只有一個副本，或 TP、PP 中至少有一個大於 1，也可以設為 ``0``。使用 P/D "
+"角色、設定正數 GPU 快取預算，或在多個未分片的副本上設為 ``0``，都會導致啟動失敗。"
+
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid ""
 "With vLLM >= ``0.34.0``, ordinary TP replicas with PP=1 can load resident "
 "peer GPU blocks through NIXL when ``xavier_gpu_cache_bytes`` is omitted, "
 "with CPU fallback. A positive ``xavier_gpu_cache_bytes`` retains independent"
