@@ -213,7 +213,10 @@ def match_audio(
             ]
             if engine_families:
                 model_families = engine_families
-            elif getattr(model_families[0], "model_family", None) == ACE_MUSIC_FAMILY:
+            elif getattr(model_families[0], "model_family", None) in {
+                ACE_MUSIC_FAMILY,
+                "groovamusic",
+            }:
                 raise ValueError(
                     f"{model_name} cannot be run on engine {model_engine}."
                 )
@@ -250,6 +253,14 @@ def match_audio(
                 return (
                     [x for x in model_families if x.model_hub == "modelscope"]
                     + [x for x in model_families if x.model_hub == "huggingface"]
+                )[0]
+            elif download_hub == "huggingface":
+                # Default and auto launches resolve to a concrete hub before
+                # matching. Use ModelScope for models available only there,
+                # mirroring the fallback in the opposite direction.
+                return (
+                    [x for x in model_families if x.model_hub == "huggingface"]
+                    + [x for x in model_families if x.model_hub == "modelscope"]
                 )[0]
             else:
                 return [x for x in model_families if x.model_hub == download_hub][0]
@@ -371,11 +382,7 @@ def create_audio_model_instance(
         if not is_dots_tts_python_supported(model_python_executable):
             raise ValueError(DotsTTSEditModel.PYTHON_VERSION_ERROR)
 
-    if (
-        model_spec.model_family == COHERE_TRANSCRIBE_FAMILY
-        and (model_spec.engine or "").lower() == "transformers"
-        and not cache_only
-    ):
+    if model_spec.model_family == COHERE_TRANSCRIBE_FAMILY and not cache_only:
         version = get_model_python_version(
             model_python_executable, model_name=model_spec.model_name
         )
@@ -383,6 +390,11 @@ def create_audio_model_instance(
             raise ValueError(
                 "Cohere Transcribe 2 requires Python 3.11 or newer "
                 f"(found {version[0]}.{version[1]})."
+            )
+
+        if (model_spec.engine or "").lower() == "vllm" and version >= (3, 15):
+            raise ValueError(
+                "Cohere Transcribe 2 vLLM requires Python 3.11 through 3.14."
             )
 
     if (
@@ -434,12 +446,15 @@ def create_audio_model_instance(
             )
 
     if cache_only and (model_engine or model_spec.engine or "").lower() == "vllm":
+        from .engine import VLLMCohereTranscribeAudioModel
         from .vllm import VLLMQwen3ASRAudioModel
 
         # The download worker uses the model's metadata without loading vLLM.
-        if VLLMQwen3ASRAudioModel.is_model_family_supported(model_spec):
-            audio_cls = VLLMQwen3ASRAudioModel
-            model_engine = "vLLM"
+        for asr_cls in (VLLMQwen3ASRAudioModel, VLLMCohereTranscribeAudioModel):
+            if asr_cls.is_model_family_supported(model_spec):
+                audio_cls = asr_cls
+                model_engine = "vLLM"
+                break
 
     if audio_cls is None and (model_spec.engine or "").lower() == "vllm":
         available_engines = AUDIO_ENGINES.get(model_spec.model_name, {})
@@ -531,6 +546,13 @@ def create_audio_model_instance(
             audio_cls.check_launch(
                 bool(enable_virtual_env), model_python_executable, model_env
             )
+
+    if model_spec.model_family == "groovamusic" and not cache_only:
+        if audio_cls is None:
+            raise ValueError(f"Unsupported GroovaMusic engine: {model_engine}")
+        host = audio_cls.check_host()
+        if isinstance(host, tuple):
+            raise ValueError(host[1])
 
     if model_spec.model_family == "zonos3_mini":
         if audio_cls is None:

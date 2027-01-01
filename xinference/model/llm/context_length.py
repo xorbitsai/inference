@@ -462,6 +462,8 @@ def build_model_operation_error(exc: Exception, operation: str) -> Dict[str, Any
     or context across that process boundary.
     """
 
+    from ...core.exceptions import InvalidModelRequestError
+
     message = str(exc)
     parsed = classify_vllm_context_error(exc)
     invalid_input_error = _find_invalid_multimodal_input_error(exc)
@@ -508,6 +510,8 @@ def build_model_operation_error(exc: Exception, operation: str) -> Dict[str, Any
                 ),
             }
         )
+    elif operation == "anthropic_prepare" and isinstance(exc, InvalidModelRequestError):
+        error.update(kind="invalid_model_request", message=exc.client_message)
     elif invalid_input_error is not None:
         error["engine_error_type"] = type(invalid_input_error).__name__
         error.update(

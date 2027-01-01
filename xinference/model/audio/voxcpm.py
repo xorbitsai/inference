@@ -168,18 +168,11 @@ class VoxCPMModel:
                     wav_file.writeframes(cls._float_to_pcm16(audio_array).tobytes())
                 return out.getvalue()
 
-        import soundfile
+        from .utils import encode_soundfile_audio
 
-        with BytesIO() as out:
-            with soundfile.SoundFile(
-                out,
-                "w",
-                sample_rate,
-                channels,
-                format=response_format.upper(),
-            ) as f:
-                f.write(audio_array)
-            return out.getvalue()
+        return encode_soundfile_audio(
+            audio_array, sample_rate, response_format, channels
+        )
 
     def _get_sample_rate(self) -> int:
         assert self._model is not None

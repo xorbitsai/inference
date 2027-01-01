@@ -1031,17 +1031,17 @@
       },
       "targets": [
         {
-          "expr": "histogram_quantile(0.50, sum by (le) (rate(xinference:time_to_first_token_seconds_bucket{model_type=\"LLM\"}[5m])))",
+          "expr": "histogram_quantile(0.50, sum by (le) (rate(xinference:time_to_first_token_seconds_bucket{cluster=~\"$cluster\", model_type=\"LLM\", model_name=~\"$model_name\"}[5m])))",
           "legendFormat": "P50",
           "refId": "A"
         },
         {
-          "expr": "histogram_quantile(0.95, sum by (le) (rate(xinference:time_to_first_token_seconds_bucket{model_type=\"LLM\"}[5m])))",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(xinference:time_to_first_token_seconds_bucket{cluster=~\"$cluster\", model_type=\"LLM\", model_name=~\"$model_name\"}[5m])))",
           "legendFormat": "P95",
           "refId": "B"
         },
         {
-          "expr": "histogram_quantile(0.99, sum by (le) (rate(xinference:time_to_first_token_seconds_bucket{model_type=\"LLM\"}[5m])))",
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(xinference:time_to_first_token_seconds_bucket{cluster=~\"$cluster\", model_type=\"LLM\", model_name=~\"$model_name\"}[5m])))",
           "legendFormat": "P99",
           "refId": "C"
         }
@@ -1068,17 +1068,17 @@
       },
       "targets": [
         {
-          "expr": "histogram_quantile(0.50, sum by (le) (rate(xinference:model_request_duration_seconds_bucket{model_type=\"LLM\"}[5m])))",
+          "expr": "histogram_quantile(0.50, sum by (le) (rate(xinference:model_request_duration_seconds_bucket{cluster=~\"$cluster\", model_type=\"LLM\", model_name=~\"$model_name\"}[5m])))",
           "legendFormat": "P50",
           "refId": "A"
         },
         {
-          "expr": "histogram_quantile(0.95, sum by (le) (rate(xinference:model_request_duration_seconds_bucket{model_type=\"LLM\"}[5m])))",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(xinference:model_request_duration_seconds_bucket{cluster=~\"$cluster\", model_type=\"LLM\", model_name=~\"$model_name\"}[5m])))",
           "legendFormat": "P95",
           "refId": "B"
         },
         {
-          "expr": "histogram_quantile(0.99, sum by (le) (rate(xinference:model_request_duration_seconds_bucket{model_type=\"LLM\"}[5m])))",
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(xinference:model_request_duration_seconds_bucket{cluster=~\"$cluster\", model_type=\"LLM\", model_name=~\"$model_name\"}[5m])))",
           "legendFormat": "P99",
           "refId": "C"
         }
@@ -1092,6 +1092,331 @@
       "fieldConfig": {
         "defaults": {
           "unit": "s"
+        }
+      }
+    },
+    {
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 181
+      },
+      "id": 403,
+      "title": "vLLM · 초장문 Prefill 라우팅",
+      "type": "row"
+    },
+    {
+      "id": 404,
+      "title": "진행 중인 초장문 Prefill 및 최근 15분 처리 건수",
+      "description": "진행 중인 요청은 복제본별로, 시작 및 첫 출력 건수는 모델별로 최근 15분의 합계를 표시합니다.",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "expr": "xinference:vllm_xl_prefill_active{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}",
+          "legendFormat": "{{cluster}} / {{model_uid}} · 진행 중 · 복제본 {{replica_index}}",
+          "refId": "A"
+        },
+        {
+          "expr": "sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_started{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m]))",
+          "legendFormat": "{{cluster}} / {{model_uid}} · 시작 · 15분",
+          "refId": "B"
+        },
+        {
+          "expr": "sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_first_outputs{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m]))",
+          "legendFormat": "{{cluster}} / {{model_uid}} · 첫 출력 · 15분",
+          "refId": "C"
+        }
+      ],
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 182
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        }
+      }
+    },
+    {
+      "id": 405,
+      "title": "최초 경로 변경 및 상대 복제본 점검 · 15분",
+      "description": "최초 경로 변경은 라우팅 결정 횟수입니다. 점검할 때마다 상대 복제본이 추가 요청을 수용할 수 있는지 확인합니다.",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "expr": "max by (cluster, model_uid) (increase(xinference:xl_prefill_routing_events{cluster=~\"$cluster\", model_name=~\"$model_name\", event=\"initial_redirect\"}[15m]))",
+          "legendFormat": "{{cluster}} / {{model_uid}} · 최초 경로 변경",
+          "refId": "A"
+        },
+        {
+          "expr": "max by (cluster, model_uid) (increase(xinference:xl_prefill_routing_events{cluster=~\"$cluster\", model_name=~\"$model_name\", event=\"probe_available\"}[15m]))",
+          "legendFormat": "{{cluster}} / {{model_uid}} · 여유 있음",
+          "refId": "B"
+        },
+        {
+          "expr": "max by (cluster, model_uid) (increase(xinference:xl_prefill_routing_events{cluster=~\"$cluster\", model_name=~\"$model_name\", event=\"probe_full\"}[15m]))",
+          "legendFormat": "{{cluster}} / {{model_uid}} · 여유 없음",
+          "refId": "C"
+        },
+        {
+          "expr": "max by (cluster, model_uid) (increase(xinference:xl_prefill_routing_events{cluster=~\"$cluster\", model_name=~\"$model_name\", event=\"probe_error\"}[15m]))",
+          "legendFormat": "{{cluster}} / {{model_uid}} · 점검 오류",
+          "refId": "D"
+        }
+      ],
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 182
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        }
+      }
+    },
+    {
+      "id": 406,
+      "title": "경로 변경을 차단한 용량 점검 · 15분",
+      "description": "정기 점검과 예약 시 재점검을 포함합니다. 요청 하나에 여러 건이 집계될 수 있습니다.",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "expr": "sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_blocked_actor{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m]))",
+          "legendFormat": "{{cluster}} / {{model_uid}} · Actor 용량",
+          "refId": "A"
+        },
+        {
+          "expr": "sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_blocked_engine_queue{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m]))",
+          "legendFormat": "{{cluster}} / {{model_uid}} · 엔진 대기열",
+          "refId": "B"
+        },
+        {
+          "expr": "sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_blocked_engine_capacity{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m]))",
+          "legendFormat": "{{cluster}} / {{model_uid}} · 엔진 부하",
+          "refId": "C"
+        },
+        {
+          "expr": "sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_blocked_kv{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m]))",
+          "legendFormat": "{{cluster}} / {{model_uid}} · KV 캐시",
+          "refId": "D"
+        },
+        {
+          "expr": "sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_blocked_pending{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m]))",
+          "legendFormat": "{{cluster}} / {{model_uid}} · 대기 중인 Prefill",
+          "refId": "E"
+        },
+        {
+          "expr": "sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_blocked_slow{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m]))",
+          "legendFormat": "{{cluster}} / {{model_uid}} · 짧은 요청 지연",
+          "refId": "F"
+        },
+        {
+          "expr": "sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_blocked_unknown{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m]))",
+          "legendFormat": "{{cluster}} / {{model_uid}} · 데이터 부족",
+          "refId": "G"
+        }
+      ],
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 190
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        }
+      }
+    },
+    {
+      "id": 407,
+      "title": "진입 대기 중 경로 재선택 · 15분",
+      "description": "대기 중인 요청은 여러 번 시도할 수 있지만 한 번만 인계할 수 있습니다. 대상 복제본에서 도착 및 첫 출력을 따로 집계합니다.",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "expr": "sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_reselect_attempts{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m]))",
+          "legendFormat": "{{cluster}} / {{model_uid}} · 시도",
+          "refId": "A"
+        },
+        {
+          "expr": "sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_reselect_timeouts{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m]))",
+          "legendFormat": "{{cluster}} / {{model_uid}} · RPC 시간 초과",
+          "refId": "B"
+        },
+        {
+          "expr": "sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_reselect_errors{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m]))",
+          "legendFormat": "{{cluster}} / {{model_uid}} · RPC 오류",
+          "refId": "C"
+        },
+        {
+          "expr": "sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_reselect_redirects{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m]))",
+          "legendFormat": "{{cluster}} / {{model_uid}} · 원본 인계",
+          "refId": "D"
+        },
+        {
+          "expr": "sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_target_arrivals{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m]))",
+          "legendFormat": "{{cluster}} / {{model_uid}} · 대상 도착",
+          "refId": "E"
+        },
+        {
+          "expr": "sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_target_admissions{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m]))",
+          "legendFormat": "{{cluster}} / {{model_uid}} · 대상 진입",
+          "refId": "F"
+        },
+        {
+          "expr": "sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_target_first_outputs{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m]))",
+          "legendFormat": "{{cluster}} / {{model_uid}} · 대상 첫 출력",
+          "refId": "G"
+        }
+      ],
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 190
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        }
+      }
+    },
+    {
+      "id": 408,
+      "title": "경로 재선택 시도 대비 인계율 · 15분",
+      "description": "같은 구간의 인계 횟수를 시도 횟수로 나눈 값입니다. 응답 성공률은 따로 확인하세요. 구간 경계에서 비율이 달라질 수 있습니다.",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "expr": "sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_reselect_redirects{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m])) / (sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_reselect_attempts{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m])) > 0)",
+          "legendFormat": "{{cluster}} / {{model_uid}} · 인계 / 시도",
+          "refId": "A"
+        }
+      ],
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 198
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "min": 0
+        }
+      }
+    },
+    {
+      "id": 409,
+      "title": "경로 재선택 및 인계 평균 시간 · 15분",
+      "description": "RPC와 예약 후 도착까지 걸리는 시간은 일부 겹치므로 따로 확인하세요. 진입 대기 시간은 대상 복제본의 대기열만 포함합니다.",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "expr": "sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_reselect_rpc_seconds{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m])) / (sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_reselect_attempts{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m])) > 0)",
+          "legendFormat": "{{cluster}} / {{model_uid}} · 재선택 RPC",
+          "refId": "A"
+        },
+        {
+          "expr": "sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_handoff_seconds{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m])) / (sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_target_arrivals{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m])) > 0)",
+          "legendFormat": "{{cluster}} / {{model_uid}} · 예약부터 도착까지",
+          "refId": "B"
+        },
+        {
+          "expr": "sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_target_wait_seconds{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m])) / (sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_target_admissions{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m])) > 0)",
+          "legendFormat": "{{cluster}} / {{model_uid}} · 대상 진입 대기",
+          "refId": "C"
+        }
+      ],
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 198
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0
+        }
+      }
+    },
+    {
+      "id": 410,
+      "title": "복제본 시작 이후 누적 건수",
+      "description": "첫 수집 전의 이벤트도 포함합니다. 복제본을 교체하면 누적 건수가 초기화됩니다. 로그 누락은 인계 실패를 의미하지 않습니다.",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "expr": "xinference:vllm_xl_prefill_started{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}",
+          "legendFormat": "{{cluster}} / {{model_uid}} · 시작 · 복제본 {{replica_index}}",
+          "refId": "A"
+        },
+        {
+          "expr": "xinference:vllm_xl_prefill_first_outputs{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}",
+          "legendFormat": "{{cluster}} / {{model_uid}} · 첫 출력 · 복제본 {{replica_index}}",
+          "refId": "B"
+        },
+        {
+          "expr": "xinference:vllm_xl_prefill_reselect_redirects{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}",
+          "legendFormat": "{{cluster}} / {{model_uid}} · 원본 인계 · 복제본 {{replica_index}}",
+          "refId": "C"
+        },
+        {
+          "expr": "xinference:vllm_xl_prefill_redirect_log_dropped{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}",
+          "legendFormat": "{{cluster}} / {{model_uid}} · 폐기된 인계 로그 · 복제본 {{replica_index}}",
+          "refId": "D"
+        }
+      ],
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 206
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
         }
       }
     }

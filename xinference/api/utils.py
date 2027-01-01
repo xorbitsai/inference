@@ -175,7 +175,10 @@ async def require_chat_model(
 ) -> tuple[Any, bool, bool]:
     """Return the model, slot reservation and prefill hint ownership."""
     async with _model_lookup(
-        get_supervisor_ref, model_uid, report_error_event
+        get_supervisor_ref,
+        model_uid,
+        report_error_event,
+        allow_missing=bool(routing_request and routing_request.get("allow_missing")),
     ) as supervisor:
         request_id = get_current_model_request_id()
         lookup = track_model_lookup(model_uid)
@@ -207,7 +210,9 @@ async def require_chat_model(
 
 
 @asynccontextmanager
-async def _model_lookup(get_supervisor_ref, model_uid, report_error_event):
+async def _model_lookup(
+    get_supervisor_ref, model_uid, report_error_event, *, allow_missing: bool = False
+):
     try:
         supervisor = await get_supervisor_ref()
         cached_detail = _check_negative_cache(model_uid)
@@ -222,11 +227,12 @@ async def _model_lookup(get_supervisor_ref, model_uid, report_error_event):
             status_code=503,
             detail=f"Model is loading, please retry later: {e}",
             headers={"Retry-After": "30"},
-        )
+        ) from e
     except ValueError as ve:
-        logger.error(str(ve), exc_info=True)
-        if report_error_event:
-            await report_error_event(model_uid, str(ve))
+        if not allow_missing:
+            logger.error(str(ve), exc_info=True)
+            if report_error_event:
+                await report_error_event(model_uid, str(ve))
         # Write to negative cache so that rapid retries for the same
         # non-existent uid are handled at the REST layer without reaching
         # the Supervisor Actor.

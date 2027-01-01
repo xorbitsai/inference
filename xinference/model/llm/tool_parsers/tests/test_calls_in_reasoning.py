@@ -187,3 +187,47 @@ async def test_calls_without_reasoning_are_returned(case, mode):
     _, calls, finish_reason = await _run(case, call.replace("CITY", city), mode, False)
     assert calls == [("get_weather", {"city": city})]
     assert finish_reason == "tool_calls"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["sync", "async"])
+@pytest.mark.parametrize("ending", ["terminal", "usage", "eof"])
+async def test_unfinished_reasoning_prefix_is_returned_once(mode, ending):
+    model = _model("qwen")
+    ctx = with_prompt_reasoning({}, "user: hi", model.reasoning_parser)
+    chunks = [_chunk("<"), _chunk("th")]
+    if ending != "eof":
+        end = {**_chunk(""), "choices": []}
+        if ending == "usage":
+            end["usage"] = {
+                "prompt_tokens": 1,
+                "completion_tokens": 2,
+                "total_tokens": 3,
+            }
+        chunks.append(end)
+
+    async def source():
+        for chunk in chunks:
+            yield chunk
+
+    if mode == "sync":
+        results = list(model._to_tool_completion_chunks(iter(chunks), ctx, TOOLS))
+    else:
+        results = [
+            chunk
+            async for chunk in model._async_to_tool_completion_chunks(
+                source(), ctx, TOOLS
+            )
+        ]
+    assert (
+        "".join(
+            choice["delta"].get("content") or ""
+            for chunk in results
+            for choice in chunk["choices"]
+        )
+        == "<th"
+    )
+    if ending == "usage":
+        assert results[-1]["choices"] == []
+    elif ending == "terminal":
+        assert results[-1]["choices"][0]["finish_reason"] == "stop"

@@ -20,6 +20,13 @@ DEFAULT_PAGE_SIZE = 64
 # SGLang offloads these as several host pools with replicated MLA pages.
 _POOL_MODEL_TYPES = _PAGE_MODEL_TYPES + ("deepseek_v4", "deepseek_v41")
 _SELF_PAGED_MODEL_TYPES = ("deepseek_v4", "deepseek_v41")
+_MLA_HANDOFF_TYPES = {
+    "deepseek_v2": "DeepseekV2ForCausalLM",
+    "deepseek_v3": "DeepseekV3ForCausalLM",
+    "glm_moe_dsa": "GlmMoeDsaForCausalLM",
+    "deepseek_v4": "DeepseekV4ForCausalLM",
+    "deepseek_v41": "DeepseekV41ForCausalLM",
+}
 # Multi-pool storage needs SGLang's host-pool registration callback.
 POOL_SHARING_MIN_SGLANG_VERSION = Version("0.5.23")
 # Shards hashed at once when fingerprinting a multi-file checkpoint.
@@ -64,7 +71,52 @@ def _uses_page_contract(model_config: dict, config: dict, cache_config: dict) ->
 
 def configure_xavier(model_path: str, model_config: dict, cache_config: dict) -> None:
     config = json.loads((Path(model_path) / "config.json").read_text())
-    if not _uses_page_contract(model_config, config, cache_config):
+    if cache_config.get("scale_in"):
+        # Snapshotting the live Python radix tree depends on this SRT layout.
+        pp = model_config.get("pp_size", 1)
+        kind = config.get("model_type")
+        text = config.get("text_config") or config
+        mla = kind in _MLA_HANDOFF_TYPES and _MLA_HANDOFF_TYPES[kind] in (
+            config.get("architectures") or []
+        )
+        if (
+            cache_config["sglang_version"].split("+")[0] != "0.5.23"
+            or (kind not in _PAGE_MODEL_TYPES and not mla)
+            or type(pp) is not int
+            or not 1 <= pp <= text.get("num_hidden_layers", 1)
+            or model_config.get("hicache_host_memory_mode", "default") == "buffer_only"
+        ):
+            raise ValueError(
+                "SGLang Xavier scale-in requires SGLang 0.5.23, full-attention "
+                "Qwen2, Qwen3 or Llama or a supported DeepSeek or GLM MLA model, "
+                "a persistent host pool and at least one layer per pipeline stage"
+            )
+        if mla:
+            if kind in _SELF_PAGED_MODEL_TYPES:
+                if pp != 1 or model_config.get("enable_encoder_swa_bounded_replay"):
+                    raise ValueError(
+                        "DeepSeek V4 Xavier handoff requires PP=1 and paged HiCache"
+                    )
+            elif (
+                not text.get("kv_lora_rank")
+                or config.get("vision_config")
+                or text.get("use_sliding_window")
+                or bool(text.get("index_topk")) != (kind == "glm_moe_dsa")
+                or (kind == "glm_moe_dsa" and text.get("index_head_dim") != 128)
+            ):
+                raise ValueError("Unsupported SGLang Xavier MLA or DSA layout")
+            if (
+                model_config.get("enable_hisparse")
+                or model_config.get("disable_mla")
+                or model_config.get("enable_dsa_cache_layer_split")
+            ):
+                raise ValueError(
+                    "SGLang Xavier handoff requires replicated native MLA without "
+                    "HiSparse or DSA cache layer splitting"
+                )
+    if cache_config.get("scale_in") or not _uses_page_contract(
+        model_config, config, cache_config
+    ):
         _configure_pools(model_path, model_config, cache_config, config)
         return
     if any(
@@ -246,13 +298,21 @@ def _check_engine_options(model_config: dict) -> None:
 _HOST_MEMORY_FRACTION = 0.5
 
 
-def _size_host_pools(model_config: dict, replicas: int, self_paged: bool) -> None:
+def _size_host_pools(
+    model_config: dict, replicas: int | None, self_paged: bool
+) -> None:
     if any(
         model_config.get(name) is not None
         for name in ("hicache_ratio", "hicache_size", "hicache_host_memory_fraction")
     ):
         return
-    share = round(_HOST_MEMORY_FRACTION / max(1, replicas), 4)
+    if type(replicas) is not int or replicas < 1:
+        raise ValueError(
+            "Automatic SGLang HiCache sizing requires a positive max_replicas "
+            "in the replica policy. Otherwise set hicache_ratio, hicache_size "
+            "or hicache_host_memory_fraction explicitly."
+        )
+    share = round(_HOST_MEMORY_FRACTION / replicas, 4)
     if self_paged:
         # DeepSeek-V4 host pools cannot be auto-sized or given a fixed size.
         # Its compressed device pools hold tens of millions of tokens, so the
@@ -306,7 +366,8 @@ def _configure_pools(
             "SGLang Xavier pool sharing requires automatic or safetensors loading"
         )
     model_type = config.get("model_type")
-    if model_type not in _POOL_MODEL_TYPES:
+    mla = cache_config.get("scale_in") and model_type in _MLA_HANDOFF_TYPES
+    if model_type not in _POOL_MODEL_TYPES and not mla:
         raise ValueError(
             "SGLang Xavier supports Qwen2, Qwen3, Llama and DeepSeek-V4 models"
         )
@@ -369,6 +430,13 @@ def _configure_pools(
         "kv_cache_dtype": model_config.get("kv_cache_dtype"),
         "quantization": model_config.get("quantization"),
     }
+    text = config.get("text_config") or config
+    if mla:
+        identity["mla_model"] = model_type
+        if model_type == "glm_moe_dsa":
+            identity["indexer_types"] = text.get("indexer_types")
+    if cache_config.get("scale_in") and model_config.get("pp_size", 1) > 1:
+        identity["num_hidden_layers"] = text["num_hidden_layers"]
     if model_type not in _SELF_PAGED_MODEL_TYPES:
         model_config.setdefault("page_size", DEFAULT_PAGE_SIZE)
     page_size = model_config.get("page_size") or 256
@@ -376,7 +444,7 @@ def _configure_pools(
     cache_config["identity"] = identity
     _size_host_pools(
         model_config,
-        cache_config.get("replicas", 1),
+        cache_config.get("replicas", None if cache_config.get("scale_in") else 1),
         model_type in _SELF_PAGED_MODEL_TYPES,
     )
     _enable_hicache(
@@ -388,7 +456,7 @@ def _configure_pools(
             **{
                 key: value
                 for key, value in cache_config.items()
-                if key in ("address", "uid", "read_timeout", "replica")
+                if key in ("address", "uid", "read_timeout", "replica", "scale_in")
             },
         },
     )

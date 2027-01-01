@@ -62,10 +62,13 @@ import contextlib
 import os
 import re
 import time
-from typing import Any, Iterator, List, Optional, Set, Tuple, cast
+from typing import TYPE_CHECKING, Any, Iterator, List, Optional, Set, Tuple, cast
 from urllib.parse import urlparse
 
 from ...constants import parse_env_bool, parse_env_float
+
+if TYPE_CHECKING:
+    from PIL import Image
 
 XINFERENCE_ENV_MEDIA_ALLOW_LOCAL_PATH = "XINFERENCE_MEDIA_ALLOW_LOCAL_PATH"
 XINFERENCE_ENV_MEDIA_BLOCK_PRIVATE_ADDRESS = "XINFERENCE_MEDIA_BLOCK_PRIVATE_ADDRESS"
@@ -149,6 +152,11 @@ def decode_data_uri(url: str) -> bytes:
 
 def validate_media_url(url: Any) -> str:
     """Raise ``ValueError`` unless ``url`` is a media source the server may read."""
+    return _validate_media_url(url)[0]
+
+
+def _validate_media_url(url: Any) -> Tuple[str, Optional[bytes]]:
+    """Return the scheme and any bytes already decoded during validation."""
     if not isinstance(url, str) or not url.strip():
         raise ValueError("Media url must be a non-empty string")
     scheme = urlparse(url).scheme.lower()
@@ -160,15 +168,14 @@ def validate_media_url(url: Any) -> str:
                 _public_addresses(url)
             except OSError as exc:
                 raise ValueError(f"Cannot resolve media url host: {exc}") from exc
-        return scheme
+        return scheme, None
     if scheme == "data":
-        decode_data_uri(url)
-        return scheme
+        return scheme, decode_data_uri(url)
     # A single-letter scheme is a Windows drive letter, not a URL scheme.
     is_local = scheme in ("", "file") or len(scheme) == 1
     if is_local:
         if _allow_local_path() or _is_materialized(local_path(url)):
-            return "file"
+            return "file", None
         raise ValueError(
             "Local file media urls are rejected; set "
             f"{XINFERENCE_ENV_MEDIA_ALLOW_LOCAL_PATH}=true to allow them"
@@ -326,9 +333,9 @@ def fetch_media(url: str, deadline: Optional[float] = None) -> bytes:
 
 def load_media_bytes(url: str, deadline: Optional[float] = None) -> bytes:
     """Validate a media url and return its content."""
-    scheme = validate_media_url(url)
-    if scheme == "data":
-        return decode_data_uri(url)
+    scheme, inline_data = _validate_media_url(url)
+    if inline_data is not None:
+        return inline_data
     if scheme == "file":
         with open(local_path(url), "rb") as f:
             return f.read()
@@ -337,6 +344,17 @@ def load_media_bytes(url: str, deadline: Optional[float] = None) -> bytes:
 
 _DEFAULT_SUFFIX = {"image": ".jpg", "video": ".mp4", "audio": ".wav"}
 _SAFE_SUFFIX = re.compile(r"\.[A-Za-z0-9]{1,8}$")
+
+
+def apply_exif_orientation(image: "Image.Image") -> "Image.Image":
+    """Return a decoded image upright, as image viewers show it."""
+    from PIL import ImageOps
+
+    try:
+        return ImageOps.exif_transpose(image)
+    except Exception:
+        # Pillow raises various errors for broken EXIF data. The pixels are fine.
+        return image
 
 
 def _suffix_for(url: str, kind: str) -> str:

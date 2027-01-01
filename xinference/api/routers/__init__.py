@@ -15,6 +15,7 @@ from . import (
     benchmarks,
     embeddings,
     generation_tasks,
+    grafana,
     images,
     launch_history,
     llm,
@@ -22,8 +23,10 @@ from . import (
     model_favorites,
     models,
     observability_settings,
+    providers,
     realtime,
     rerank,
+    routed_models,
     runtime_logs,
     system_settings,
     token_routers,
@@ -38,10 +41,13 @@ if TYPE_CHECKING:
 def register_all_routes(api: RESTfulAPI) -> None:
     """Register all domain routes on the given RESTfulAPI instance."""
     admin.register_routes(api)
+    grafana.register_routes(api)
     assistant.register_routes(api)
     runtime_logs.register_routes(api)
     system_settings.register_routes(api)
     observability_settings.register_routes(api)
+    providers.register_routes(api)
+    routed_models.register_routes(api)
     models.register_routes(api)
     benchmarks.register_routes(api)
     model_favorites.register_routes(api)

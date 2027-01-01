@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import contextlib
 import copy
 import functools
 import importlib.util
@@ -61,17 +62,19 @@ from ...types import (
 )
 from ...utils import dependency_import_guard
 from .core import chat_context_var
-from .media import load_media_bytes
+from .media import apply_exif_orientation, load_media_bytes
 from .reasoning_parser import MuseReasoningParser, ReasoningParser
 from .tool_controls import is_deepseek_v41_family
 from .tool_parsers.abstract_tool_parser import (
     ToolArgumentsDelta,
+    output_truncated_var,
     prompt_opens_reasoning_var,
     request_tool_state_var,
     request_tools_var,
 )
 from .tool_parsers.argument_stream import ArgumentStream
 from .tool_parsers.glm4_tool_parser import Glm4ToolParser
+from .tool_parsers.hy4_tool_parser import Hy4ToolParser
 from .tool_parsers.llama3_tool_parser import Llama3StreamState, Llama3ToolParser
 from .tool_parsers.qwen_tool_parser import QwenToolParser
 
@@ -112,6 +115,9 @@ def _completion_logprobs_to_chat_logprobs(
     tokens = logprobs.get("tokens") or []
     token_logprobs = logprobs.get("token_logprobs") or []
     top_logprobs = logprobs.get("top_logprobs") or []
+    # SGLang can supply distinct byte fragments with identical display text.
+    # These rows cannot round-trip through a dictionary keyed by token text.
+    chat_rows = getattr(logprobs, "chat_rows", None)
     content: List[ChatCompletionLogprob] = []
     for i, token in enumerate(tokens):
         logprob = token_logprobs[i] if i < len(token_logprobs) else None
@@ -123,6 +129,9 @@ def _completion_logprobs_to_chat_logprobs(
         # shape). Rather than emit a fabricated probability, skip those tokens so
         # ``content[]`` reports only tokens whose logprob is actually known.
         if logprob is None:
+            continue
+        if chat_rows and i in chat_rows:
+            content.append(chat_rows[i])
             continue
         raw_top = top_logprobs[i] if i < len(top_logprobs) else None
         top_list: List[ChatCompletionTopLogprob] = []
@@ -259,6 +268,7 @@ GLM4_TOOL_CALL_FAMILY: Set[str] = set()
 LLAMA3_TOOL_CALL_FAMILY: Set[str] = set()
 QWEN_TOOL_CALL_FAMILY: Set[str] = set()
 GLM5_TOOL_CALL_FAMILY: Set[str] = set()
+HY4_TOOL_CALL_FAMILY: Set[str] = set()
 KIMI_K3_TOOL_CALL_FAMILY: Set[str] = set()
 MINICPM5_TOOL_CALL_FAMILY: Set[str] = set()
 MUSE_TOOL_CALL_FAMILY: Set[str] = set()
@@ -268,6 +278,7 @@ TOOL_CALL_FAMILIES_BY_PARSER_GROUP = {
     "gemma": GEMMA_TOOL_CALL_FAMILY,
     "glm4": GLM4_TOOL_CALL_FAMILY,
     "glm5": GLM5_TOOL_CALL_FAMILY,
+    "hy4": HY4_TOOL_CALL_FAMILY,
     "kimi-k3": KIMI_K3_TOOL_CALL_FAMILY,
     "llama3": LLAMA3_TOOL_CALL_FAMILY,
     "minicpm5": MINICPM5_TOOL_CALL_FAMILY,
@@ -275,7 +286,7 @@ TOOL_CALL_FAMILIES_BY_PARSER_GROUP = {
     "qwen": QWEN_TOOL_CALL_FAMILY,
 }
 CHAT_TEMPLATE_TOOL_PARSER_GROUPS = frozenset(
-    {"deepseek", "gemma", "glm5", "llama3", "minicpm5", "muse", "qwen"}
+    {"deepseek", "gemma", "glm5", "hy4", "llama3", "minicpm5", "muse", "qwen"}
 )
 MULTIMODAL_CHAT_TEMPLATE_TOOL_PARSER_GROUPS = CHAT_TEMPLATE_TOOL_PARSER_GROUPS - {
     "deepseek",
@@ -412,7 +423,28 @@ def prompt_opens_reasoning(
     if not isinstance(prompt, str):
         return False
     start = reasoning_parser.reasoning_start_tag.rstrip()
+    if start == "<think:opensource>":
+        # A raw assistant prefill may already contain part of the reasoning.
+        # Ignore markers in previous turns and in the current user message.
+        turn = prompt.rfind("<｜hy_start:opensource｜>")
+        if turn >= 0 and not prompt.startswith(
+            "<｜hy_start:opensource｜>assistant<｜hy_middle:opensource｜>", turn
+        ):
+            return False
+        offset = max(turn, 0)
+        return prompt.rfind(start, offset) > max(
+            prompt.rfind("</think:opensource>", offset),
+            prompt.rfind("<｜hy_end:opensource｜>", offset),
+        )
     return bool(start) and prompt.rstrip().endswith(start)
+
+
+def hy4_prompt_is_closed(prompt: Any, parser: Optional[ReasoningParser]) -> bool:
+    """Only override reasoning when the rendered Hy4 prompt is available."""
+    if getattr(parser, "reasoning_start_tag", None) != "<think:opensource>":
+        return False
+    text = prompt.get("prompt") if isinstance(prompt, dict) else prompt
+    return isinstance(text, str) and not prompt_opens_reasoning(text, parser)
 
 
 def with_prompt_reasoning(
@@ -513,8 +545,27 @@ class ChatModelMixin:
         Copied from transformers source code.
         """
         with dependency_import_guard("jinja2"):
+            from jinja2 import nodes
             from jinja2.exceptions import TemplateError
+            from jinja2.ext import Extension
             from jinja2.sandbox import ImmutableSandboxedEnvironment
+
+        class GenerationTag(Extension):
+            """Render ``{% generation %}`` blocks, which mark assistant text for
+            training in Transformers, as their plain content."""
+
+            tags = {"generation"}
+
+            def parse(self, parser):
+                lineno = next(parser.stream).lineno
+                body = parser.parse_statements(["name:endgeneration"], drop_needle=True)
+                # A call block scopes variables the way Transformers does.
+                return nodes.CallBlock(
+                    self.call_method("_render"), [], [], body
+                ).set_lineno(lineno)
+
+            def _render(self, caller):
+                return caller()
 
         def raise_exception(message):
             raise TemplateError(message)
@@ -525,7 +576,7 @@ class ChatModelMixin:
         jinja_env = ImmutableSandboxedEnvironment(
             trim_blocks=True,
             lstrip_blocks=True,
-            extensions=["jinja2.ext.loopcontrols"],
+            extensions=["jinja2.ext.loopcontrols", GenerationTag],
         )
         jinja_env.globals["raise_exception"] = raise_exception
         jinja_env.globals["strftime_now"] = strftime_now
@@ -562,6 +613,10 @@ class ChatModelMixin:
         compact = re.sub(r"\s*([|=])\s*", r"\1", chat_template)
         return (
             "tool_call.arguments|items" in compact
+            or (
+                "arguments=func['arguments']" in compact
+                and "arguments.items()" in compact
+            )
             or ("args=tc.function.arguments" in compact and "args.items()" in compact)
             or (
                 (
@@ -728,6 +783,15 @@ class ChatModelMixin:
 
         for msg in messages:
             if isinstance(msg, dict):
+                if (
+                    msg.get("role") == "assistant"
+                    and "tool_calls" in msg
+                    and not msg["tool_calls"]
+                ):
+                    # A plain answer comes back with "tool_calls": [] or null.
+                    # Templates such as Llama 3.1 test for the key, not its
+                    # value, and would render the message as a tool call.
+                    msg = {k: v for k, v in msg.items() if k != "tool_calls"}
                 if msg.get("content") is None:
                     msg_copy = msg.copy()
                     msg_copy["content"] = (
@@ -757,6 +821,10 @@ class ChatModelMixin:
             getattr(self.model_family, "model_family", None)
             or self.model_family.model_name
         )
+        # GLM-5.3 and GLM-5.4 use reasoning_content for per-turn text.
+        # A request-level value would leak into turns without reasoning.
+        if family.lower() in {"glm-5.3", "glm-5.4"}:
+            kwargs.pop("reasoning_content", None)
         thinking_modes = {
             "baichuan-m2": {True: "on", False: "off"},
             "minimax-m3": {True: "enabled", False: "disabled"},
@@ -882,22 +950,38 @@ class ChatModelMixin:
             return self._build_from_raw_template(messages, chat_template, **kwargs)
 
     @staticmethod
-    def get_deepseek_v41_json_thinking_context(
+    async def _stream_without_reasoning(
+        chunks: AsyncGenerator[ChatCompletionChunk, None],
+    ) -> AsyncGenerator[ChatCompletionChunk, None]:
+        async with contextlib.aclosing(chunks):
+            async for chunk in chunks:
+                for choice in chunk["choices"]:
+                    choice["delta"].pop("reasoning_content", None)
+                yield chunk
+
+    @staticmethod
+    def get_json_schema_thinking_context(
         config: Dict[str, Any], family: Optional[str]
     ) -> Optional[dict]:
-        if (
-            not is_deepseek_v41_family(family)
-            or (config.get("response_format") or {}).get("type") != "json_schema"
-        ):
+        fmt = (config.get("response_format") or {}).get("type")
+        if family == "Hy4":
+            if fmt not in ("json_schema", "json_object"):
+                return None
+        elif not is_deepseek_v41_family(family) or fmt != "json_schema":
             return None
         # Read the caller's controls without the model's launch defaults.
         context = (
             ChatModelMixin._get_chat_template_kwargs_from_generate_config(config) or {}
         )
+        if family == "Hy4" and context.get("enable_thinking") is None:
+            context.pop("enable_thinking", None)
         thinking = context.get("enable_thinking", context.get("thinking"))
         effort = context.get("reasoning_effort")
-        if thinking is False or effort == "none":
+        if thinking is False or effort in ("none", "no_think"):
             return None
+        # Hy4 inherits the launch default, resolved by the model worker.
+        if family == "Hy4":
+            return context
         return context if thinking is True or effort is not None else None
 
     @staticmethod
@@ -918,12 +1002,26 @@ class ChatModelMixin:
                     )
             if isinstance(kwargs, dict):
                 kwargs = dict(kwargs)
+                hy4 = (
+                    getattr(reasoning_parser, "reasoning_start_tag", None)
+                    == "<think:opensource>"
+                )
+                if hy4 and kwargs.get("enable_thinking") is None:
+                    kwargs.pop("enable_thinking", None)
                 if reasoning_parser and "enable_thinking" not in kwargs:
                     thinking = kwargs.get("thinking")
                     kwargs["enable_thinking"] = (
                         thinking
                         if isinstance(thinking, bool)
                         else reasoning_parser.enable_thinking
+                    )
+                if hy4:
+                    enabled = kwargs["enable_thinking"] and kwargs.get(
+                        "reasoning_effort"
+                    ) not in ("none", "no_think")
+                    kwargs.update(
+                        enable_thinking=enabled,
+                        reasoning_effort="high" if enabled else "no_think",
                     )
                 if reasoning_parser and not reasoning_parser.allow_disable_thinking:
                     kwargs["enable_thinking"] = True
@@ -1559,6 +1657,16 @@ class ChatModelMixin:
             "usage": completion["usage"],
         }
 
+    def _tool_prompt_opens_reasoning(self) -> bool:
+        context = chat_context_var.get({})
+        if PROMPT_OPENS_REASONING_CONTEXT_KEY in context:
+            return bool(context[PROMPT_OPENS_REASONING_CONTEXT_KEY])
+        return (
+            isinstance(self.tool_parser, Hy4ToolParser)
+            and self.reasoning_parser is not None
+            and self.reasoning_parser.is_enable_thinking()
+        )
+
     def _post_process_completion_chunk(self, *args, **kwargs):
         """Keep the single-result contract for one-shot callers such as ChatGLM."""
         chunks = self._post_process_completion_chunks(
@@ -1598,8 +1706,7 @@ class ChatModelMixin:
             or (tool_call_state and tool_call_state.get("after_inline_reasoning"))
         )
         prompt_reasoning_token = prompt_opens_reasoning_var.set(
-            not reasoning_stripped
-            and bool(chat_context_var.get({}).get(PROMPT_OPENS_REASONING_CONTEXT_KEY))
+            not reasoning_stripped and self._tool_prompt_opens_reasoning()
         )
         try:
             if isinstance(self.tool_parser, Glm4ToolParser) and "name" in c:
@@ -1978,8 +2085,10 @@ class ChatModelMixin:
         failed_contents = []
         token = request_tools_var.set(tools)
         prompt_reasoning_token = prompt_opens_reasoning_var.set(
-            not reasoning_stripped
-            and bool(chat_context_var.get({}).get(PROMPT_OPENS_REASONING_CONTEXT_KEY))
+            not reasoning_stripped and self._tool_prompt_opens_reasoning()
+        )
+        truncated_token = output_truncated_var.set(
+            choice.get("finish_reason") == "length"
         )
         try:
             if isinstance(self.tool_parser, Glm4ToolParser) and "name" in c:
@@ -1987,6 +2096,7 @@ class ChatModelMixin:
             else:
                 tool_result = self.tool_parser.extract_tool_calls(text)
         finally:
+            output_truncated_var.reset(truncated_token)
             prompt_opens_reasoning_var.reset(prompt_reasoning_token)
             request_tools_var.reset(token)
 
@@ -2198,13 +2308,20 @@ class ChatModelMixin:
         # Sent reasoning, of which only a possible piece of the end tag is kept.
         sent = tool_call_state.get("inline_reasoning")
         if sent is None:
-            text = tool_call_state.pop("undecided_text", "") + text
+            pending = tool_call_state.pop("undecided_chunk", None)
+            if pending is not None:
+                text = pending["choices"][0]["delta"]["content"] + text
             if not self._starts_with_inline_reasoning(text):
                 if choice["finish_reason"] is None and start_tag.startswith(
                     text.lstrip()
                 ):
                     # The rest of the start tag can still follow.
-                    tool_call_state["undecided_text"] = text
+                    # Keep the original stream identity if EOF arrives before
+                    # another choice can disambiguate this prefix.
+                    tool_call_state["undecided_chunk"] = {
+                        **{k: v for k, v in chat_chunk.items() if k != "usage"},
+                        "choices": [{**choice, "delta": {"content": text}}],
+                    }
                     delta["content"] = ""
                     return chat_chunk, None
                 tool_call_state["after_inline_reasoning"] = True
@@ -2294,6 +2411,9 @@ class ChatModelMixin:
         for completion_chunk in chunks:
             set_context()
             if not completion_chunk.get("choices"):
+                pending = tool_call_state.pop("undecided_chunk", None)
+                if pending is not None:
+                    yield _stamp_usage(tracker, pending)
                 if completion_chunk.get("usage") is not None:
                     yield self._get_usage_chat_completion_chunk(
                         completion_chunk, fallback_chunk
@@ -2335,6 +2455,10 @@ class ChatModelMixin:
                 yield _stamp_usage(tracker, processed_chunk, first_usage)
                 first_usage = None
 
+        pending = tool_call_state.pop("undecided_chunk", None)
+        if pending is not None:
+            yield _stamp_usage(tracker, pending)
+
     async def _async_to_tool_completion_chunks(
         self,
         chunks: AsyncGenerator[CompletionChunk, None],
@@ -2365,6 +2489,9 @@ class ChatModelMixin:
             async for completion_chunk in chunks:
                 set_context()
                 if not completion_chunk.get("choices"):
+                    pending = tool_call_state.pop("undecided_chunk", None)
+                    if pending is not None:
+                        yield _stamp_usage(tracker, pending)
                     if completion_chunk.get("usage") is not None:
                         yield self._get_usage_chat_completion_chunk(
                             completion_chunk, fallback_chunk
@@ -2405,6 +2532,9 @@ class ChatModelMixin:
                 ):
                     yield _stamp_usage(tracker, processed_chunk, first_usage)
                     first_usage = None
+            pending = tool_call_state.pop("undecided_chunk", None)
+            if pending is not None:
+                yield _stamp_usage(tracker, pending)
             logger.debug("Chat finished, output: %s", full_text)
         finally:
             # Keep request cleanup deterministic when the converted tool stream
@@ -2426,7 +2556,7 @@ def _decode_image(_url):
 
 
 def _decode_image_without_rgb(_url):
-    return Image.open(BytesIO(load_media_bytes(_url)))
+    return apply_exif_orientation(Image.open(BytesIO(load_media_bytes(_url))))
 
 
 @typing.no_type_check
@@ -2543,6 +2673,50 @@ def get_stop_token_ids_from_config_file(model_path: str) -> Optional[List[int]]:
             e,
         )
         return None
+
+
+def normalize_stop_sequences(
+    stop: Optional[Union[str, List[str]]],
+) -> List[str]:
+    """Normalize an OpenAI ``stop`` value to non-empty stop strings."""
+    if isinstance(stop, str):
+        return [stop] if stop else []
+    if isinstance(stop, list):
+        return [item for item in stop if isinstance(item, str) and item]
+    return []
+
+
+def strip_empty_stop_strings(
+    stop: Optional[Union[str, List[str]]],
+) -> Optional[Union[str, List[str]]]:
+    """Drop empty stop strings while keeping a non-empty string as a string."""
+    if isinstance(stop, str):
+        return stop if stop else []
+    if isinstance(stop, list):
+        return [item for item in stop if item != ""]
+    return stop
+
+
+def drop_repeated_bos(prompt: Any, tokenizer: Any) -> Any:
+    """Drop the BOS text of a rendered chat prompt if encoding adds it again.
+
+    Chat templates write the BOS token themselves, and engines encode the
+    rendered text with the tokenizer's default special tokens. Tokenizers that
+    add a BOS (Llama, Mistral, MiniCPM5) would start it with two.
+    """
+    bos_token = getattr(tokenizer, "bos_token", None)
+    if (
+        not isinstance(prompt, str)
+        or not isinstance(bos_token, str)
+        or not bos_token
+        or not prompt.startswith(bos_token)
+    ):
+        return prompt
+    bos_token_id = tokenizer.bos_token_id
+    # The "a" separates the BOS from an EOS with the same id at the end.
+    if list(tokenizer.encode(bos_token + "a"))[:2] == [bos_token_id, bos_token_id]:
+        return prompt[len(bos_token) :]
+    return prompt
 
 
 def normalize_response_format(

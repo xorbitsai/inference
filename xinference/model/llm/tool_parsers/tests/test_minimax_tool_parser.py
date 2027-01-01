@@ -722,3 +722,288 @@ def test_transformers_batch_carries_prompt_opened_think(stream):
         ]
         assert calls == [("get_weather", '{"city": "Beijing"}')]
         assert reason == "tool_calls"
+
+
+def _literal_tools():
+    return [
+        {
+            "type": "function",
+            "function": {
+                "name": "write_file",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string"},
+                        "content": {"type": "string"},
+                    },
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "notify",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"message": {"type": "string"}},
+                },
+            },
+        },
+    ]
+
+
+def _minimax_invoke(name: str, **params: str) -> str:
+    body = "".join(
+        f'<parameter name="{key}">{value}</parameter>' for key, value in params.items()
+    )
+    return f'<invoke name="{name}">{body}</invoke>'
+
+
+def _collect_argument_stream(parser, text: str, size: int, finish_reason: str = "stop"):
+    import json
+
+    from ..abstract_tool_parser import request_tools_var
+    from ..argument_stream import ArgumentStream
+
+    stream = ArgumentStream()
+    previous = [""]
+    content = ""
+    calls: dict[int, str] = {}
+    names: dict[int, str] = {}
+
+    def record(events):
+        nonlocal content
+        for event in events:
+            if len(event) == 4:
+                text_part, name, args, index = event
+            else:
+                text_part, name, args = event
+                index = None
+            if text_part:
+                content += text_part
+            if name and index is not None:
+                names[index] = name
+                if isinstance(args, dict):
+                    calls[index] = json.dumps(args, ensure_ascii=False)
+                elif args is not None:
+                    calls[index] = calls.get(index, "") + args.value
+
+    token = request_tools_var.set(_literal_tools())
+    try:
+        for i in range(0, len(text), size):
+            delta = text[i : i + size]
+            current = previous[-1] + delta
+            record(
+                stream.advance(
+                    parser, parser.locate_argument_start, previous, current, delta, None
+                )
+            )
+            previous[-1] = current
+        record(
+            stream.advance(
+                parser,
+                parser.locate_argument_start,
+                previous,
+                previous[-1],
+                "",
+                finish_reason,
+            )
+        )
+    finally:
+        request_tools_var.reset(token)
+    assert not stream.incomplete
+    return content, [(names[i], json.loads(calls[i])) for i in sorted(calls)]
+
+
+@pytest.mark.parametrize("size", [1, 7, 23])
+@pytest.mark.parametrize(
+    "value",
+    [
+        "a </invoke> b",
+        "a </minimax:tool_call> b",
+        "a </invoke> </minimax:tool_call> b",
+        "Wrap calls in <minimax:tool_call> and </minimax:tool_call>.",
+        "a </minimax:tool_call> <think>literal</think> b",
+        "a </invoke> <invoked> <parameters> b",
+        'a </invoke> <invoked> <parameter name="x"> b',
+        'a </invoke> <invoke name="x"> <parameters> b',
+        "a </minimax:tool_call> <minimax:tool_call> <parameters> b",
+        'Explain </invoke> then show <invoke name="notify"> with <parameter name="message"> in docs',
+        'Explain </minimax:tool_call> then show <minimax:tool_call> <invoke name="notify"> with <parameter name="message"> in docs',
+        'a </invoke><invoke name="notify"> with <parameter name="message">ok',
+    ],
+)
+def test_literal_closing_tags_in_parameter_value(value, size):
+    from ..abstract_tool_parser import request_tools_var
+
+    call = (
+        "<minimax:tool_call>"
+        + _minimax_invoke("write_file", content=value, path="note.md")
+        + _minimax_invoke("notify", message="saved")
+        + "</minimax:tool_call>"
+    )
+    text = f"Start.{call} Done."
+    expected_calls = [
+        ("write_file", {"content": value, "path": "note.md"}),
+        ("notify", {"message": "saved"}),
+    ]
+
+    token = request_tools_var.set(_literal_tools())
+    try:
+        parser = MiniMaxToolParser()
+        assert parser.extract_tool_calls(text) == [
+            ("Start.", None, None),
+            (None, *expected_calls[0]),
+            (None, *expected_calls[1]),
+            (" Done.", None, None),
+        ]
+        deltas = [text[i : i + size] for i in range(0, len(text), size)]
+        assert _stream(parser, deltas) == ("Start. Done.", expected_calls)
+    finally:
+        request_tools_var.reset(token)
+
+    assert _collect_argument_stream(MiniMaxToolParser(), text, size) == (
+        "Start. Done.",
+        expected_calls,
+    )
+
+
+def test_tool_markup_keeps_think_inside_parameter_after_literal_end_tag():
+    text = (
+        "<minimax:tool_call>"
+        + _minimax_invoke(
+            "write_file", content="a </minimax:tool_call> <think>x</think> b"
+        )
+        + "</minimax:tool_call>"
+    )
+    assert MiniMaxToolParser()._tool_markup(text) == text
+
+
+def test_locate_argument_start_survives_literal_closing_and_opening_tags():
+    from ..abstract_tool_parser import request_tools_var
+
+    first = _minimax_invoke(
+        "write_file", content="a </invoke> </minimax:tool_call> b", path="a.md"
+    )
+    prefix = (
+        "<minimax:tool_call>"
+        + first
+        + '<invoke name="notify"><parameter name="message">hi </invoke> there'
+    )
+    active_only = (
+        '<minimax:tool_call><invoke name="write_file">'
+        '<parameter name="content">Wrap in <minimax:tool_call> and </minimax:tool_call> '
+    )
+    token = request_tools_var.set(_literal_tools())
+    try:
+        parser = MiniMaxToolParser()
+        start = parser.locate_argument_start(active_only)
+        assert start is not None
+        assert start.name == "write_file"
+        assert start.preceding_calls == 0
+
+        second = parser.locate_argument_start(prefix)
+        assert second is not None
+        assert second.name == "notify"
+        assert second.preceding_calls == 1
+    finally:
+        request_tools_var.reset(token)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+async def test_unclosed_block_with_literal_end_tag_keeps_length(stream):
+    text = (
+        "<minimax:tool_call>"
+        '<invoke name="write_file">'
+        '<parameter name="content">a </invoke> </minimax:tool_call> b'
+    )
+    parser = MiniMaxToolParser()
+    assert parser.flush_streaming_content(text) is None
+    _, calls, reason = await _run_minimax(
+        _minimax_model(False), text, "length", stream, False
+    )
+    assert calls == []
+    assert reason == "length"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+async def test_missing_parameter_end_flushes_on_stop_and_holds_on_length(stream):
+    text = (
+        "<minimax:tool_call>"
+        '<invoke name="write_file">'
+        '<parameter name="path">a.md</parameter>'
+        '<parameter name="content">cut'
+        "</invoke></minimax:tool_call> Done."
+    )
+    content, calls, reason = await _run_minimax(
+        _minimax_model(False), text, "stop", stream, False
+    )
+    assert calls == [("write_file", '{"path": "a.md"}')]
+    assert content.strip() == "Done."
+    assert reason == "tool_calls"
+
+    _, truncated_calls, truncated_reason = await _run_minimax(
+        _minimax_model(False), text, "length", stream, False
+    )
+    assert truncated_calls == []
+    assert truncated_reason == "length"
+
+
+def test_missing_parameter_end_does_not_hide_next_invoke():
+    text = (
+        "<minimax:tool_call>"
+        '<invoke name="write_file">'
+        '<parameter name="path">a.md</parameter>'
+        '<parameter name="content">cut</invoke>\n  '
+        + _minimax_invoke("notify", message="ok")
+        + "</minimax:tool_call>"
+    )
+    expected = [
+        (None, "write_file", {"path": "a.md"}),
+        (None, "notify", {"message": "ok"}),
+    ]
+    assert MiniMaxToolParser().extract_tool_calls(text) == expected
+    deltas = [text[i : i + 7] for i in range(0, len(text), 7)]
+    content, calls = _stream(MiniMaxToolParser(), deltas)
+    assert content == ""
+    assert calls == [("write_file", {"path": "a.md"}), ("notify", {"message": "ok"})]
+
+
+def test_missing_parameter_end_does_not_hide_next_block():
+    text = (
+        "<minimax:tool_call>"
+        '<invoke name="write_file">'
+        '<parameter name="path">a.md</parameter>'
+        '<parameter name="content">cut</invoke></minimax:tool_call>\n  '
+        "<minimax:tool_call>\n  "
+        + _minimax_invoke("notify", message="ok")
+        + "</minimax:tool_call>"
+    )
+    expected = [
+        (None, "write_file", {"path": "a.md"}),
+        ("\n  ", None, None),
+        (None, "notify", {"message": "ok"}),
+    ]
+    assert MiniMaxToolParser().extract_tool_calls(text) == expected
+    deltas = [text[i : i + 7] for i in range(0, len(text), 7)]
+    content, calls = _stream(MiniMaxToolParser(), deltas)
+    assert content == "\n  "
+    assert calls == [("write_file", {"path": "a.md"}), ("notify", {"message": "ok"})]
+
+
+@pytest.mark.asyncio
+async def test_literal_closing_tag_followed_by_partial_start_tag_flushes_tail():
+    call = (
+        "<minimax:tool_call>"
+        + _minimax_invoke("write_file", content="a </minimax:tool_call> b")
+        + "</minimax:tool_call>"
+    )
+    text = f"{call} Use <minimax:tool"
+    content, calls, reason = await _run_minimax(
+        _minimax_model(False), text, "stop", True, False
+    )
+    assert calls == [("write_file", '{"content": "a </minimax:tool_call> b"}')]
+    assert content == " Use <minimax:tool"
+    assert reason == "tool_calls"

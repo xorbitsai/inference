@@ -875,6 +875,18 @@ msgstr ""
 "meio do pós-treinamento do Kimi K3, com uma janela de contexto de um milhão "
 "de tokens."
 
+#: doc/source/models/builtin/llm/index.rst
+msgid ":ref:`glm-5.4 <models_llm_glm-5.4>`"
+msgstr ":ref:`glm-5.4 <models_llm_glm-5.4>`"
+
+#: doc/source/models/builtin/llm/index.rst
+msgid "GLM-5.4 is a multimodal Loop Transformer for reasoning, coding and agentic tasks."
+msgstr "O GLM-5.4 é um Loop Transformer multimodal para raciocínio, programação e tarefas de agentes."
+
+#: doc/source/models/builtin/llm/index.rst
+msgid "chat, vision, tools, reasoning"
+msgstr "chat, visão, uso de ferramentas, raciocínio"
+
 #: models/builtin/llm/index.rst:589
 msgid ":ref:`muse-spark-open <models_llm_muse-spark-open>`"
 msgstr ":ref:`muse-spark-open <models_llm_muse-spark-open>`"
@@ -888,3 +900,15 @@ msgstr "Diálogo por voz full-duplex com entrada de texto e chamadas assíncrona
 
 msgid "Full-duplex speech and visual interaction on a continuous audio clock. Use the realtime WebSocket endpoint."
 msgstr "Interação por voz e visão full-duplex no ritmo do fluxo contínuo de áudio. Use o endpoint WebSocket em tempo real."
+
+#: doc/source/models/builtin/llm/index.rst:364
+msgid ":ref:`hy4 <models_llm_hy4>`"
+msgstr ":ref:`hy4 <models_llm_hy4>`"
+
+#: doc/source/models/builtin/llm/index.rst:367
+msgid ""
+"Tencent Hy4 is a multimodal mixture-of-experts model with 774B total and 49B"
+" active parameters."
+msgstr ""
+"Tencent Hy4 é um modelo multimodal de mistura de especialistas com 774 "
+"bilhões de parâmetros no total e 49 bilhões ativos."

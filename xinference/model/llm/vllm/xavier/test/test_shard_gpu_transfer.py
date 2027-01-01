@@ -1,6 +1,7 @@
 # Copyright 2022-2026 Xinference Holdings Pte. Ltd
 # Licensed under the Apache License, Version 2.0.
 import asyncio
+from collections import OrderedDict
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -164,6 +165,9 @@ async def test_gpu_history_survives_engine_reuse_and_obeys_replica_budget(monkey
                 replace_retained_shard_rows=AsyncMock(
                     side_effect=tracker.replace_retained_shard_rows
                 ),
+                update_retained_shard_rows=AsyncMock(
+                    side_effect=tracker.update_retained_shard_rows
+                ),
             )
         return await peer_ref(address, uid)
 
@@ -208,6 +212,124 @@ async def test_gpu_history_survives_engine_reuse_and_obeys_replica_budget(monkey
         await source.close()
         await consumer.close()
     assert source.stats()["history_bytes"] == 0
+
+
+def _history_source(monkeypatch):
+    from ....xavier.block_tracker import BlockTracker
+
+    tracker = BlockTracker()
+    rpc = SimpleNamespace(
+        replace_retained_shard_rows=AsyncMock(
+            side_effect=tracker.replace_retained_shard_rows
+        ),
+        update_retained_shard_rows=AsyncMock(
+            side_effect=tracker.update_retained_shard_rows
+        ),
+    )
+    source = Network(monkeypatch).replica(1, register=False)
+    monkeypatch.setattr(module.xo, "actor_ref", AsyncMock(return_value=rpc))
+    source.tracker_address = ("tracker", "blocks")
+    for shard in range(2):
+        source.register(
+            shard,
+            _caches(),
+            LAYOUT,
+            ROW_BYTES,
+            {"a": 0, "b": 1},
+            budget=2 * 6 * ROW_BYTES,
+        )
+    return source, tracker, rpc
+
+
+async def _rotate(source, keys):
+    await _publish(source, keys)
+    await source.revoke(["offer"])
+
+
+@pytest.mark.asyncio
+async def test_history_rotation_only_visits_changed_rows(monkeypatch):
+    class NoScan(OrderedDict):
+        def __iter__(self):
+            raise AssertionError("scanned a warm shard history")
+
+    source, tracker, rpc = _history_source(monkeypatch)
+    try:
+        await _rotate(source, [11, 22, 33, 44, 55, 66])
+        # Different LRU orders can evict different keys on different devices.
+        source.shards[1].history.move_to_end(11)
+        for shard in source.shards.values():
+            shard.history = NoScan(shard.history)
+        await _rotate(source, [77])
+        await _rotate(source, [77])
+        rpc.replace_retained_shard_rows.assert_awaited_once()
+        rpc.update_retained_shard_rows.assert_awaited_once()
+        rank, _, added, removed = rpc.update_retained_shard_rows.await_args.args
+        assert rank == 1 and added == [77] and set(removed) == {11, 22}
+        assert set(tracker._live_shard_masks) == {33, 44, 55, 66, 77}
+    finally:
+        await source.close()
+    assert not tracker._live_shard_masks
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("applied", [False, True])
+async def test_history_replaces_after_lost_reply_and_tracker_reset(
+    monkeypatch, applied
+):
+    source, tracker, rpc = _history_source(monkeypatch)
+
+    def lose_reply(*args):
+        if applied:
+            tracker.update_retained_shard_rows(*args)
+        raise ConnectionError("lost reply")
+
+    try:
+        await _rotate(source, [11, 22, 33, 44, 55, 66])
+        rpc.update_retained_shard_rows.side_effect = lose_reply
+        await _rotate(source, [77])
+        rpc.update_retained_shard_rows.side_effect = tracker.update_retained_shard_rows
+        # Retry even when the next offer needs no copies.
+        await _rotate(source, [77])
+        assert rpc.replace_retained_shard_rows.await_count == 2
+        assert set(tracker._live_shard_masks) == {22, 33, 44, 55, 66, 77}
+        tracker.unregister_rank(1)
+        tracker.register_rank(1)
+        await _rotate(source, [88])
+        assert rpc.update_retained_shard_rows.await_count == 2
+        assert rpc.replace_retained_shard_rows.await_count == 3
+        assert set(tracker._live_shard_masks) == {33, 44, 55, 66, 77, 88}
+    finally:
+        await source.close()
+
+
+@pytest.mark.asyncio
+async def test_history_partial_copy_failure_and_legacy_tracker(monkeypatch):
+    source, tracker, rpc = _history_source(monkeypatch)
+    original = source._retain
+
+    def legacy(*args):
+        tracker.replace_retained_shard_rows(*args)
+
+    async def partial(shard, rows):
+        if shard is source.shards[0]:
+            # This eviction is never returned to the actor.
+            shard.history.popitem(last=False)
+            raise RuntimeError("failed to retain on one device")
+        await original(shard, rows)
+
+    try:
+        rpc.replace_retained_shard_rows.side_effect = legacy
+        await _rotate(source, [11, 22, 33, 44, 55, 66])
+        source.shards[0].history.move_to_end(11)
+        monkeypatch.setattr(source, "_retain", partial)
+        await _rotate(source, [77])
+        assert set(tracker._live_shard_masks) == {33, 44, 55, 66}
+        monkeypatch.setattr(source, "_retain", original)
+        await _rotate(source, [77])
+        assert set(tracker._live_shard_masks) == {33, 44, 55, 66, 77}
+        rpc.update_retained_shard_rows.assert_not_awaited()
+    finally:
+        await source.close()
 
 
 @pytest.mark.asyncio

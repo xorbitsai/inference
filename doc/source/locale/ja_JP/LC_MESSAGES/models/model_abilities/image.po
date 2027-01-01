@@ -31,16 +31,20 @@ msgid "MiniMax-H3-Image"
 msgstr "MiniMax-H3-Image"
 
 #: ../../source/models/model_abilities/image.rst:124
-msgid "These engines support text-to-image generation. The ``SGLang`` engine also supports image editing for MiniMax-H3-Image. Use ``diffusers`` for editing with the other models where supported."
-msgstr "これらのエンジンはテキストからの画像生成をサポートします。 ``SGLang`` エンジンは MiniMax-H3-Image による画像編集もサポートします。他の画像編集対応モデルでは ``diffusers`` を使用してください。"
-
-#: ../../source/models/model_abilities/image.rst:140
-msgid ":ref:`MiniMax-H3-Image <models_builtin_minimax-h3-image>` supports text-to-image generation and editing with up to 16 ordered reference images on ``SGLang``. This engine requires ``sglang[diffusion]>=1.0.0,<2``. PyPI provides SGLang 1.0.0 Linux wheels for CPython 3.11 through 3.13. On ARM64, installing the diffusion extra builds ``xatlas`` from source and needs a C++ compiler. The ``vLLM`` engine supports text-to-image generation with ``vllm-omni==0.34.*`` and ``vllm==0.34.*``."
-msgstr ":ref:`MiniMax-H3-Image <models_builtin_minimax-h3-image>` は、 ``SGLang`` でテキストからの画像生成と、順序付きの参照画像を最大 16 枚使った画像編集に対応します。このエンジンには ``sglang[diffusion]>=1.0.0,<2`` が必要です。PyPI では CPython 3.11〜3.13 向けの SGLang 1.0.0 の Linux wheel が提供されています。ARM64 では、diffusion extra のインストール時に ``xatlas`` をソースからビルドするため、C++ コンパイラが必要です。 ``vLLM`` エンジンは ``vllm-omni==0.34.*`` と ``vllm==0.34.*`` でテキストからの画像生成に対応します。"
+msgid "Both engines support text-to-image generation and can edit images with MiniMax-H3-Image. Use ``diffusers`` for editing with the other models where supported."
+msgstr "どちらのエンジンもテキストから画像を生成でき、MiniMax-H3-Image で画像を編集できます。画像編集に対応した他のモデルでは ``diffusers`` を使用してください。"
 
 #: ../../source/models/model_abilities/image.rst:148
-msgid "Both engines use the native checkpoint from Hugging Face (``main``) or ModelScope (``master``). Generation uses six distilled steps with guidance scale 1. The SGLang sampler does not accept negative prompts. Each output in a multi-image response is generated in a separate engine request."
-msgstr "両エンジンは Hugging Face (``main``) または ModelScope (``master``) のネイティブチェックポイントを使用します。生成には蒸留済みの 6 ステップを使い、ガイダンススケールは 1 です。SGLang のサンプラーはネガティブプロンプトに対応していません。複数の画像を返す場合は、画像ごとに個別のエンジンリクエストで生成します。"
+msgid ":ref:`MiniMax-H3-Image <models_builtin_minimax-h3-image>` accepts up to 16 ordered reference images on ``SGLang`` and ``vLLM``. Send one ``image`` field per reference to ``/v1/images/edits``. The first image sets the output size when you omit ``size``. Both engines require an edit prompt and reject masks and negative prompts."
+msgstr ":ref:`MiniMax-H3-Image <models_builtin_minimax-h3-image>` は ``SGLang`` と ``vLLM`` のどちらでも、最大 16 枚の参照画像を送信順に処理します。参照画像ごとに 1 つの ``image`` フィールドを指定して ``/v1/images/edits`` に送信してください。``size`` を省略すると、最初の画像のサイズが出力サイズになります。どちらのエンジンでも編集用プロンプトが必須です。マスクとネガティブプロンプトは指定できません。"
+
+#: ../../source/models/model_abilities/image.rst:154
+msgid "The ``vLLM`` engine uses ``vllm-omni==0.34.*`` and ``vllm==0.34.*``. Each reference must be a still image with both dimensions at least 32 pixels and an aspect ratio between 1:8 and 8:1. The ``SGLang`` engine requires ``sglang[diffusion]>=1.0.0,<2``. PyPI provides SGLang 1.0.0 Linux wheels for CPython 3.11 through 3.13. On ARM64, installing the diffusion extra builds ``xatlas`` from source and needs a C++ compiler."
+msgstr "``vLLM`` エンジンは ``vllm-omni==0.34.*`` と ``vllm==0.34.*`` を使用します。各参照画像は幅と高さがそれぞれ 32 ピクセル以上で、縦横比が 1:8 から 8:1 までの静止画である必要があります。``SGLang`` エンジンには ``sglang[diffusion]>=1.0.0,<2`` が必要です。PyPI では CPython 3.11〜3.13 向けの SGLang 1.0.0 の Linux wheel が提供されています。ARM64 では、diffusion extra のインストール時に ``xatlas`` をソースからビルドするため、C++ コンパイラが必要です。"
+
+#: ../../source/models/model_abilities/image.rst:161
+msgid "Both engines use the native checkpoint from Hugging Face (``main``) or ModelScope (``master``). Generation uses six distilled steps with guidance scale 1. Each output in a multi-image response is generated in a separate engine request."
+msgstr "両エンジンは Hugging Face (``main``) または ModelScope (``master``) のネイティブチェックポイントを使用します。生成には蒸留済みの 6 ステップを使い、ガイダンススケールは 1 です。複数の画像を返す場合は、画像ごとに個別のエンジンリクエストで生成します。"
 
 #: ../../source/models/model_abilities/image.rst
 msgid "SGLang 0.5.20 or newer also accepts concurrent image requests for native dynamic batching. Set ``batching_max_size`` and optionally ``batching_delay_ms`` at launch. Supported vLLM-Omni pipelines can use ``step_execution=true`` for experimental continuous batching. Batching is opt-in, requires compatible requests and model support, and increases GPU memory usage. Send independent API requests concurrently. The ``n`` parameter controls the number of outputs within one request."

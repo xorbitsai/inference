@@ -835,10 +835,12 @@ def test_cached_columns_align_for_mixed_worker_metadata(monkeypatch, legacy_firs
         "model_type": "LLM",
         "model_engine": ["vLLM"],
         "path": "/current",
+        "model_revision": "rev-2",
     }
     legacy = {
         "model_name": "legacy",
         "path": "/legacy",
+        "real_path": "/resolved",
         "model_type": None,
         "model_engine": None,
     }
@@ -859,12 +861,43 @@ def test_cached_columns_align_for_mixed_worker_metadata(monkeypatch, legacy_firs
         row["model_name"]: row
         for row in [dict(zip(rows[0], values)) for values in rows[1:]]
     }
+    assert by_name["current"]["model_revision"] == "rev-2"
+    assert by_name["legacy"]["model_revision"] == "-"
+    assert by_name["legacy"]["real_path"] == "/resolved"
+    assert by_name["current"]["real_path"] == "-"
     assert by_name["current"]["path"] == "/current"
     assert by_name["current"]["model_type"] == "LLM"
     assert by_name["current"]["model_engine"] == "['vLLM']"
     assert by_name["legacy"]["path"] == "/legacy"
     assert by_name["legacy"]["model_type"] == "-"
     assert by_name["legacy"]["model_engine"] == "-"
+
+
+@pytest.mark.parametrize(
+    "model_type", ["LLM", "embedding", "rerank", "image", "audio", "video"]
+)
+def test_list_preserves_numeric_identifiers(monkeypatch, model_type):
+    from unittest.mock import Mock
+
+    spec = {
+        "model_type": model_type,
+        "model_name": "1e3",
+        "model_format": "pytorch",
+        "model_size_in_billions": 7,
+        "quantization": "none",
+        "dimensions": 512,
+        "controlnet": None,
+    }
+    client = Mock()
+    client.list_models.return_value = {"2": spec, "2.0": spec}
+    monkeypatch.setattr(cmdline_module, "RESTfulClient", lambda **kwargs: client)
+    result = CliRunner().invoke(model_list, ["--api-key", "test-key"])
+
+    assert result.exit_code == 0, result.output
+    rows = [
+        line.split()[:3] for line in result.output.splitlines() if model_type in line
+    ]
+    assert rows == [["2", model_type, "1e3"], ["2.0", model_type, "1e3"]]
 
 
 @pytest.mark.parametrize("model_type", ["flexible", "3d"])
@@ -898,6 +931,7 @@ def test_list_shows_running_flexible_and_3d_models(monkeypatch, model_type):
     [
         ("--model-size-in-billions", "0.5", "Q4_K_M"),
         ("--quantization", "q4_k_m", "Q4_K_M"),
+        ("--model-format", "GGUFv2", "Q4_K_M"),
     ],
 )
 def test_engine_matches_parameters_like_launch(
@@ -1796,4 +1830,83 @@ def test_launch_gpu_idx_rejects_invalid_value(monkeypatch, gpu_idx):
 
     assert result.exit_code == 2, result.output
     assert "--gpu-idx" in result.output
+    assert "launch_kwargs" not in calls
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ("--model-path", "1.5"),
+        ("--model_path", "1.5"),
+        ("--model_path=1.5",),
+    ],
+)
+def test_launch_preserves_model_path_as_string(monkeypatch, args):
+    result, calls = _invoke_launch_with_replica_config(
+        monkeypatch, args[-1], *args[:-1]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert calls["launch_kwargs"]["model_path"] == "1.5"
+
+
+def test_launch_extra_kwargs_supports_equals_syntax(monkeypatch):
+    result, calls = _invoke_launch_with_replica_config(
+        monkeypatch,
+        "--download_hub=modelscope",
+        "--max_model_len=8192",
+        "--gpu_memory_utilization=0.9",
+        "--compilation_config",
+        '{"mode": 3}',
+        "--model_path=/data/qwen",
+    )
+
+    assert result.exit_code == 0, result.output + repr(result.exception)
+    launch_kwargs = calls["launch_kwargs"]
+    assert launch_kwargs["download_hub"] == "modelscope"
+    assert launch_kwargs["max_model_len"] == 8192
+    assert launch_kwargs["gpu_memory_utilization"] == 0.9
+    assert launch_kwargs["compilation_config"] == {"mode": 3}
+    assert launch_kwargs["model_path"] == "/data/qwen"
+
+
+def test_launch_extra_kwargs_accepts_values_starting_with_a_dash(monkeypatch):
+    result, calls = _invoke_launch_with_replica_config(
+        monkeypatch, "--stop=--end", "--n_gpu_layers", "-1"
+    )
+
+    assert result.exit_code == 0, result.output + repr(result.exception)
+    assert calls["launch_kwargs"]["n_gpu_layers"] == -1
+    assert calls["launch_kwargs"]["stop"] == "--end"
+
+
+@pytest.mark.parametrize(
+    ("extra_args", "expected_msg"),
+    [
+        (["--max_model_len"], "Missing value for extra parameter `--max_model_len`."),
+        (
+            ["--max_model_len=8192", "--gpu_memory_utilization"],
+            "Missing value for extra parameter `--gpu_memory_utilization`.",
+        ),
+        (
+            ["--max_model_len", "--gpu_memory_utilization=0.9"],
+            "Missing value for extra parameter `--max_model_len`.",
+        ),
+        (
+            ["--max_model_len", "--gpu_memory_utilization", "0.9"],
+            "Missing value for extra parameter `--max_model_len`.",
+        ),
+        (["--=123"], "There is an error in parameter passing that is --=123."),
+    ],
+)
+def test_launch_extra_kwargs_rejects_missing_value_or_empty_name(
+    monkeypatch, extra_args, expected_msg
+):
+    result, calls = _invoke_launch_with_replica_config(
+        monkeypatch, extra_args[-1], *extra_args[:-1]
+    )
+
+    assert result.exit_code == 1
+    assert isinstance(result.exception, ValueError)
+    assert expected_msg in str(result.exception)
     assert "launch_kwargs" not in calls

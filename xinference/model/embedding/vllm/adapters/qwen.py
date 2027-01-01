@@ -14,27 +14,50 @@
 
 import json
 import os
-from typing import Any, Dict, List, cast
+from typing import Any, Dict, List, Optional, Tuple, cast
 
+from .....core.exceptions import InvalidModelRequestError
 from .base import SyncVLLMEmbeddingAdapter, VLLMEmbeddingAdapter
+
+
+def _enable_dimensions(options: Dict[str, Any]) -> None:
+    """Let vLLM accept ``dimensions``: the model configs do not declare support."""
+    overrides = options.setdefault("hf_overrides", {})
+    if isinstance(overrides, str):
+        overrides = json.loads(overrides)
+        options["hf_overrides"] = overrides
+        overrides.update(is_matryoshka=True)
+    elif isinstance(overrides, dict):
+        overrides.update(is_matryoshka=True)
 
 
 class Qwen3EmbeddingAdapter(VLLMEmbeddingAdapter):
     def configure_load(self) -> None:
-        options = self.engine._kwargs
-        overrides = options.setdefault("hf_overrides", {})
-        if isinstance(overrides, str):
-            overrides = json.loads(overrides)
-            options["hf_overrides"] = overrides
-            overrides.update(is_matryoshka=True)
-        elif isinstance(overrides, dict):
-            overrides.update(is_matryoshka=True)
+        _enable_dimensions(self.engine._kwargs)
 
 
 class Qwen3VLEmbeddingAdapter(SyncVLLMEmbeddingAdapter):
     minimum_version = "0.14.0"
     model_label = "Qwen3-VL embedding"
     truncate_context = True
+
+    def configure_load(self) -> None:
+        _enable_dimensions(self.engine._kwargs)
+
+    def pooling_options(self, **kwargs: Any) -> Tuple[Optional[int], bool]:
+        dimensions, normalize_embedding = super().pooling_options(**kwargs)
+        native = self.engine.model_family.dimensions
+        # vLLM before 0.24 silently returns fewer values than requested.
+        if dimensions is not None and (
+            isinstance(dimensions, bool)
+            or not isinstance(dimensions, int)
+            or not 0 < dimensions <= native
+        ):
+            raise InvalidModelRequestError(
+                "The `dimensions` argument must be a positive integer of at most "
+                f"{native} for this model."
+            )
+        return dimensions, normalize_embedding
 
     def encode(self, inputs: Any, pool_params: Any, **kwargs: Any) -> List[Any]:
         import base64
@@ -141,4 +164,6 @@ class Qwen3VLEmbeddingAdapter(SyncVLLMEmbeddingAdapter):
 
         assert self.engine._model is not None
         vllm_inputs = [_prepare_vllm_inputs(item) for item in normalized]
-        return self.engine._embed_sync(vllm_inputs, use_tqdm=True)
+        return self.engine._embed_sync(
+            vllm_inputs, use_tqdm=True, pooling_params=pool_params
+        )

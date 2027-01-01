@@ -24,7 +24,7 @@ def model(cls=SGLANGChatModel):
         stop=None,
         chat_template="template",
         model_ability=["chat", "vision"],
-        has_architecture=lambda architecture: architecture == "Qwen3ForCausalLM",
+        has_architecture=lambda *architectures: "Qwen3ForCausalLM" in architectures,
     )
     instance.reasoning_parser = ReasoningParser(
         reasoning_content=True,
@@ -35,6 +35,8 @@ def model(cls=SGLANGChatModel):
     )
     instance._model_config = {"reasoning_parser": "xinference_test"}
     instance._active_request_ids = set()
+    instance._prefill_tokenizer = None
+    instance._prefill_tokenizer_lock = asyncio.Lock()
     return instance
 
 
@@ -116,13 +118,13 @@ async def test_chat_stream_preserves_events_across_http_chunks(monkeypatch, fram
         split = wire.index("你".encode()) + 1
         fragments = [wire[:split], wire[split:]]
 
-    async def iter_chunks():
+    async def iter_any():
         for fragment in fragments:
-            yield fragment, True
+            yield fragment
 
     response = MagicMock()
     response.__aenter__.return_value = response
-    response.content.iter_chunks = iter_chunks
+    response.content.iter_any = iter_any
     session = MagicMock()
     session.__aenter__.return_value = session
     session.post.return_value = response

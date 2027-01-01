@@ -23,7 +23,12 @@ from ....types import (
 )
 from ..core import chat_context_var
 from ..media import validate_messages_media
-from ..utils import ChatModelMixin, generate_completion, generate_completion_chunk
+from ..utils import (
+    ChatModelMixin,
+    generate_completion,
+    generate_completion_chunk,
+    normalize_stop_sequences,
+)
 
 
 class PytorchDirectChatMixin(ChatModelMixin):
@@ -74,7 +79,7 @@ class PytorchDirectChatMixin(ChatModelMixin):
 
     def check_conditions(self, new_text: str) -> Tuple[str, bool]:
         for stop_str in self.get_stop_strs():
-            if new_text.endswith(stop_str):
+            if stop_str and new_text.endswith(stop_str):
                 new_text = new_text[: -len(stop_str)]
                 break
         return new_text, False
@@ -94,7 +99,7 @@ class PytorchDirectChatMixin(ChatModelMixin):
         stop: Optional[Union[str, List[str]]],
         finish: Dict[str, str],
     ) -> Iterator[str]:
-        stops = [stop] if isinstance(stop, str) else stop or []
+        stops = normalize_stop_sequences(stop)
         pending = ""
         for new_text in streamer:
             new_text, should_stop = self.check_conditions(new_text)

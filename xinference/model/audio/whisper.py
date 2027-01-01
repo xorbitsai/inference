@@ -208,9 +208,8 @@ class WhisperModel:
             generate_kwargs, response_format, temperature, timestamp_granularities
         )
         assert callable(self._model)
-        if isinstance(audio, bytes) and self._reports_detected_language(
-            pipeline_kwargs
-        ):
+        # verbose_json reports the length of the audio, and maybe its language.
+        if isinstance(audio, bytes) and "return_timestamps" in pipeline_kwargs:
             audio = self._decode_audio(audio)
         result = self._model(audio, **pipeline_kwargs)
         return self._format_result(
@@ -268,6 +267,8 @@ class WhisperModel:
         else:
             language = generate_kwargs.get("language", "english")
         task = generate_kwargs.get("task", "transcribe")
+        assert self._model is not None
+        duration = len(audio) / self._model.feature_extractor.sampling_rate
 
         if return_timestamps is True:
             segments: List[dict] = []
@@ -293,12 +294,14 @@ class WhisperModel:
             for idx, c in enumerate(results.get("chunks", [])):
                 text = c["text"]
                 start, end = c["timestamp"]
+                # Whisper predicts no end when the audio stops in mid-speech.
+                end = duration if end is None else end
                 segments.append(_get_chunk_segment_json(idx, text, start, end))
 
             return {
                 "task": task,
                 "language": language,
-                "duration": segments[-1]["end"] if segments else 0,
+                "duration": duration,
                 "text": results["text"],
                 "segments": segments,
             }
@@ -309,12 +312,14 @@ class WhisperModel:
             for idx, c in enumerate(results.get("chunks", [])):
                 text = c["text"]
                 start, end = c["timestamp"]
+                # Whisper predicts no end when the audio stops in mid-speech.
+                end = duration if end is None else end
                 words.append({"word": text, "start": start, "end": end})
 
             return {
                 "task": task,
                 "language": language,
-                "duration": words[-1]["end"] if words else 0,
+                "duration": duration,
                 "text": results["text"],
                 "words": words,
             }
@@ -378,9 +383,7 @@ class WhisperModel:
     ) -> List[Union[dict, Exception]]:
         assert callable(self._model)
         first = requests[0]
-        decode = len(requests) > 1 or self._reports_detected_language(
-            first["pipeline_kwargs"]
-        )
+        decode = len(requests) > 1 or "return_timestamps" in first["pipeline_kwargs"]
         outputs: List[Union[dict, Exception]] = [{} for _ in requests]
         audios = []
         indices = []

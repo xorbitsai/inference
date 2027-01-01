@@ -27,6 +27,11 @@ from .exceptions import RequestIdConflictError
 
 logger = logging.getLogger(__name__)
 
+_FORWARDED_RETIREMENT_ERROR = (
+    "Retirement wait did not reach the original model actor; "
+    "restart the model with a supporting Xinference version"
+)
+
 # These messages operate on the stable address, rather than on the serving
 # generation. In particular, iterator messages and serving-slot releases from
 # streams accepted before cutover must still reach their original actor.
@@ -68,6 +73,7 @@ class _KVRequest:
     target: Any
     cancelled: bool = False
     lease: Optional[str] = None
+    execution_handle: Optional[str] = None
 
 
 def _check_generation_capacity(model, caches, config, reused):
@@ -310,7 +316,16 @@ class ModelGenerationMixin:
                 )
             target = self.__dict__.get("_serving_generation")
             handoff = getattr(self.__dict__.get("_model"), "_kv_handoff", False)
-            if target is None and not handoff:
+            execution_handle = (
+                kwargs.get("inference_execution_handle")
+                if isinstance(kwargs, dict)
+                else None
+            )
+            if (
+                target is None
+                and not handoff
+                and not (request_id is not None and execution_handle is not None)
+            ):
                 return await super().__on_receive__(message)
             if target is not None and call_method != 0:
                 raise ValueError(
@@ -319,16 +334,25 @@ class ModelGenerationMixin:
             key = _generation_key(target)
             request = None
             result = None
-            if handoff and request_id is not None:
+            if request_id is not None and (handoff or execution_handle is not None):
                 # Reserve before the first await, even with unlimited slots. The
                 # stable actor sees both generations, the admitting actor owns
                 # the native stream and verifies disconnects again on delivery.
-                requests = self.__dict__.setdefault("_kv_requests", {})
+                requests = self.__dict__.get("_kv_requests", {})
                 if request_id in requests:
                     raise RequestIdConflictError(f"Duplicate request id: {request_id}")
+                from .utils import _check_execution_handle_conflict
+
+                _check_execution_handle_conflict(self, request_id, execution_handle)
+                requests = self.__dict__.setdefault("_kv_requests", {})
                 raw = kwargs.get("raw_params")
                 token = raw.get("_pending_stream_id") if isinstance(raw, dict) else None
-                request = requests[request_id] = _KVRequest(request_id, token, target)
+                request = requests[request_id] = _KVRequest(
+                    request_id,
+                    token,
+                    target,
+                    execution_handle=execution_handle,
+                )
             pending_calls = self.__dict__.setdefault("_generation_pending_calls", {})
             pending_calls[key] = pending_calls.get(key, 0) + 1
             try:
@@ -418,13 +442,6 @@ class ModelGenerationMixin:
             finally:
                 if request is not None:
                     if isinstance(result, IteratorWrapper):
-                        if target is None:
-                            leases = self.__dict__.setdefault("_kv_stream_leases", {})
-                        else:
-                            slots = self.__dict__.setdefault("_kv_forwarded", {})
-                            leases = slots.setdefault(key, {})
-                        if self.__dict__.get("_kv_slot_owner") is None:
-                            result._xinference_kv_anchor = self.ref()
                         # The iterator already came from a resolved actor. Avoid
                         # resolving the same UID again on the first SSE read.
                         owner = target if target is not None else self.ref()
@@ -433,6 +450,14 @@ class ModelGenerationMixin:
                             owner.uid,
                         ):
                             result._actor_ref = owner
+                    if handoff and isinstance(result, IteratorWrapper):
+                        if target is None:
+                            leases = self.__dict__.setdefault("_kv_stream_leases", {})
+                        else:
+                            slots = self.__dict__.setdefault("_kv_forwarded", {})
+                            leases = slots.setdefault(key, {})
+                        if self.__dict__.get("_kv_slot_owner") is None:
+                            result._xinference_kv_anchor = self.ref()
                         leases[result._uid] = request
                         request.lease = result._uid
                         result._xinference_kv_lease = result._uid
@@ -451,7 +476,25 @@ class ModelGenerationMixin:
             await iterator.destroy()
 
     async def _call_generation(self, target, method, args, kwargs, request):
-        call = getattr(target, method)(*args, **kwargs)
+        if kwargs is None:
+            kwargs = {}
+        call_kwargs = kwargs
+        if "inference_execution_handle" in kwargs:
+            call_kwargs = dict(kwargs)
+            supports = getattr(target, "supports_execution_handle", None)
+            supported = False
+            if callable(supports):
+                try:
+                    result = await xo.wait_for(supports(), timeout=1.0)
+                    supported = result is True
+                except Exception:
+                    supported = False
+            if not supported:
+                call_kwargs.pop("inference_execution_handle", None)
+                logger.warning(
+                    "inference_execution_handle unsupported; removed from generation kwargs"
+                )
+        call = getattr(target, method)(*args, **call_kwargs)
         if request is None:
             return await call
         from .model import _await_owned_task
@@ -1021,18 +1064,16 @@ class ModelGenerationMixin:
 
     async def wait_for_generation_retirement(
         self, expected_address: str, expected_uid: bytes, check_only: bool = False
-    ) -> None:
-        """Keep later replicas from preparing until this replacement frees memory."""
+    ) -> Optional[bool]:
+        """Report readiness for a probe, or wait for retirement before launch."""
         # Older anchors may forward this new RPC to their serving generation.
         # Only the original actor owns the retirement tasks we must wait for.
         if (self.address, self.uid) != (expected_address, expected_uid):
-            raise RuntimeError(
-                "Retirement wait did not reach the original model actor; "
-                "restart the model with a supporting Xinference version"
-            )
-        if check_only:
-            return
+            raise RuntimeError(_FORWARDED_RETIREMENT_ERROR)
         tasks = tuple(self.__dict__.get("_generation_retirement_tasks", ()))
+        if check_only:
+            # Failed cleanup is retried by begin_generation_reload, not by preflight.
+            return not tasks and not self.__dict__.get("_retiring_generations")
         if tasks:
             # Replacement requests may finish without a deadline. Cancelling
             # the rollout must not cancel their generation's cleanup.
@@ -1041,6 +1082,7 @@ class ModelGenerationMixin:
             raise RuntimeError(
                 "Previous engine cleanup failed; the current engine is still serving"
             )
+        return None
 
     async def handle_generation_pool_exit(self, address):
         """A failed candidate must not trigger recovery of a healthy engine."""
@@ -1446,7 +1488,11 @@ async def _prepare_generation_environment(
 
 
 async def preflight_model_generation(
-    worker: Any, model_uid: str, python_executable: Optional[str]
+    worker: Any,
+    model_uid: str,
+    python_executable: Optional[str],
+    *,
+    patch: Optional[Dict[str, Any]] = None,
 ) -> None:
     """Check the serving generation without reserving any replacement resources."""
     from .worker_relaunch import validate_relaunch_options
@@ -1455,9 +1501,32 @@ async def preflight_model_generation(
     anchor = worker._model_uid_to_model[model_uid]
     await _require_generation_protocol(anchor)
     snapshot = await anchor.export_model_generation({})
-    await _prepare_generation_environment(
+    _, _, reused = await _prepare_generation_environment(
         worker, model_uid, snapshot, python_executable
     )
+    if patch is None:
+        return
+    # Only the anchor knows if an earlier generation is still draining. Older
+    # anchors may lack the probe, forward it or return None. Launch still
+    # checks capacity after draining.
+    try:
+        retired = await anchor.wait_for_generation_retirement(
+            anchor.address, anchor.uid, check_only=True
+        )
+    except AttributeError as exc:
+        if "wait_for_generation_retirement" not in str(exc):
+            raise
+        return
+    except TypeError as exc:
+        if "unexpected keyword argument 'check_only'" not in str(exc):
+            raise
+        return
+    except RuntimeError as exc:
+        if _FORWARDED_RETIREMENT_ERROR not in str(exc):
+            raise
+        return
+    if retired is True:
+        await anchor.check_generation_capacity({**snapshot["config"], **patch}, reused)
 
 
 async def replace_model_generation(

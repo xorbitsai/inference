@@ -1,0 +1,62 @@
+#
+msgid ""
+msgstr ""
+"Project-Id-Version: Xinference\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-12-29 23:52+0800\n"
+"PO-Revision-Date: 2026-12-29 23:52+0800\n"
+"Last-Translator: Xinference contributors\n"
+"Language: ja_JP\n"
+"Language-Team: ja_JP <LL@li.org>\n"
+"Plural-Forms: nplurals=1; plural=0;\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=utf-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+#: ../../source/models/builtin/image/dt-ocr-1.0.rst:5
+msgid "DT-OCR-1.0"
+msgstr "DT-OCR-1.0"
+
+#: ../../source/models/builtin/image/dt-ocr-1.0.rst:7
+msgid "**Model Name:** DT-OCR-1.0"
+msgstr "**モデル名:** DT-OCR-1.0"
+
+#: ../../source/models/builtin/image/dt-ocr-1.0.rst:8
+msgid "**Model Family:** ocr"
+msgstr "**モデルファミリー:** ocr"
+
+#: ../../source/models/builtin/image/dt-ocr-1.0.rst:9
+msgid "**Abilities:** ocr"
+msgstr "**機能:** ocr"
+
+#: ../../source/models/builtin/image/dt-ocr-1.0.rst:10
+msgid "**Available ControlNet:** None"
+msgstr "**利用可能な ControlNet:** なし"
+
+#: ../../source/models/builtin/image/dt-ocr-1.0.rst:13
+msgid "Specifications"
+msgstr "モデル仕様"
+
+#: ../../source/models/builtin/image/dt-ocr-1.0.rst:15
+msgid "**Model ID:** inclusionAI/DT-OCR-1.0"
+msgstr "**モデル ID:** inclusionAI/DT-OCR-1.0"
+
+#: ../../source/models/builtin/image/dt-ocr-1.0.rst:17
+msgid "Choose one engine. Each uses a separate model environment. For FP32 inference on CPU, add ``--n-gpu none --device cpu`` to the Transformers command."
+msgstr "エンジンを 1 つ選択してください。エンジンごとに独立したモデル環境を使用します。CPU で FP32 推論を行うには、Transformers の起動コマンドに ``--n-gpu none --device cpu`` を追加します。"
+
+#: ../../source/models/builtin/image/dt-ocr-1.0.rst:28
+msgid "Xinference downloads DT-OCR from Hugging Face (``main``). The default ``task=\"document\"`` loads PP-DocLayoutV4 on first use and returns Markdown in reading order. Layout weights come from ModelScope (``master``) with Hugging Face (``main``) as a fallback. To reuse a local copy, launch with ``--layout_model_path /path/to/PP-DocLayoutV4``."
+msgstr "Xinference は Hugging Face（``main``）から DT-OCR をダウンロードします。既定の ``task=\"document\"`` は初回使用時に PP-DocLayoutV4 を読み込み、読み順に沿って Markdown を返します。レイアウト解析の重みは ModelScope（``master``）から取得し、取得できない場合は Hugging Face（``main``）を使用します。ローカルの重みを再利用するには、起動時に ``--layout_model_path /path/to/PP-DocLayoutV4`` を指定します。"
+
+#: ../../source/models/builtin/image/dt-ocr-1.0.rst:34
+msgid "The model environment installs CPU PaddlePaddle. On Linux ARM64, install ``libopenblas0-pthread``. For GPU layout detection, use a separate environment with ``paddlepaddle-gpu==3.3.0`` in place of the CPU package. ``layout_device=\"auto\"`` selects a GPU when available and falls back to CPU."
+msgstr "モデル環境には CPU 版の PaddlePaddle がインストールされます。Linux ARM64 では ``libopenblas0-pthread`` をインストールしてください。GPU でレイアウトを検出するには、別の環境で CPU 版を ``paddlepaddle-gpu==3.3.0`` に置き換えます。``layout_device=\"auto\"`` は GPU が利用可能なら GPU を選択し、必要に応じて CPU に切り替えます。"
+
+#: ../../source/models/builtin/image/dt-ocr-1.0.rst:39
+msgid "For cropped images, ``text``, ``table`` and ``formula`` skip layout detection and return text, HTML and LaTeX respectively. Set ``table_format=\"otsl\"`` for raw table output. ``max_new_tokens`` defaults to 16384 per region."
+msgstr "切り抜いた画像に対して ``text``、``table``、``formula`` を指定すると、レイアウト検出を省略し、それぞれテキスト、HTML、LaTeX を返します。表の元の出力を取得するには ``table_format=\"otsl\"`` を指定します。``max_new_tokens`` の既定値は領域ごとに 16384 です。"
+
+#: ../../source/models/builtin/image/dt-ocr-1.0.rst:52
+msgid "Install ``pypdfium2`` on the API server for PDF uploads. Page numbers start at 1. With ``return_dict=true``, each entry in ``pages`` contains ``page`` and ``result``. Each block in ``result.blocks`` includes its label, pixel coordinates, reading order and recognized content."
+msgstr "PDF をアップロードするには、API サーバーに ``pypdfium2`` をインストールします。ページ番号は 1 から始まります。``return_dict=true`` を指定すると、``pages`` の各項目に ``page`` と ``result`` が含まれます。``result.blocks`` の各ブロックにはラベル、ピクセル座標、読み順、認識内容が含まれます。"

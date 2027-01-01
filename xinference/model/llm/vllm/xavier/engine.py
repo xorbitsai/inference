@@ -48,6 +48,23 @@ logger = logging.getLogger(__name__)
 _ASYNC_KV_QUEUE_ENABLED = sys.maxsize
 
 
+def _incompatible_prefix_options(engine_args: AsyncEngineArgs) -> bool:
+    return (
+        getattr(engine_args, "enable_prefix_caching", None) is False
+        or getattr(engine_args, "speculative_config", None) is not None
+        or getattr(engine_args, "kv_offloading_size", None) is not None
+        or getattr(engine_args, "kv_transfer_config", None) is not None
+        or any(
+            getattr(engine_args, name, 1) != 1
+            for name in (
+                "data_parallel_size",
+                "prefill_context_parallel_size",
+                "decode_context_parallel_size",
+            )
+        )
+    )
+
+
 def configure_tokenizer_pool(config: dict, xavier_config: dict) -> None:
     """Prebuild HF tokenizers before the model and transfer actors share a loop."""
     if (
@@ -157,22 +174,9 @@ class XavierEngine:
             raise ValueError(
                 "Xavier handoff requires sha256 or sha256_cbor prefix keys"
             )
-        if (
-            getattr(engine_args, "enable_prefix_caching", None) is False
-            or getattr(engine_args, "speculative_config", None) is not None
-            or getattr(engine_args, "kv_offloading_size", None) is not None
-            or getattr(engine_args, "kv_transfer_config", None) is not None
-            or any(
-                getattr(engine_args, name, 1) != 1
-                for name in (
-                    "data_parallel_size",
-                    "prefill_context_parallel_size",
-                    "decode_context_parallel_size",
-                )
-            )
-        ):
+        if _incompatible_prefix_options(engine_args):
             raise ValueError(
-                "Xavier handoff requires prefix caching and DP=PCP=DCP=1, "
+                "Replica KV handoff requires prefix caching and DP=PCP=DCP=1, "
                 "without speculation or separate KV offloading or transfer"
             )
         # Let EngineCore complete queued offloads before releasing the CPU tier.
@@ -180,8 +184,6 @@ class XavierEngine:
             5, getattr(engine_args, "shutdown_timeout", 0)
         )
         model_config = engine_args.create_model_config()
-        if model_config.is_hybrid:
-            raise ValueError("Replica KV handoff currently requires full attention")
         if getattr(engine_args, "scheduler_cls", None) is not None:
             raise ValueError("Replica KV handoff manages the vLLM scheduler")
         if getattr(engine_args, "distributed_executor_backend", None) not in (
@@ -190,13 +192,18 @@ class XavierEngine:
             "mp",
         ):
             raise ValueError("Replica KV handoff requires the native vLLM executor")
+        scale_in = import_module(f"{__package__}.scale_in")
+        if model_config.is_hybrid:
+            if model_config.architecture not in scale_in.QWEN_HYBRID_ARCHITECTURES:
+                raise ValueError(
+                    "Hybrid replica KV handoff requires a supported Qwen model"
+                )
+            cls._configure_hybrid_prefix(engine_args, model_config, handoff=True)
         parallel = (
             engine_args.tensor_parallel_size * engine_args.pipeline_parallel_size > 1
         )
         executor = "ScaleInMultiprocExecutor" if parallel else "ScaleInUniProcExecutor"
-        engine_args.distributed_executor_backend = getattr(
-            import_module(f"{__package__}.scale_in"), executor
-        )
+        engine_args.distributed_executor_backend = getattr(scale_in, executor)
         engine_args.enable_prefix_caching = True
         connector = cls._offload_connector_config(
             engine_args,
@@ -206,6 +213,13 @@ class XavierEngine:
         )
         extra = connector["kv_connector_extra_config"]
         extra["xavier_scale_in_path"] = xavier_config["scale_in_path"]
+        # 0.36 validates the Xavier connector keys before worker startup,
+        # even when all ranks have equal KV widths.
+        if version.parse(VLLM_VERSION).public == "0.36.0":
+            extra.update(
+                spec_name="PaddedTieringSpec",
+                spec_module_path=f"{__package__}.scale_in",
+            )
         if xavier_config.get("native_scale_in"):
             extra["secondary_tiers"][0]["native_scale_in"] = True
         engine_args.kv_transfer_config = KVTransferConfig(
@@ -213,16 +227,10 @@ class XavierEngine:
         )
 
     @staticmethod
-    def _patch_hybrid_prefix_args(
-        engine_args: AsyncEngineArgs,
-        model_config: "ModelConfig",
-        xavier_config: Dict[str, Any],
-        gpu_prefix: bool = False,
+    def _configure_hybrid_prefix(
+        engine_args: AsyncEngineArgs, model_config: "ModelConfig", *, handoff: bool
     ) -> None:
-        from vllm.config import KVTransferConfig
-
-        cache_config = xavier_config.get("cpu_prefix_cache")
-
+        feature = "Replica KV handoff" if handoff else "Xavier hybrid prefix sharing"
         if not model_config.is_hybrid:
             raise ValueError("vLLM Xavier xavier_cache_bytes requires a hybrid model")
         if model_config.is_multimodal_model and not getattr(
@@ -230,38 +238,36 @@ class XavierEngine:
             "language_model_only",
             False,
         ):
-            raise ValueError(
-                "Xavier hybrid prefix sharing requires language_model_only=True"
-            )
-        if (
-            getattr(engine_args, "disable_hybrid_kv_cache_manager", None)
-            or getattr(engine_args, "enable_prefix_caching", None) is False
-            or getattr(engine_args, "speculative_config", None) is not None
-            or getattr(engine_args, "kv_offloading_size", None) is not None
-            or getattr(engine_args, "kv_transfer_config", None) is not None
-            or any(
-                getattr(engine_args, name, 1) != 1
-                for name in (
-                    "data_parallel_size",
-                    "prefill_context_parallel_size",
-                    "decode_context_parallel_size",
-                )
-            )
-        ):
-            raise ValueError(
-                "Xavier hybrid prefix sharing requires HMA and prefix caching, "
-                "DP=PCP=DCP=1, without speculation or separate KV offloading or transfer"
-            )
+            raise ValueError(f"{feature} requires language_model_only=True")
+        if getattr(engine_args, "disable_hybrid_kv_cache_manager", None):
+            raise ValueError(f"{feature} requires HMA")
         if getattr(engine_args, "mamba_cache_mode", None) not in (
             None,
             "none",
             "align",
         ):
-            raise ValueError(
-                "Xavier hybrid prefix sharing requires mamba_cache_mode=align"
-            )
+            raise ValueError(f"{feature} requires mamba_cache_mode=align")
         engine_args.enable_prefix_caching = True
-        engine_args.mamba_cache_mode = "align"
+        if version.parse(VLLM_VERSION) < version.parse("0.35.0"):
+            engine_args.mamba_cache_mode = "align"
+
+    @classmethod
+    def _patch_hybrid_prefix_args(
+        cls,
+        engine_args: AsyncEngineArgs,
+        model_config: "ModelConfig",
+        xavier_config: Dict[str, Any],
+        gpu_prefix: bool = False,
+    ) -> None:
+        from vllm.config import KVTransferConfig
+
+        if _incompatible_prefix_options(engine_args):
+            raise ValueError(
+                "Xavier hybrid prefix sharing requires HMA and prefix caching, "
+                "DP=PCP=DCP=1, without speculation or separate KV offloading or transfer"
+            )
+        cls._configure_hybrid_prefix(engine_args, model_config, handoff=False)
+        cache_config = xavier_config.get("cpu_prefix_cache")
         connectors: list[dict[str, Any]] = []
         if gpu_prefix:
             if getattr(engine_args, "async_scheduling", None):
@@ -277,8 +283,10 @@ class XavierEngine:
                 and engine_args.max_num_inflight_kv_loads is None
             ):
                 engine_args.max_num_inflight_kv_loads = _ASYNC_KV_QUEUE_ENABLED
+            # Only the legacy group API uses the executor alignment hook.
             if (
-                getattr(engine_args, "prefix_match_unit", None) is None
+                version.parse(VLLM_VERSION) < version.parse("0.35.0")
+                and getattr(engine_args, "prefix_match_unit", None) is None
                 and getattr(engine_args, "nnodes", 1) == 1
             ):
                 backend = getattr(engine_args, "distributed_executor_backend", None)
@@ -583,10 +591,13 @@ class XavierEngine:
         ):
             raise RuntimeError("Xavier GPU transfer requires vLLM >= 0.21.0")
         if uses_replica_handoff(xavier_config):
-            # vLLM 0.35 replaces FullAttentionSpec and the per-group KV API.
             installed = version.parse(VLLM_VERSION)
-            if installed < version.parse("0.34.0") or installed.release[:2] != (0, 34):
-                raise ValueError("Xavier handoff requires vLLM >= 0.34.0, < 0.35")
+            if installed.public not in ("0.35.0", "0.36.0") and (
+                installed < version.parse("0.34.0") or installed.release[:2] != (0, 34)
+            ):
+                raise ValueError(
+                    "Replica KV handoff requires vLLM 0.34.x, 0.35.0 or 0.36.0"
+                )
         if (
             xavier_config
             and xavier_config.get("cache_backend", {}).get("name") == "lmcache"

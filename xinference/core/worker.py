@@ -721,6 +721,42 @@ def _apply_model_environment_defaults(
             env.setdefault(name, os.environ.get(name, value))
 
 
+def _resolve_default_embedding_rerank_engine(
+    model_type: str,
+    model_name: str,
+    model_format: Optional[str],
+    quantization: Optional[str],
+    download_hub: Optional[str],
+    model_path: Optional[str],
+) -> str:
+    """Pick the default engine for an embedding or rerank launch.
+
+    Both hub resolution and spec matching may probe the Hugging Face endpoint,
+    so callers on the event loop must run this in a worker thread.
+    """
+    resolved_hub = cast(
+        Optional[Literal["huggingface", "modelscope", "openmind_hub", "csghub"]],
+        resolve_model_download_hub(download_hub, model_path),
+    )
+    if model_type.lower() == "embedding":
+        from ..model.embedding.embed_family import (
+            get_default_embedding_engine,
+            match_embedding,
+        )
+
+        embedding_spec = match_embedding(
+            model_name, model_format, quantization, resolved_hub
+        ).model_specs[0]
+        return get_default_embedding_engine(model_name, embedding_spec.model_format)
+
+    from ..model.rerank.rerank_family import get_default_rerank_engine, match_rerank
+
+    rerank_spec = match_rerank(
+        model_name, model_format, quantization, resolved_hub
+    ).model_specs[0]
+    return get_default_rerank_engine(rerank_spec.model_format)
+
+
 def _inject_jina_v3_allocator_env(
     model_type: Optional[str],
     model_name: Optional[str],
@@ -3775,6 +3811,12 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
 
     async def _launch_recovered_model(self, launch_args: Dict):
         """Previously placed replicas can recover without a live topology probe."""
+        peft_model_config = launch_args.get("peft_model_config")
+        if isinstance(peft_model_config, dict):
+            # The recovery file stores the LoRA settings as plain JSON.
+            launch_args["peft_model_config"] = PeftModelConfig.from_dict(
+                peft_model_config
+            )
         devices = launch_args.pop("_scheduler_last_gpus", None)
         launch_args.pop("_scheduler_reserved_gpus", None)
         if launch_args.get("gpu_idx") is not None or not valid_devices(devices):
@@ -3805,6 +3847,8 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 args = WorkerActor._recovery_args(self, uid, args)
                 serializable_args = {}
                 for k, v in args.items():
+                    if isinstance(v, PeftModelConfig):
+                        v = v.to_dict()
                     try:
                         json.dumps(v)
                         serializable_args[k] = v
@@ -7377,38 +7421,28 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             )
             launch_args["model_name"] = model_name
             launch_args["model_engine"] = model_engine
-        elif model_type.lower() == "embedding":
-            from ..model.embedding.wemm_omni import is_wemm_omni_model
-
-            if is_wemm_omni_model(model_name):
-                from ..model.embedding.embed_family import (
-                    get_default_embedding_engine,
-                    match_embedding,
+        elif model_type.lower() in ("embedding", "rerank"):
+            if model_engine is None:
+                # Resolve before naming the virtualenv and selecting its packages.
+                model_engine = await asyncio.to_thread(
+                    _resolve_default_embedding_rerank_engine,
+                    model_type,
+                    model_name,
+                    model_format,
+                    quantization,
+                    download_hub,
+                    model_path,
                 )
-                from ..model.embedding.wemm_gguf.core import (
-                    validate_wemm_gguf_launch_host,
-                )
+                launch_args["model_engine"] = model_engine
+            if model_type.lower() == "embedding":
+                from ..model.embedding.wemm_omni import is_wemm_omni_model
 
-                if model_engine is None:
-                    # Resolve before naming the virtualenv and selecting its packages.
-                    resolved_hub = cast(
-                        Optional[
-                            Literal[
-                                "huggingface", "modelscope", "openmind_hub", "csghub"
-                            ]
-                        ],
-                        await asyncio.to_thread(
-                            resolve_model_download_hub, download_hub, model_path
-                        ),
+                if is_wemm_omni_model(model_name):
+                    from ..model.embedding.wemm_gguf.core import (
+                        validate_wemm_gguf_launch_host,
                     )
-                    spec = match_embedding(
-                        model_name, model_format, quantization, resolved_hub
-                    ).model_specs[0]
-                    model_engine = get_default_embedding_engine(
-                        model_name, spec.model_format
-                    )
-                    launch_args["model_engine"] = model_engine
-                validate_wemm_gguf_launch_host(model_engine)
+
+                    validate_wemm_gguf_launch_host(model_engine)
         elif model_type.lower() == "world":
             from ..model.world.core import (
                 check_world_model_host,
@@ -10107,13 +10141,19 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
 
     @management_operation
     async def preflight_model_reload(
-        self, model_uid: str, python_executable: Optional[str]
+        self,
+        model_uid: str,
+        python_executable: Optional[str],
+        *,
+        patch: Optional[Dict[str, Any]] = None,
     ) -> None:
         from .model_generation import preflight_model_generation
 
         if model_uid in self.__dict__.get("_model_reload_active", set()):
             raise ModelReloadInProgress("This model already has a reload in progress")
-        await preflight_model_generation(self, model_uid, python_executable)
+        await preflight_model_generation(
+            self, model_uid, python_executable, patch=patch
+        )
 
     async def _replace_model_generation(
         self,

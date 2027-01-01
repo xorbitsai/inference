@@ -12,7 +12,7 @@ import sys
 import threading
 import time
 import uuid
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from importlib.metadata import entry_points
 from pathlib import Path
 from typing import Any, Callable, Mapping, Optional
@@ -28,6 +28,7 @@ from ..vllm.kv_handoff import (
 
 PLUGIN = "xinference_kv_handoff"
 GENERATION = "XINFERENCE_SGLANG_KV_GENERATION"
+SCALE_IN = "XINFERENCE_SGLANG_SCALE_IN"
 logger = logging.getLogger(__name__)
 
 
@@ -43,8 +44,9 @@ def guard_pages(page: int) -> int:
     return 1 + max(2, (256 + page - 1) // page)
 
 
-def usable_pages(size: int, page: int) -> int:
-    guard = guard_pages(page)
+def usable_pages(size: int, page: int, *, guard: Optional[int] = None) -> int:
+    if guard is None:
+        guard = guard_pages(page)
     count = size // page + 1 - 2 * guard
     # The initial engine warms up in the shared region. Give it at least
     # the same budget as a staging engine before opting into the layout.
@@ -88,8 +90,6 @@ def supported(model_path: str, config: Mapping[str, Any], version: str) -> bool:
         for k in ("gpu_id_step", "dcp_size", "attn_cp_size", "dp_size", "nnodes")
     ) or config.get("disaggregation_mode") not in (None, "null"):
         return False
-    if config.get("kv_cache_dtype", "auto") not in ("auto", "bf16", "bfloat16"):
-        return False
     if os.environ.get("SGLANG_UNIFIED_RADIX_TREE_CORE_BACKEND", "python") != "python":
         return False
     if any(
@@ -116,35 +116,113 @@ def supported(model_path: str, config: Mapping[str, Any], version: str) -> bool:
     limit = config.get("max_total_tokens")
     if any(v is not None and (type(v) is not int or v <= 0) for v in (page, limit)):
         return False
-    if page and limit and not usable_pages(limit, page):
-        return False
     try:
         spec = json.loads((Path(model_path) / "config.json").read_text())
     except (OSError, ValueError):
         return False
+    if not any(ep.name == PLUGIN for ep in entry_points(group="sglang.srt.plugins")):
+        return False
+    kind = spec.get("model_type")
+    arch = spec.get("architectures") or []
+    dtype = config.get("kv_cache_dtype", "auto")
+    # SRT 0.5.23 overrides the CUDA page size for V4.1 and DSA. For
+    # backend-selected sizes, even one-token pages must fit both guards.
+    if kind == "deepseek_v41":
+        page = 256
+    elif kind == "glm_moe_dsa":
+        kpool = spec.get("index_kpool", 1)
+        if type(kpool) is not int or kpool < 1:
+            return False
+        page = 64 * kpool
+    if limit and not usable_pages(limit, page or 1):
+        return False
+    if kind == "deepseek_v41" and "DeepseekV41ForCausalLM" in arch:
+        # SRT 0.5.23 rejects V4.1 pipeline parallelism before pool creation.
+        # Avoid starting the weight daemon for an impossible launch.
+        if pp != 1:
+            return False
+        text = spec.get("text_config") or spec
+        return dtype in ("auto", "fp8_e4m3") and all(
+            text.get(key)
+            for key in (
+                "compress_ratios",
+                "kv_source_layer_ids",
+                "index_source_layer_ids",
+                "index_topk",
+                "sliding_window",
+            )
+        )
+    glm = (
+        kind == "glm_moe_dsa"
+        and "GlmMoeDsaForCausalLM" in arch
+        and bool(spec.get("kv_lora_rank"))
+        and spec.get("index_head_dim") == 128
+        and bool(spec.get("index_topk"))
+    )
+    if dtype not in ("auto", "bf16", "bfloat16") and not (glm and dtype == "fp8_e4m3"):
+        return False
+    mla = (
+        (kind == "deepseek_v2" and "DeepseekV2ForCausalLM" in arch)
+        or (kind == "deepseek_v3" and "DeepseekV3ForCausalLM" in arch)
+    ) and not spec.get("index_topk")
     return (
-        spec.get("model_type") in ("llama", "qwen2", "qwen3")
+        (kind in ("llama", "qwen2", "qwen3") or glm or mla)
         and not (spec.get("quantization_config") or {}).get("kv_cache_quant_algo")
         and not spec.get("vision_config")
         and not spec.get("use_sliding_window")
         and all(t == "full_attention" for t in spec.get("layer_types") or ())
-        and any(ep.name == PLUGIN for ep in entry_points(group="sglang.srt.plugins"))
     )
 
 
 def register() -> None:
-    """Run only in a generation using IPC, never in the weight daemon."""
-    if not os.environ.get(GENERATION):
+    """Install rank control independently of the optional weight IPC pool."""
+    ipc = os.environ.get(GENERATION)
+    if not ipc and not os.environ.get(SCALE_IN):
         return
     from sglang.srt.plugins.hook_registry import HookRegistry, HookType
 
-    from . import kv_rank
+    from . import kv_layout, kv_rank
 
-    for name, hook in kv_rank.HOOKS.items():
-        HookRegistry.register("sglang.srt." + name, hook, HookType.AROUND)
+    for name, hook in {**kv_rank.HOOKS, **kv_layout.HOOKS}.items():
+        if ipc or hook is kv_rank._dispatch:
+            HookRegistry.register("sglang.srt." + name, hook, HookType.AROUND)
+
+
+@contextmanager
+def _rank_environment(model, generation=None):
+    # Only Python TreeCore exposes the radix nodes to the scheduler hook.
+    env = {"SGLANG_UNIFIED_RADIX_TREE_CORE_BACKEND": "python"}
+    if generation is not None:
+        env[GENERATION] = str(generation)
+    if hasattr(model, "_scale_in_directory"):
+        if not any(
+            ep.name == PLUGIN for ep in entry_points(group="sglang.srt.plugins")
+        ):
+            raise RuntimeError(
+                "SGLang Xavier scale-in requires the Xinference KV plugin"
+            )
+        env[SCALE_IN] = str(model._scale_in_directory)
+    plugins = os.environ.get("SGLANG_PLUGINS")
+    if plugins and PLUGIN not in plugins.split(","):
+        env["SGLANG_PLUGINS"] = plugins + "," + PLUGIN
+    saved = {name: os.environ.get(name) for name in env}
+    try:
+        os.environ.update(env)
+        yield
+    finally:
+        for name, value in saved.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
 
 
 def start_runtime(model: Any, launch: Any) -> Any:
+    if hasattr(model, "_scale_in_directory") and not getattr(
+        model, "_kv_handoff", False
+    ):
+        with _rank_environment(model):
+            return launch()
     config = model._model_config
     tp, pp = int(config["tp_size"]), int(config.get("pp_size", 1))
     model._device_count = tp * pp
@@ -215,12 +293,9 @@ def _launch(model, launch, path, slot, previous, tp, pp):
     (path / "slot").write_text(str(slot))
     if source:
         (path / "source").write_text(previous.name)
-    # SRT's Python TreeCore exposes the radix nodes and supports full-path
-    # pins. The Rust backend in 0.5.23 does not export node keys.
-    env = {"SGLANG_UNIFIED_RADIX_TREE_CORE_BACKEND": "python", GENERATION: str(path)}
-    plugins = os.environ.get("SGLANG_PLUGINS")
-    if plugins and PLUGIN not in plugins.split(","):
-        env["SGLANG_PLUGINS"] = plugins + "," + PLUGIN
+        # Older schedulers pin every imported edge. Only give a capable
+        # successor cached pages from its own writable admission budget.
+        (path / "writable_prefixes").touch()
     result = []
     errors = []
 
@@ -231,9 +306,7 @@ def _launch(model, launch, path, slot, previous, tp, pp):
             errors.append(exc)
 
     thread = threading.Thread(target=load)
-    saved = {name: os.environ.get(name) for name in env}
-    try:
-        os.environ.update(env)
+    with _rank_environment(model, path):
         thread.start()
         try:
             if model._kv_pool is not None:
@@ -244,12 +317,6 @@ def _launch(model, launch, path, slot, previous, tp, pp):
                 result[0].shutdown()
             raise
         thread.join()
-    finally:
-        for name, value in saved.items():
-            if value is None:
-                os.environ.pop(name, None)
-            else:
-                os.environ[name] = value
     if errors:
         raise errors[0]
     try:
@@ -271,6 +338,11 @@ def _launch(model, launch, path, slot, previous, tp, pp):
             model.__dict__.pop("_kv_handoff", None)
         else:
             validate_ranks(previous if source else path, path, tp, pp)
+            # Use the running pool's layout, including bounded replay where
+            # V4.1 has compression ratios but no paged SWA window.
+            model._kv_compression_ratios = json.loads(
+                (path / "0.ready").read_text()
+            ).get("ratios")
     except BaseException:
         result[0].shutdown()
         raise
@@ -299,25 +371,40 @@ def _send(model, operation: str, peer: Optional[str]) -> dict:
     """SRT dispatches set_internal_state on the scheduler thread of each rank."""
     import requests
 
-    path = model._kv_generation
+    scale_in = operation == "scale_in"
+    path = model._scale_in_directory if scale_in else model._kv_generation
+    stages = int(model._model_config.get("pp_size", 1))
+    ranks = model._model_config["tp_size"] * stages if scale_in else model._device_count
     key = uuid.uuid4().hex
-    write_record(path / key, [operation, peer])
+    command = path / key
     api_key = model._model_config.get("admin_api_key") or model._model_config.get(
         "api_key"
     )
     headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
-    replies = [path / f"{key}.{i}.result" for i in range(model._device_count)]
+    replies = [path / f"{key}.{i}.result" for i in range(ranks)]
     # Only stage zero answers HTTP. Each PP stage receives the command
     # serially and may need a full SRT watchdog interval to make progress.
     stage_timeout = float(model._model_config.get("watchdog_timeout") or 300)
-    stages = int(model._model_config.get("pp_size", 1))
-    deadline = time.monotonic() + stages * stage_timeout
+    budget = stages * stage_timeout
+    if scale_in:
+        # Leave time for cleanup within the supervisor's 125-second drain RPC.
+        budget = min(budget, 115)
+    start = time.monotonic()
+    deadline = start + budget
+    if scale_in:
+        # All ranks run on this Worker. Queueing in SRT consumes the same
+        # monotonic budget as the snapshot and storage calls.
+        write_record(command, [operation, peer, min(start + 90, deadline)])
+    else:
+        write_record(command, [operation, peer])
     try:
         response = requests.post(
             model._engine.url + "/set_internal_state",
             headers=headers,
             json={"server_args": {f"{PLUGIN}_{key}": 1}},
-            timeout=stage_timeout,
+            # Stage zero can spend the shared snapshot budget in preserve()
+            # before answering HTTP, even with a shorter per-stage watchdog.
+            timeout=budget if scale_in else stage_timeout,
         )
         response.raise_for_status()
         while not all(p.exists() for p in replies):
@@ -328,6 +415,13 @@ def _send(model, operation: str, peer: Optional[str]) -> dict:
         for rank, r in enumerate(results):
             if "error" in r:
                 raise RuntimeError(f"SGLang KV rank {rank}: {r['error']}")
+        if scale_in:
+            if not results or any(
+                "digest" not in r or "blocks" not in r or r != results[0]
+                for r in results
+            ):
+                raise RuntimeError("SGLang TP/PP ranks disagree on the KV handoff")
+            return results[0]
         if operation == "reclaim":
             # A failed lend may have reached only some ranks. Already
             # reclaimed ranks return an empty result on retry.
@@ -357,7 +451,16 @@ def _send(model, operation: str, peer: Optional[str]) -> dict:
                 )
         return dict(blocks=results[0]["blocks"], digest=[r["digest"] for r in results])
     finally:
-        (path / key).unlink(missing_ok=True)
+        if scale_in:
+            import fcntl
+
+            # Losing the HTTP response does not stop a scheduler. Revoke
+            # queued work and wait for active ranks to leave preserve().
+            with command.open() as marker:
+                command.unlink()
+                fcntl.flock(marker, fcntl.LOCK_EX)
+        else:
+            command.unlink(missing_ok=True)
         for reply in replies:
             reply.unlink(missing_ok=True)
 

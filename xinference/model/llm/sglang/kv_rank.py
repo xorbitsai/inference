@@ -1,6 +1,6 @@
 # Copyright 2022-2026 Xinference Holdings Pte. Ltd
 # Licensed under the Apache License, Version 2.0.
-"""SGLang 0.5.23 dense KV layout, page ownership and radix tree transfer.
+"""SGLang 0.5.23 KV layout, page ownership and radix tree transfer.
 
 Each scheduler holds a rank-local writer lease for its entire process life.
 The two generations address the same physical pages at different offsets so
@@ -14,10 +14,11 @@ import os
 import time
 import uuid
 from array import array
+from dataclasses import replace
 from pathlib import Path
 
 from ..vllm.kv_handoff import read_slot, write_record, writer_lease
-from .kv_handoff import GENERATION, PLUGIN, guard_pages, usable_pages
+from .kv_handoff import GENERATION, PLUGIN, SCALE_IN, guard_pages, usable_pages
 
 
 class UnsupportedLayout(ValueError):
@@ -45,20 +46,24 @@ def _budget(original, engine, *args, **kwargs):
 
 
 class Rank:
-    def __init__(self, path: Path, size: int, page: int):
+    def __init__(self, path: Path, size: int, page: int, *, paged_swa: bool = False):
         self.path = path
         self.slot = read_slot(path)
         self.staging = (path / "source").is_file()
         self.page = page
-        self.guard = guard_pages(page)
+        # SWAPrefillBudget rounds even a one-token health probe up to
+        # a page, adds another page, then tests strict inequality.
+        self.guard = max(guard_pages(page), 4 if paged_swa else 0)
         self.first = (2 - self.slot) * self.guard
-        self.count = usable_pages(size, page)
+        self.count = usable_pages(size, page, guard=self.guard)
         if size % page or not self.count:
             raise UnsupportedLayout("Insufficient SGLang KV pages for private warmup")
         self.peer = None
         self.pins: list[int] = []
         self.held = None
         self.initialized = False
+        self.window: Rank | None = None
+        self.window_pins: list[tuple] = []
 
     def reset(self, allocator):
         import torch
@@ -71,14 +76,38 @@ class Rank:
         )
         self.initialized = True
 
-    def capacity(self, scheduler):
+    def tokens(self):
         pages = self.guard - 1 if self.staging else self.count
         if self.held is not None:
             pages -= self.held.numel()
-        # Reserved pages are outside the set this scheduler must account for.
-        scheduler.invariant_checker.max_total_num_tokens = pages * self.page
+        return pages * self.page
 
-    def snapshot(self, core):
+    def capacity(self, scheduler):
+        # Reserved pages are outside the set this scheduler must account for.
+        checker = scheduler.invariant_checker
+        full = self.tokens()
+        checker.max_total_num_tokens = full
+        if self.window is None:
+            return
+
+        # Refresh both frozen snapshots without changing admission limits.
+        swa = self.window.tokens()
+        observer = replace(
+            scheduler.pool_stats_observer,
+            max_total_num_tokens=full,
+            full_tokens_per_layer=full,
+            swa_tokens_per_layer=swa,
+        )
+        scheduler.full_tokens_per_layer = checker.full_tokens_per_layer = full
+        scheduler.swa_tokens_per_layer = checker.swa_tokens_per_layer = swa
+        scheduler.pool_stats_observer = checker.pool_stats_observer = observer
+        scheduler.load_inquirer = replace(
+            scheduler.load_inquirer,
+            pool_stats_observer=observer,
+            max_total_num_tokens=full,
+        )
+
+    def snapshot(self, core, *, pin=True, window_nodes=None):
         import torch
         from sglang.srt.mem_cache.unified_cache.component_type import ComponentType
 
@@ -101,6 +130,8 @@ class Rank:
                 raise ValueError("Unsupported or incomplete SGLang radix page")
             values.append(value)
             nodes.append(node.id)
+            if window_nodes is not None:
+                window_nodes.append(node)
             index = len(entries)
             entries.append(
                 [
@@ -130,9 +161,10 @@ class Rank:
             pos = end
         # A leaf pin protects its entire path, even if a later request
         # splits one of the pinned edges.
-        for index in leaves(entries):
-            core.inc_full_pin(nodes[index])
-            self.pins.append(nodes[index])
+        if pin:
+            for index in leaves(entries):
+                core.inc_full_pin(nodes[index])
+                self.pins.append(nodes[index])
         return entries
 
     def lend(self, scheduler, peer):
@@ -146,9 +178,10 @@ class Rank:
             target
         ) == self.slot:
             raise ValueError("Incorrect KV target")
-        allocator = scheduler.token_to_kv_pool_allocator
+        pool = scheduler.token_to_kv_pool_allocator
+        allocator = pool.full_attn_allocator if self.window else pool
         tree = scheduler.tree_cache
-        if allocator.free_group is not None:
+        if pool.free_group is not None:
             raise RuntimeError("SGLang KV release is still in progress")
         # SRT requires input + output + one page < available + evictable.
         # Input + output is capped at max_req_len - 1. Reserve that budget
@@ -156,31 +189,63 @@ class Rank:
         # can still be retracted and recomputed by SRT during overlap.
         minimum = (scheduler.max_req_len + self.page - 1) // self.page + 1
         deficit = 2 * minimum * self.page - allocator.available_size()
+        before = []
         if deficit > 0:
             if tree.evictable_size() < deficit:
                 raise ValueError("Insufficient free SGLang KV pages for live handoff")
-            # Reclaim returns capacity if handoff fails. Evicted prefixes
-            # are ordinary cache misses because the peer can reuse their pages.
+            # Eviction returns page IDs, leaving the bytes intact until the
+            # next write. The scheduler cannot admit another request here.
+            if self.window is None and (target / "writable_prefixes").is_file():
+                before = self.snapshot(tree.tree_core, pin=False)
             tree.evict(EvictParams(num_tokens=deficit))
-        count = allocator.available_size() // self.page // 2
-        if count < minimum:
+        window_nodes = None
+        if self.window:
+            from .kv_window import prepare
+
+            prepare(scheduler, self.page)
+            window_nodes = []
+        available = allocator.available_size() // self.page
+        if available < 2 * minimum:
             raise ValueError("SGLang KV eviction did not release enough pages")
         self.peer = peer
+        entries = self.snapshot(tree.tree_core, window_nodes=window_nodes)
+        shared = len(entries)
+        count = available if before else available // 2
         tokens = allocator.alloc(count * self.page)
         if tokens is None:
             raise RuntimeError("Failed to reserve SGLang KV pages")
         self.held = tokens[:: self.page] // self.page
-        self.capacity(scheduler)
-        entries = self.snapshot(tree.tree_core)
-        torch.cuda.synchronize()
+        free = (self.held - self.first).tolist()
+        if before:
+            # Until partitioning succeeds reclaim() owns the whole allocation.
+            free, keep = recover_prefixes(before, entries, free, minimum, self.page)
+            keep_ids = torch.tensor(keep, device=allocator.device, dtype=torch.int64)
+            held = (
+                torch.tensor(
+                    free + [p for e in entries[shared:] for p in e[4]],
+                    device=allocator.device,
+                    dtype=torch.int64,
+                )
+                + self.first
+            )
+            allocator.free_page_ids(keep_ids + self.first)
+            self.held = held
         offer = {
             "entries": entries,
-            "free": (self.held - self.first).tolist(),
+            "free": free,
             "count": self.count,
             "page": self.page,
         }
+        if shared != len(entries):
+            offer["shared"] = shared
+        if self.window:
+            from .kv_window import lend
+
+            offer["window"] = lend(self, scheduler, window_nodes)
+        self.capacity(scheduler)
+        torch.cuda.synchronize()
         blocks = validate_offer(offer, self.count, self.page)
-        if tree.protected_size() != blocks * self.page:
+        if tree.protected_size() != sum(len(e[1]) for e in entries[:shared]):
             raise RuntimeError("SGLang failed to pin all source KV pages")
         data = json.dumps(offer, separators=(",", ":")).encode()
         manifest = target / f"{_rank()[2]}.offer"
@@ -200,11 +265,22 @@ class Rank:
         offer = json.loads(data)
         manifest.unlink()
         blocks = validate_offer(offer, self.count, self.page)
+        if ("window" in offer) != bool(self.window):
+            raise ValueError("Incompatible SGLang window layout")
+        if "shared" in offer:
+            writable_pages = sum(len(e[4]) for e in offer["entries"][offer["shared"] :])
+            if (
+                len(offer["free"]) + writable_pages - 1
+            ) * self.page < scheduler.max_req_len:
+                raise ValueError(
+                    "Insufficient writable SGLang KV pages on the replacement"
+                )
         if not scheduler.flush_cache(empty_cache=False):
             raise RuntimeError("Replacement SGLang engine is not idle")
         tree = scheduler.tree_cache
         core = tree.tree_core
-        allocator = scheduler.token_to_kv_pool_allocator
+        pool = scheduler.token_to_kv_pool_allocator
+        allocator = pool.full_attn_allocator if self.window else pool
         device = allocator.device
         # Withhold everything the source may still write, even if a source
         # request completes while this tree is being reconstructed.
@@ -222,7 +298,6 @@ class Rank:
             torch.tensor(offer["free"], device=device, dtype=torch.int64) + self.first
         )
         self.staging = False
-        self.capacity(scheduler)
         # The snapshot is a preorder of complete, disjoint edges. Use the
         # same dense node commit as SRT 0.5.23's _insert_commit_step, once per
         # edge. A normal insert from the root replays the shared prefix for
@@ -245,14 +320,24 @@ class Rank:
             )
             nodes.append(node)
             offset = end
-        for i in leaves(entries):
+        shared = entries[: offer.get("shared", len(entries))]
+        for i in leaves(shared):
             core.inc_full_pin(nodes[i].id)
             self.pins.append(nodes[i].id)
+        if self.window:
+            from .kv_window import accept
+
+            accept(self, scheduler, offer["window"], nodes)
+        self.capacity(scheduler)
         if (
-            tree.protected_size() != blocks * self.page
+            tree.protected_size() != sum(len(e[1]) for e in shared)
             or allocator.available_size() != len(offer["free"]) * self.page
         ):
             raise RuntimeError("SGLang KV import changed page ownership")
+        if len(shared) != len(entries):
+            writable = sum(len(e[1]) for e in entries[len(shared) :])
+            if tree.evictable_size() != writable:
+                raise RuntimeError("SGLang failed to restore evictable prefixes")
         torch.cuda.synchronize()
         return dict(blocks=blocks, digest=hashlib.sha256(data).hexdigest())
 
@@ -261,15 +346,53 @@ class Rank:
             return {}
         if peer and peer != self.peer:
             raise ValueError("Cannot reclaim pages from a different generation")
+        allocator = scheduler.token_to_kv_pool_allocator
+        if self.window:
+            from .kv_window import reclaim
+
+            reclaim(self, scheduler)
+            allocator = allocator.full_attn_allocator
         while self.pins:
             scheduler.tree_cache.tree_core.dec_full_pin(self.pins[-1])
             self.pins.pop()
         if self.held is not None:
-            scheduler.token_to_kv_pool_allocator.free_page_ids(self.held)
+            allocator.free_page_ids(self.held)
             self.held = None
         retired, self.peer = self.peer, None
         self.capacity(scheduler)
         return {"peer": retired}
+
+
+def recover_prefixes(before, entries, free, minimum, page):
+    """Keep complete evicted paths exclusively writable by the successor."""
+    # Match by physical page, never by token alone. Keep at least a full
+    # admission window for the source even if eviction removed a long edge.
+    remaining = set(free)
+    budget = len(free) - minimum
+    shared = {e[4][0]: i for i, e in enumerate(entries)}
+    parents = {-1: -1}
+    for i, (parent, tokens, extra, salt, pages) in enumerate(before):
+        if parent not in parents:
+            continue
+        if pages[0] in shared:
+            index = shared[pages[0]]
+            if entries[index] == [parents[parent], tokens, extra, salt, pages]:
+                parents[i] = index
+            continue
+        if not budget or not remaining.issuperset(pages):
+            continue
+        selected = pages[:budget]
+        if len(selected) == len(pages):
+            parents[i] = len(entries)
+        entries.append(
+            [parents[parent], tokens[: len(selected) * page], extra, salt, selected]
+        )
+        remaining.difference_update(selected)
+        budget -= len(selected)
+    unused = [p for p in free if p in remaining]
+    # Split any surplus as usual when there are few recoverable pages.
+    reserve = min(len(unused), len(free) - len(free) // 2)
+    return unused[reserve:], unused[:reserve]
 
 
 def leaves(entries):
@@ -277,7 +400,7 @@ def leaves(entries):
     return (i for i in range(len(entries)) if i not in parents)
 
 
-def offer_layout(path: Path, digest: str) -> tuple[int, int, set[bytes]]:
+def offer_layout(path: Path, digest: str) -> tuple:
     """Compare scheduler-visible prefixes without requiring identical page IDs."""
     data = path.read_bytes()
     if hashlib.sha256(data).hexdigest() != digest:
@@ -294,15 +417,38 @@ def offer_layout(path: Path, digest: str) -> tuple[int, int, set[bytes]]:
             key = paths[parent].copy()
         key.update(array("q", tokens))
         paths.append(key)
+    window = offer.get("window")
+    if window is not None:
+        # A missing SWA window can shorten the prefix even with identical
+        # full KV. Require agreement on each live span, ignoring local IDs.
+        window = (
+            window["count"],
+            len(window["free"]),
+            {
+                (paths[i].digest(), len(edge))
+                for i, edge in enumerate(window["pages"])
+                if edge
+            },
+        )
     return (
         offer["page"],
         len(offer["free"]),
         {paths[i].digest() for i in leaves(entries)},
+        {paths[i].digest() for i in leaves(entries[: offer.get("shared")])},
+        window,
     )
 
 
 def validate_offer(offer, count, page):
-    if offer["count"] != count or offer["page"] != page or not offer["free"]:
+    entries = offer["entries"]
+    shared = offer.get("shared", len(entries))
+    if (
+        offer["count"] != count
+        or offer["page"] != page
+        or type(shared) is not int
+        or not 0 <= shared <= len(entries)
+        or (not offer["free"] and shared == len(entries))
+    ):
         raise ValueError("Incompatible SGLang KV geometry")
     ids = list(offer["free"])
     children = set()
@@ -323,12 +469,50 @@ def validate_offer(offer, count, page):
     return len(ids) - len(offer["free"])
 
 
-def _buffers(original, pool):
+def _map_pool(state, rank, layout, size, device):
     import fcntl
 
-    import torch
-
     from ..xavier.backends.torch.cuda_ipc import import_caches
+
+    path = state.path
+    if state.staging:
+        previous = path.parent / uuid.UUID(hex=(path / "source").read_text()).hex
+        if json.loads((previous / f"{rank}.ready").read_text()) != layout:
+            raise ValueError(f"SGLang KV layout changed on rank {rank}")
+    else:
+        write_record(path / f"{rank}.bytes", size)
+        deadline = time.monotonic() + 180
+        while not (path / "pool_ready").exists():
+            if (path / "unsupported").exists():
+                return None
+            if time.monotonic() > deadline or (path / "allocation_failed").exists():
+                raise RuntimeError("Cannot allocate shared SGLang KV pool")
+            time.sleep(0.02)
+    state.lease = (path.parent / f"{rank}.ipc").open("rb")
+    fcntl.flock(state.lease, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    state.writer = writer_lease(path.parent, state.slot, rank)
+    if (
+        not path.is_dir()
+        or (path / "revoked").exists()
+        or int.from_bytes(state.lease.read(8), "little") != size
+    ):
+        raise RuntimeError("Invalid SGLang KV pool lease")
+    desc = dict(
+        handle=state.lease.read(),
+        offset=0,
+        shape=[size],
+        dtype="uint8",
+        allocation_bytes=size,
+    )
+    tensors, state.imports = import_caches({"kv": desc}, device)
+    raw = tensors["kv"]
+    if raw.data_ptr() != int(state.imports[0]):
+        raise RuntimeError("Expected a direct CUDA IPC view")
+    return raw
+
+
+def _buffers(original, pool):
+    import torch
 
     path = Path(os.environ[GENERATION])
     stage, shard, rank = _rank()
@@ -362,39 +546,9 @@ def _buffers(original, pool):
         dtype=str(pool.dtype),
         device=str(torch.cuda.get_device_properties(device).uuid),
     )
-    if state.staging:
-        previous = path.parent / uuid.UUID(hex=(path / "source").read_text()).hex
-        if json.loads((previous / f"{rank}.ready").read_text()) != layout:
-            raise ValueError(f"SGLang KV layout changed on rank {rank}")
-    else:
-        write_record(path / f"{rank}.bytes", size)
-        deadline = time.monotonic() + 180
-        while not (path / "pool_ready").exists():
-            if (path / "unsupported").exists():
-                return original(pool)
-            if time.monotonic() > deadline or (path / "allocation_failed").exists():
-                raise RuntimeError("Cannot allocate shared SGLang KV pool")
-            time.sleep(0.02)
-    state.lease = (path.parent / f"{rank}.ipc").open("rb")
-    fcntl.flock(state.lease, fcntl.LOCK_SH | fcntl.LOCK_NB)
-    state.writer = writer_lease(path.parent, state.slot, rank)
-    if (
-        not path.is_dir()
-        or (path / "revoked").exists()
-        or int.from_bytes(state.lease.read(8), "little") != size
-    ):
-        raise RuntimeError("Invalid SGLang KV pool lease")
-    desc = dict(
-        handle=state.lease.read(),
-        offset=0,
-        shape=[size],
-        dtype="uint8",
-        allocation_bytes=size,
-    )
-    tensors, state.imports = import_caches({"kv": desc}, device)
-    raw = tensors["kv"]
-    if raw.data_ptr() != int(state.imports[0]):
-        raise RuntimeError("Expected a direct CUDA IPC view")
+    raw = _map_pool(state, rank, layout, size, device)
+    if raw is None:
+        return original(pool)
     # Offset both halves together to preserve the native K/V page stride.
     view = raw.view(pool.store_dtype).view(
         pool.layer_num, stride, pool.head_num, pool.head_dim
@@ -413,7 +567,11 @@ def _clear(original, allocator):
         raise RuntimeError("Cannot clear a leased SGLang KV pool")
     original(allocator)
     if state:
-        state.reset(allocator)
+        if state.window:
+            state.reset(allocator.full_attn_allocator)
+            state.window.reset(allocator.swa_attn_allocator)
+        else:
+            state.reset(allocator)
 
 
 def _allocator(original, configurator, *args, **kwargs):
@@ -468,26 +626,42 @@ def _dispatch(original, scheduler, recv_req):
     field = next(iter(recv_req.server_args))
     if not field.startswith(PLUGIN + "_"):
         return original(scheduler, recv_req)
-    state = _state(scheduler)
-    if state is None:
-        return original(scheduler, recv_req)
     rank = _rank()[2]
     try:
         key = uuid.UUID(hex=field[len(PLUGIN) + 1 :]).hex
     except ValueError:
         return SetInternalStateReqOutput(updated=False)
-    command = state.path / key
-    if not command.is_file():
-        return SetInternalStateReqOutput(updated=False)
+    directory = os.environ.get(SCALE_IN)
+    command = Path(directory) / key if directory else None
+    scale_in = command is not None and command.is_file()
+    if not scale_in:
+        state = _state(scheduler)
+        if state is None:
+            return original(scheduler, recv_req)
+        command = state.path / key
+        if not command.is_file():
+            return SetInternalStateReqOutput(updated=False)
     try:
-        op, peer = json.loads(command.read_text())
-        action = {"lend": state.lend, "accept": state.accept, "reclaim": state.reclaim}[
-            op
-        ]
-        result = action(scheduler, peer)
+        if scale_in:
+            import fcntl
+
+            from .xavier.scale_in import preserve
+
+            with command.open() as marker:
+                fcntl.flock(marker, fcntl.LOCK_SH)
+                _, lease, deadline = json.load(marker)
+                result = preserve(scheduler, lease, deadline, command)
+        else:
+            op, peer = json.loads(command.read_text())
+            action = {
+                "lend": state.lend,
+                "accept": state.accept,
+                "reclaim": state.reclaim,
+            }[op]
+            result = action(scheduler, peer)
     except Exception as exc:
         result = {"error": str(exc) or type(exc).__name__}
-    reply = state.path / f"{key}.{rank}.result"
+    reply = command.parent / f"{key}.{rank}.result"
     write_record(reply, result)
     if not command.exists():
         # A genuine watchdog expiry cancels commands still in transit.
@@ -501,8 +675,10 @@ HOOKS = {
     "mem_cache.memory_pool.MHATokenToKVPool._create_buffers_normal": _buffers,
     "mem_cache.allocator.token.TokenToKVPoolAllocator.clear": _clear,
     "mem_cache.allocator.paged.PagedTokenToKVPoolAllocator.clear": _clear,
+    "mem_cache.allocator.swa.SWATokenToKVPoolAllocator.clear": _clear,
     "managers.tp_worker.TpModelWorker.get_worker_info": _worker_info,
-    "managers.scheduler.Scheduler.init_invariant_checker": _init,
+    # The load inquirer captures the startup limit after the checker is built.
+    "managers.scheduler.Scheduler.init_load_inquirer": _init,
     "managers.scheduler.Scheduler.set_internal_state": _dispatch,
     "managers.scheduler.Scheduler.flush_cache": _flush,
 }

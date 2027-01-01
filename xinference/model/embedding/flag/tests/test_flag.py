@@ -112,6 +112,47 @@ async def test_embedding_model_with_flag(tmp_path):
         assert [len(row["embedding"]) for row in dense["data"]] == [384] * count
 
 
+def test_flag_encodes_up_to_model_max_tokens(tmp_path):
+    from tokenizers import Tokenizer, models, pre_tokenizers
+    from transformers import BertConfig, BertModel, PreTrainedTokenizerFast
+
+    vocab = {"[PAD]": 0, "[UNK]": 1, "alpha": 2, "beta": 3}
+    tokenizer = Tokenizer(models.WordLevel(vocab, unk_token="[UNK]"))
+    tokenizer.pre_tokenizer = pre_tokenizers.Whitespace()
+    PreTrainedTokenizerFast(
+        tokenizer_object=tokenizer, unk_token="[UNK]", pad_token="[PAD]"
+    ).save_pretrained(tmp_path)
+    config = BertConfig(
+        vocab_size=len(vocab),
+        hidden_size=8,
+        num_hidden_layers=1,
+        num_attention_heads=2,
+        intermediate_size=8,
+        max_position_embeddings=1024,
+    )
+    BertModel(config).save_pretrained(tmp_path)
+
+    model = create_embedding_model_instance(
+        "mock", "bge-m3", "flag", model_path=str(tmp_path), device="cpu"
+    )
+    model.load()
+
+    seen = []
+    hook = model._model.model.register_forward_pre_hook(
+        lambda _module, args: seen.append(args[0]["input_ids"].shape[-1])
+    )
+    try:
+        # Longer than FlagEmbedding's 512-token default, within bge-m3's 8192.
+        text = " ".join(["alpha"] * 600 + ["beta"] * 200)
+        result = model._create_embedding([text])
+    finally:
+        hook.remove()
+
+    assert len(result["data"]) == 1
+    assert model._model.passage_max_length == model.model_family.max_tokens
+    assert seen and set(seen) == {800}
+
+
 class _FakeBGEM3:
     def __init__(self):
         self.batches = []

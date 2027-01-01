@@ -16,7 +16,9 @@ from xinference.core.supervisor import SupervisorActor, WorkerStatus
 
 class DummySupervisor:
     control_address = SupervisorActor.control_address
+    _iter_worker_devices = SupervisorActor._iter_worker_devices
     get_cluster_device_info = SupervisorActor.get_cluster_device_info
+    get_devices_count = SupervisorActor.get_devices_count
     _list_token_router_cluster_info = SupervisorActor._list_token_router_cluster_info
     _with_token_router_status = SupervisorActor._with_token_router_status
     list_virtual_models = SupervisorActor.list_virtual_models
@@ -32,12 +34,17 @@ class DummySupervisor:
         worker_metadata=None,
     ):
         self.address = address
+        self._worker_address_to_worker = dict.fromkeys(worker_status)
+        self._extension_worker_resources = {}
         self._worker_status = worker_status
         self._worker_metadata = worker_metadata or {}
         self._token_router_store = FakeRouterStore(router_configs or [])
         self._token_router_registry = FakeRouterRegistry(router_instances or {})
         self._token_router_orchestration = FakeRouterOrchestration(router_nodes or [])
         self._token_router_runtime_cursors = {}
+
+    def _has_inprocess_worker(self):
+        return False
 
 
 class FakeRouterStore:
@@ -502,6 +509,75 @@ async def test_supervisor_cluster_device_info_includes_worker_software_versions(
 
 
 @pytest.mark.asyncio
+async def test_get_devices_count_uses_local_gpu_count_before_registration(monkeypatch):
+    monkeypatch.setattr(device_utils, "gpu_count", lambda: 3)
+    supervisor = DummySupervisor("127.0.0.1:9999", {})
+
+    assert await supervisor.get_devices_count() == 3
+
+
+@pytest.mark.asyncio
+async def test_registered_worker_visible_without_health_reports(monkeypatch):
+    monkeypatch.setattr(device_utils, "gpu_count", lambda: 0)
+    address = "10.0.0.1:9001"
+    supervisor = DummySupervisor("10.0.0.1:9000", {})
+    supervisor._worker_address_to_worker[address] = object()
+    supervisor._extension_worker_resources[address] = {"gpu_devices": [1, 3]}
+
+    compact = await supervisor.get_cluster_device_info()
+    assert compact[1:] == [
+        {
+            "node_type": "Worker",
+            "ip_address": address,
+            "gpu_count": 2,
+            "gpu_vram_total": 0,
+        }
+    ]
+    detailed = await supervisor.get_cluster_device_info(detailed=True)
+    worker = detailed[1]
+    assert worker["ip_address"] == address
+    assert worker["gpu_count"] == 2
+    assert worker["gpus"] == []
+    assert worker["gpu_vram_total"] == 0
+    assert worker["gpu_vram_available"] == 0
+    assert worker["gpu_utilization"] is None
+    assert worker["cpu_count"] is None
+    assert worker["cpu_available"] is None
+    assert worker["mem_used"] is None
+    assert worker["mem_total"] is None
+    assert worker["mem_available"] is None
+    assert await supervisor.get_devices_count() == 2
+    assert supervisor._worker_status == {}
+
+
+@pytest.mark.asyncio
+async def test_cluster_devices_use_only_registered_workers_and_prefer_live_status():
+    supervisor = DummySupervisor(
+        "supervisor",
+        {
+            "reporting": WorkerStatus(0, 3, _build_worker_status(gpu_utils=[40])),
+            "heartbeat-only": WorkerStatus(0, 3, {}),
+            "removed": WorkerStatus(0, 3, _build_worker_status(gpu_utils=[1, 2, 3])),
+        },
+    )
+    del supervisor._worker_address_to_worker["removed"]
+    supervisor._worker_address_to_worker["legacy"] = object()
+    supervisor._extension_worker_resources = {
+        "reporting": {"gpu_devices": [0, 1, 2, 3]},
+        "heartbeat-only": {"gpu_devices": [0, 1]},
+    }
+
+    nodes = await supervisor.get_cluster_device_info(detailed=True)
+    assert [(node["ip_address"], node["gpu_count"]) for node in nodes[1:]] == [
+        ("reporting", 1),
+        ("heartbeat-only", 2),
+        ("legacy", 0),
+    ]
+    assert nodes[1]["gpu_utilization"] == 40
+    assert await supervisor.get_devices_count() == 2
+
+
+@pytest.mark.asyncio
 async def test_supervisor_cluster_device_info_missing_cpu_key_with_gpus():
     supervisor = DummySupervisor(
         "127.0.0.1:9999",
@@ -720,6 +796,68 @@ async def test_token_router_feature_disabled_hides_cluster_and_virtual_models(
     assert virtual_models == {}
     assert resolution["available"] is False
     assert resolution["error_code"] == "TOKEN_ROUTER_DISABLED"
+
+
+@pytest.mark.asyncio
+async def test_xl_prefill_metrics_snapshot_starts_at_zero_and_drops_stale_pairs(
+    monkeypatch,
+):
+    from unittest.mock import AsyncMock
+
+    from xinference.core import metrics
+
+    pair = SupervisorActor._build_replica_info(2)
+    supervisor = SimpleNamespace(
+        control_address="local",
+        _expire_worker_model_gpu_memory=lambda: None,
+        _uptime=None,
+        _worker_status={},
+        _worker_address_to_worker={},
+        _worker_model_gpu_memory={},
+        _unexpected_down_replicas={},
+        _model_uid_to_replica_info={"m": pair},
+        _token_router_orchestration=SimpleNamespace(
+            list_nodes=lambda **kwargs: [],
+            list_assignments=list,
+            list_tokenizer_asset_bindings=list,
+        ),
+        _token_router_store=FakeRouterStore([]),
+        _token_router_registry=FakeRouterRegistry({}),
+    )
+    guard = SimpleNamespace(get_instance_info=AsyncMock(return_value=[]))
+    monkeypatch.setattr(
+        supervisor_module.xo, "actor_ref", AsyncMock(return_value=guard)
+    )
+    models = {"m": {"model_name": "demo", "model_type": "LLM", "model_engine": "vLLM"}}
+    gauge = metrics.xl_prefill_routing_events
+    labels = {"model_uid": "m", "model_name": "demo", "event": "initial_redirect"}
+    snapshot = await SupervisorActor.get_cluster_metrics_data(supervisor)
+    pair.large_prefill_events["initial_redirect"] += 1
+    metrics.update_cluster_metrics(snapshot, models)
+    for event in ("initial_redirect", "probe_error", "probe_full", "probe_available"):
+        assert gauge.get({**labels, "event": event}) == 0
+    metrics.update_cluster_metrics(
+        await SupervisorActor.get_cluster_metrics_data(supervisor), models
+    )
+    assert gauge.get(labels) == 1
+    for spec in (
+        {"model_type": "embedding", "model_engine": "vLLM"},
+        {"model_type": "audio"},
+        {"model_type": "LLM"},
+        {"model_type": "LLM", "model_engine": "SGLang"},
+    ):
+        metrics.update_cluster_metrics(snapshot, {"m": {"model_name": "demo", **spec}})
+        with pytest.raises(KeyError):
+            gauge.get(labels)
+    metrics.update_cluster_metrics(snapshot, models)
+    assert gauge.get(labels) == 0
+    pair.active_replica_ids.pop()
+    metrics.update_cluster_metrics(
+        await SupervisorActor.get_cluster_metrics_data(supervisor), models
+    )
+    with pytest.raises(KeyError):
+        gauge.get(labels)
+    metrics.update_cluster_metrics({}, {})
 
 
 def test_models_loaded_total_drops_a_type_with_no_loaded_models():

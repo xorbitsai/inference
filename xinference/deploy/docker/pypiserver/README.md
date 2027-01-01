@@ -21,10 +21,6 @@ remote references before attempting egress. Preinstall those exact source
 revisions in a custom runtime image when the corresponding model is needed
 air-gapped.
 
-For MiniCPM5-15B-A2.5B, the bundled mirror supports the Transformers recipe.
-Its vLLM recipe needs the CUDA 13.2 nightly wheel page, and its SGLang recipe
-needs a GitHub source ZIP. Both recipes require online virtualenv installation.
-
 ## How the build works
 
 1. **`generate_package_lists.py`** loads `ENGINE_VIRTUALENV_PACKAGES` and the
@@ -79,6 +75,11 @@ needs a GitHub source ZIP. Both recipes require online virtualenv installation.
    in total. Persistent hash mismatches fail the build. Source archive fallbacks
    preserve requested extras when fetching the built wheel's dependencies,
    including when the same base wheel is already in the mirror.
+   For Linux arm64, the mirror builds `minicpmo-utils` 1.0.5 and 1.0.6
+   from their source releases with a `+xinference.1` local version suffix
+   when selected. These builds use `decord2==3.4.0` for the `decord` module
+   on Linux arm64 because `decord==0.6.0` only ships Linux x86-64 wheels.
+   The MiniCPM-o `[all]` extra still includes the speech dependencies.
 3. **`selfcheck.py`** (a dedicated build stage) re-resolves every
    shared runtime constraint, index-compatible engine set, pin and direct wheel
    against the baked mirror alone (`--disable-fallback`). The selfcheck server

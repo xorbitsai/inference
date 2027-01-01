@@ -183,3 +183,53 @@ it('restores an explicit saved precision without moving it into advanced paramet
   await choose('Engine default (BF16)');
   assert.equal(transformFormToFetch(form.getFieldsValue()).runtime_precision, 'auto');
 });
+
+it('keeps underscores in copied options that the CLI forwards by name', () => {
+  const command = generateCommandLineStatement({
+    n_gpu_layers: 20,
+    request_limits: 4,
+    gguf_quantization: 'Q4_0',
+    gguf_model_path: '/models/transformer.gguf',
+    cpu_offload: false,
+    enable_mtp: true,
+    num_speculative_tokens: 2,
+    draft_quantization: 'Q8_0',
+    multimodal_projector: 'mmproj-F16.gguf',
+  });
+  assert.equal(
+    command,
+    'xinference launch --n_gpu_layers 20 --request_limits 4 --gguf_quantization Q4_0' +
+      ' --gguf_model_path /models/transformer.gguf --cpu_offload false --enable_mtp true' +
+      ' --num_speculative_tokens 2 --draft_quantization Q8_0 --multimodal_projector mmproj-F16.gguf'
+  );
+  // Commands copied from earlier versions have dashes and must still paste.
+  const dashed = command.replace(/--\w+/g, (flag) => flag.replace(/_/g, '-'));
+  assert.deepEqual(parseXinferenceCommand(dashed), parseXinferenceCommand(command));
+});
+
+it('copies the CPU choice instead of leaving out --n-gpu', () => {
+  const payload = transformFormToFetch({ model_type: ModelType.LLM, n_gpu: 'CPU' });
+  assert.equal(
+    generateCommandLineStatement(payload),
+    'xinference launch --model-type LLM --n-gpu none'
+  );
+  // The CLI rejects --n-gpu together with --replica-config.
+  const placed = transformFormToFetch({
+    n_gpu: 'CPU',
+    replica_placement_mode: 'custom',
+    replica_config: [{ worker_ip: 'worker:9978', gpu_idx: '0' }],
+  });
+  assert.ok(!generateCommandLineStatement(placed).includes('--n-gpu'));
+});
+
+it('restores the CPU choice from a pasted --n-gpu none', () => {
+  for (const value of ['none', 'None']) {
+    const pasted = transformFetchToForm(
+      parseXinferenceCommand(`xinference launch --n-gpu ${value}`)
+    );
+    assert.equal(pasted.n_gpu, 'CPU');
+    assert.equal(transformFormToFetch(pasted).n_gpu, null);
+  }
+  const pasted = transformFetchToForm(parseXinferenceCommand('xinference launch --n-gpu 2'));
+  assert.equal(Number(pasted.n_gpu), 2);
+});

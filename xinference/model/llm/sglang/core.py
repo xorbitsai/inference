@@ -26,6 +26,7 @@ from importlib.metadata import version as package_version
 from typing import (
     Any,
     AsyncGenerator,
+    Callable,
     Dict,
     List,
     Optional,
@@ -42,6 +43,7 @@ from .... import inference_diagnostics
 from ....cache_isolation import redact_cache_salt, validate_cache_salt
 from ....constants import XINFERENCE_MAX_TOKENS, XINFERENCE_TRUST_REMOTE_CODE
 from ....core.exceptions import InvalidModelRequestError
+from ....core.lifecycle import finish_before_cancelling
 from ....core.replica_load import BacklogTimer, EngineLoad
 from ....request_priority import SGLANG_PRIORITY_DISABLED, validate_request_priority
 from ....types import (
@@ -66,10 +68,12 @@ from ..reasoning_parser import ReasoningParser
 from ..tool_controls import (
     convert_forced_completion,
     is_forced_tool_choice,
+    omit_hy4_json_tools,
     prepare_forced_tools,
     single_tool_completion,
     single_tool_stream,
     stream_forced_completion,
+    validate_hy4_forced_tools,
 )
 from ..tool_parsers.muse_tool_parser import (
     is_muse_family,
@@ -84,18 +88,24 @@ from ..utils import (
     QWEN_TOOL_CALL_SYMBOLS,
     ChatModelMixin,
     continuous_usage_requested,
+    drop_repeated_bos,
     generate_completion_chunk,
+    hy4_prompt_is_closed,
+    prompt_opens_reasoning,
     with_continuous_usage,
     with_prompt_reasoning,
 )
 from ..weight_cache import WeightCachedModel
 from .gc_lifecycle import InitializationGCFreeze
+from .logprobs import SGLangLogprobs, extract_entry, join_logprobs
+from .streaming import is_abort_notification, iter_stream_events
 
 logger = logging.getLogger(__name__)
 
 
 class SGLANGModelConfig(TypedDict, total=False):
     prefill_admission: Union[bool, Dict[str, int]]
+    incremental_streaming_output: bool
     enable_priority_scheduling: bool
     schedule_low_priority_values_first: bool
     page_size: int
@@ -105,11 +115,13 @@ class SGLANGModelConfig(TypedDict, total=False):
     tokenizer_mode: str
     trust_remote_code: bool
     tp_size: int
+    pp_size: int
     ep_size: int
     mem_fraction_static: float
     log_level: str
     launch_timeout: float
     attention_reduce_in_fp32: bool  # For gemma
+    triton_attention_reduce_in_fp32: bool
     quantization: Optional[str]
     dtype: Optional[str]
     # distributed
@@ -204,6 +216,8 @@ SGLANG_SUPPORTED_CHAT_MODELS = [
     "Gemma3ForCausalLM",
     "DeepseekV2ForCausalLM",
     "DeepseekV3ForCausalLM",
+    "DeepseekV4ForCausalLM",
+    "GlmMoeDsaForCausalLM",
     "Qwen3ForCausalLM",
     "Qwen3NextForCausalLM",
     "Qwen3_5MoeForCausalLM",
@@ -214,6 +228,8 @@ SGLANG_SUPPORTED_CHAT_MODELS = [
     MINICPM5_MOE_ARCHITECTURE,
 ]
 SGLANG_SUPPORTED_VISION_MODEL_LIST = [
+    "HYV4VLForConditionalGeneration",
+    "GlmLoopForConditionalGeneration",
     "KimiK31ForConditionalGeneration",
     QWEN4_MOE_ARCHITECTURE,
     "Qwen4ExpForConditionalGeneration",
@@ -240,6 +256,8 @@ HY_MT3_MOE_MIN_SGLANG_VERSION = Version("0.5.12")
 # deepseek-recipe rendering (sglang.srt.parser.deepseek_recipe_renderer).
 DEEPSEEK_V41_MIN_SGLANG_VERSION = Version("0.5.23")
 KIMI_K31_MIN_SGLANG_VERSION = Version("1.0.0")
+# 0.5.10 supports incremental text and IDs, but still sends cumulative scores.
+INCREMENTAL_LOGPROBS_MIN_SGLANG_VERSION = Version("0.5.11")
 
 
 def _prompt_payload(prompt: Union[str, List[int]], input_ids=None) -> Dict[str, Any]:
@@ -258,6 +276,48 @@ def _image_data_url(path: str) -> str:
     mime = mimetypes.guess_type(path)[0] or "image/png"
     with open(path, "rb") as stream:
         return f"data:{mime};base64," + base64.b64encode(stream.read()).decode()
+
+
+def _hy4_runtime_error() -> Optional[str]:
+    # The 1.0.1 package contains the vision processor but only registers
+    # the text-only Hy4 and the separate Flash architecture.
+    try:
+        from sglang.srt.models.registry import ModelRegistry
+
+        if "HYV4VLForConditionalGeneration" in ModelRegistry.get_supported_archs():
+            return None
+    except (ImportError, OSError, AttributeError, RuntimeError):
+        pass
+    return "Hy4 requires a SGLang build with HYV4VLForConditionalGeneration"
+
+
+def _glm54_runtime_error() -> Optional[str]:
+    # Day-zero images can carry a version older than the public release.
+    # The pinned build scans every model module on the first registry query.
+    try:
+        from sglang.srt.environ import envs
+        from sglang.srt.models.glm_loop import (
+            EntryClass,
+            GlmLoopForConditionalGeneration,
+        )
+
+        if "glm_loop" not in envs.SGLANG_DISABLED_MODEL_ARCHS.get() and (
+            EntryClass is GlmLoopForConditionalGeneration
+            or isinstance(EntryClass, list)
+            and GlmLoopForConditionalGeneration in EntryClass
+        ):
+            return None
+    except Exception:
+        # Other builds may register the architecture from a different module.
+        pass
+    try:
+        from sglang.srt.models.registry import ModelRegistry
+
+        if "GlmLoopForConditionalGeneration" in ModelRegistry.get_supported_archs():
+            return None
+    except (ImportError, OSError, AttributeError):
+        pass
+    return "GLM-5.4 requires a SGLang build with GlmLoopForConditionalGeneration"
 
 
 def _qwen4_runtime_error() -> Optional[str]:
@@ -388,17 +448,46 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
     def driver_info(self) -> Optional[dict]:
         return self._driver_info
 
+    def set_xavier_config(self, config: dict) -> None:
+        from pathlib import Path
+
+        from ..xavier.backends.config import uses_replica_handoff
+
+        if not uses_replica_handoff(config):
+            raise ValueError("SGLang requires a replica KV handoff configuration")
+        cache = dict(config["cpu_prefix_cache"])
+        if isinstance(cache["uid"], bytes):
+            cache["uid"] = cache["uid"].decode()
+        cache["scale_in"] = "native" if config.get("native_scale_in") else "lmcache"
+        self._scale_in_directory = Path(config["scale_in_path"]).parent
+        # The Worker probes weight retention before load consumes this key.
+        # Keep the same Xavier eligibility check when preparing the runtime.
+        self._reload_config["_xavier_cache_config"] = dict(cache)
+        cast(dict, self._model_config)["_xavier_cache_config"] = cache
+
+    async def preserve_replica_prefix_cache(self, lease: str) -> None:
+        from .kv_handoff import _send
+
+        # Cancelling to_thread alone would settle the drain while ranks still
+        # hold the lease. Let _send revoke the command and join them first.
+        await finish_before_cancelling(
+            asyncio.to_thread(_send, self, "scale_in", lease)
+        )
+
     def enable_engine_load_reporting(self) -> None:
         config = cast(Dict[str, Any], self._model_config or {})
         if (
             self._n_worker != 1
             or config.get("dp_size", 1) != 1
-            or config.get("pp_size", 1) != 1
-            or config.get("_xavier_cache_config")
+            or (
+                (config.get("_xavier_cache_config") or config.get("pp_size", 1) != 1)
+                and not hasattr(self, "_scale_in_directory")
+            )
             or config.get("_nixl_config")
         ):
             raise ValueError(
-                "SGLang replica autoscaling requires ordinary replicas with DP=PP=1"
+                "SGLang replica autoscaling requires one Worker and DP=1. "
+                "PP>1 requires Xavier replica handoff."
             )
         self._replica_load_backlog = BacklogTimer()
         self._replica_load_session: Optional[Any] = None
@@ -415,6 +504,7 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
             "sglang:num_grammar_queue_reqs",
         )
         counts: Dict[str, int] = {}
+        pipeline = (self._model_config or {}).get("pp_size", 1) > 1
         if "_replica_load_session" not in self.__dict__:
             return None
         session = self._replica_load_session
@@ -426,6 +516,13 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
             response.raise_for_status()
             for family in text_string_to_metric_families(await response.text()):
                 for sample in family.samples:
+                    # PP stages process the same requests. Count the ingress
+                    # scheduler once, including when SRT exports all TP ranks.
+                    if pipeline and (
+                        sample.labels.get("pp_rank", "0") != "0"
+                        or sample.labels.get("tp_rank", "0") != "0"
+                    ):
+                        continue
                     if sample.name in names:
                         counts[sample.name] = counts.get(sample.name, 0) + int(
                             sample.value
@@ -459,6 +556,18 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
             and not (self._reload_config.get("_xavier_cache_config") or {}).get("role")
             and supported(self.model_path, self._model_config or {}, version)
         )
+
+    def _reload_parameters(self) -> Dict[str, str]:
+        parameters = super()._reload_parameters()
+        if (
+            getattr(self, "_kv_handoff", False)
+            and getattr(self, "_kv_compression_ratios", None) is not None
+        ):
+            # SRT sizes V4.1 compressor state and SWA from these settings.
+            # The replacement must map the serving engine's exact layout.
+            parameters.pop("max_running_requests", None)
+            parameters.pop("chunked_prefill_size", None)
+        return parameters
 
     def _resolve_weight_cache(self) -> None:
         # The Worker probes retention before load() sanitizes the config.
@@ -573,13 +682,6 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
             self.model_family.stop,
         )
 
-        # Fix: GH#2169
-        if not is_minicpm5_moe:
-            if sgl.__version__ >= "0.2.14":
-                self._model_config.setdefault("triton_attention_reduce_in_fp32", False)
-            else:
-                self._model_config.setdefault("attention_reduce_in_fp32", False)
-
         # gen port for sgl Runtime,
         # this is useful for sglang service on a same machine.
         # sglang typically find a port between [port, 40000]
@@ -675,6 +777,7 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
             self._engine = (
                 start_runtime(self, launch)
                 if getattr(self, "_kv_handoff", False)
+                or hasattr(self, "_scale_in_directory")
                 else launch()
             )
             if cache_config is not None and cache_config.get("role"):
@@ -703,7 +806,10 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
         if self.model_family.has_architecture("BailingMoeV3ForCausalLM"):
             return LING3_FLASH_SGLANG_LAUNCH_TIMEOUT
         if self.model_family.has_architecture(
+            "DeepseekV4ForCausalLM",
             "DeepseekV41ForCausalLM",
+            "GlmLoopForConditionalGeneration",
+            "GlmMoeDsaForCausalLM",
             "KimiK31ForConditionalGeneration",
             "MuseSparkForConditionalGeneration",
         ):
@@ -814,6 +920,20 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
         cast(dict, model_config).pop("prefill_admission", None)
         self._apply_draft_model(model_config)
 
+        version = _get_sglang_version()
+        if version is not None and version >= INCREMENTAL_LOGPROBS_MIN_SGLANG_VERSION:
+            model_config.setdefault("incremental_streaming_output", True)
+        # GH#2169. SGLang 1.0 removed this option, even when set to False.
+        if (
+            version is not None
+            and version.major == 0
+            and not self.model_family.has_architecture(MINICPM5_MOE_ARCHITECTURE)
+        ):
+            if version >= Version("0.2.14"):
+                model_config.setdefault("triton_attention_reduce_in_fp32", False)
+            else:
+                model_config.setdefault("attention_reduce_in_fp32", False)
+
         cuda_count = self._get_cuda_count()
         model_config.setdefault("tokenizer_mode", "auto")
         if self.model_family.has_architecture("Qwen4ExpForConditionalGeneration"):
@@ -885,6 +1005,9 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
             raise ValueError(
                 "Qwen4's native tokenizer requires XINFERENCE_TRUST_REMOTE_CODE=1"
             )
+        if self.model_family.has_architecture("HYV4VLForConditionalGeneration"):
+            model_config.setdefault("reasoning_content", True)
+            model_config.setdefault("enable_thinking", True)
         model_config.setdefault("reasoning_content", False)
         if self.model_family.has_architecture(
             "BailingMoeV3ForCausalLM", QWEN4_MOE_ARCHITECTURE
@@ -1117,31 +1240,6 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
         )
 
     @staticmethod
-    def _extract_logprob_entry(
-        entry: Any,
-    ) -> Tuple[Optional[float], Optional[str]]:
-        """Pull (logprob, decoded_text) from one sglang logprob tuple.
-
-        sglang emits each sampled/top position as a ``(logprob, token_id,
-        token_text)`` 3-tuple when ``return_text_in_logprobs`` is set (text
-        is ``None`` on versions without that flag); older releases used a
-        ``(token_id, logprob)`` pair. After the JSON round-trip from the
-        engine logprobs are floats and token ids are ints, so when the arity
-        is ambiguous we identify the logprob by type. Returns ``(None, None)``
-        on any shape we cannot read safely -- no fabricated probabilities.
-        """
-        if not isinstance(entry, (list, tuple)) or not entry:
-            return None, None
-        if len(entry) >= 3:
-            return entry[0], entry[2]
-        if len(entry) == 2:
-            if isinstance(entry[0], float):
-                return entry[0], None
-            if isinstance(entry[1], float):
-                return entry[1], None
-        return None, None
-
-    @staticmethod
     def _build_logprobs(
         meta_info: Dict, text_offset_base: int = 0
     ) -> Optional[CompletionLogprobs]:
@@ -1170,12 +1268,14 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
         token_logprobs: List[Optional[float]] = []
         top_logprobs: List[Optional[Dict[str, float]]] = []
         text_offset: List[int] = []
+        chat_indices: List[int] = []
         offset = text_offset_base
         for i, entry in enumerate(token_lps):
-            lp, token_text = SGLANGModel._extract_logprob_entry(entry)
+            lp, token_text = extract_entry(entry)
             tokens.append(token_text or "")
             token_logprobs.append(max(float(lp), -9999.0) if lp is not None else None)
             top_entry = top_lps[i] if (top_lps and i < len(top_lps)) else None
+            needs_chat_row = "�" in tokens[-1]
             if isinstance(top_entry, dict):
                 top_dict = {
                     text: max(float(v), -9999.0)
@@ -1183,24 +1283,43 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
                     if v is not None
                 }
                 top_logprobs.append(top_dict or None)
+                needs_chat_row |= any("�" in label for label in top_dict)
             elif top_entry:
                 alt_top: Dict[str, float] = {}
                 for alt in top_entry:
-                    alt_lp, alt_text = SGLANGModel._extract_logprob_entry(alt)
+                    alt_lp, alt_text = extract_entry(alt)
                     if alt_text is not None and alt_lp is not None:
+                        # Legacy top_logprobs is a mapping. Keep the highest
+                        # ranked spelling and disambiguate collisions by ID.
+                        if alt_text in alt_top:
+                            needs_chat_row = True
+                            alt_text = f"token_id:{alt[1]}"
+                            while alt_text in alt_top:
+                                alt_text = f"token_id:{alt_text}"
+                        elif "�" in alt_text:
+                            needs_chat_row = True
                         alt_top[alt_text] = max(float(alt_lp), -9999.0)
                 top_logprobs.append(alt_top or None)
             else:
                 top_logprobs.append(None)
+            if needs_chat_row and lp is not None:
+                chat_indices.append(i)
             text_offset.append(offset)
             if token_text:
                 offset += len(token_text)
-        return CompletionLogprobs(
+        scores = CompletionLogprobs(
             text_offset=text_offset,
             token_logprobs=token_logprobs,
             tokens=tokens,
             top_logprobs=top_logprobs,
         )
+        if chat_indices:
+            detailed = SGLangLogprobs(scores)
+            for i in chat_indices:
+                top_entry = top_lps[i] if top_lps and i < len(top_lps) else None
+                detailed.add_row(i, token_lps[i], top_entry)
+            return cast(CompletionLogprobs, detailed)
+        return scores
 
     @classmethod
     def _filter_sampling_params(cls, sampling_params: dict):
@@ -1237,7 +1356,7 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
     def _slice_stream_logprobs(meta_info: Dict, consumed: int) -> Tuple[Dict, int]:
         """Slice cumulative sglang streaming logprob arrays to the per-chunk delta.
 
-        With ``incremental_streaming_output=False`` (sglang default), every
+        With ``incremental_streaming_output=False``, every
         streamed ``meta_info`` carries cumulative ``output_token_logprobs`` and
         ``output_top_logprobs``. Forwarding it unchanged re-emits earlier tokens
         on every chunk (chunk 1 -> ``[A]``, chunk 2 -> ``[A, B]`` instead of
@@ -1266,11 +1385,34 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
                 delta["output_top_logprobs"] = sliced_top
         return delta, total
 
+    def _stream_output_modes(self, return_logprob: bool) -> Tuple[bool, bool]:
+        """Return whether text and logprobs, respectively, arrive as deltas."""
+        # Repeated text is valid. Read the protocol from the running engine
+        # instead of guessing from the length or a common prefix.
+        args = getattr(self._engine, "server_args", None)
+        incremental = getattr(args, "incremental_streaming_output", None)
+        if incremental is None:
+            config = getattr(self, "_model_config", None) or {}
+            incremental = config.get("incremental_streaming_output", False)
+        if not incremental:
+            return False, False
+        if return_logprob:
+            version = _get_sglang_version()
+            if (
+                version is not None
+                and version < INCREMENTAL_LOGPROBS_MIN_SGLANG_VERSION
+            ):
+                return True, False
+        return True, True
+
     async def _stream_generate(
         self,
         prompt: Union[str, List[int]],
         image_data: Optional[Union[List[str], str]] = None,
         request_id: Optional[str] = None,
+        *,
+        _coalesce_text: bool = False,
+        _on_empty_usage: Optional[Callable[[Dict], None]] = None,
         **sampling_params,
     ):
         import aiohttp
@@ -1285,11 +1427,15 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
             "stream": True,
             **self._lift_logprob_request_params(sampling_params),
         }
+        incremental, incremental_logprobs = self._stream_output_modes(
+            bool(json_data.get("return_logprob"))
+        )
         pos = 0
-        # sglang (incremental_streaming_output=False) sends cumulative logprob
-        # arrays per chunk; track how many we have already emitted so each chunk
-        # only carries its delta, not the whole prefix again.
         logprob_consumed = 0
+        pending_tokens: List[Any] = []
+        pending_top: List[Any] = []
+        muse = is_muse_family(getattr(self, "model_family", None))
+        last_output_ids = None
 
         timeout = aiohttp.ClientTimeout(total=3 * 3600)
         pd_decode = self._is_pd_decode()
@@ -1299,54 +1445,77 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
                 self._engine.generate_url, json=json_data, headers=self._engine_headers()  # type: ignore
             ) as response:
                 response.raise_for_status()
-                buffer = b""
-                stream_done = False
-                async for chunk, _ in response.content.iter_chunks():
-                    buffer += chunk
-                    # HTTP chunks can split UTF-8 characters or contain several events.
-                    while b"\n" in buffer:
-                        chunk, buffer = buffer.split(b"\n", 1)
-                        if not chunk.startswith(b"data:"):
-                            continue
-                        chunk = chunk[5:].strip()
-                        if chunk == b"[DONE]":
-                            stream_done = True
-                            break
-                        if chunk:
-                            data = json.loads(chunk)
-                            if pd_decode:
-                                finished = (
-                                    self._check_pd_finish(data["meta_info"]) or finished
-                                )
-                            cur = data["text"][pos:]
-                            finish_reason = data["meta_info"].get("finish_reason")
-                            if isinstance(finish_reason, dict):
-                                finish_reason = finish_reason.get("type")
-                            if cur or (
-                                finish_reason is not None
-                                and str(finish_reason).lower() != "none"
-                            ):
-                                (
-                                    meta_info,
-                                    logprob_consumed,
-                                ) = SGLANGModel._slice_stream_logprobs(
-                                    data["meta_info"], logprob_consumed
-                                )
-                                if (
-                                    finish_reason == "stop"
-                                    and data.get("output_ids")
-                                    and is_muse_family(
-                                        getattr(self, "model_family", None)
-                                    )
-                                ):
-                                    meta_info = {
-                                        **meta_info,
-                                        "_muse_output_ids": data["output_ids"][-1:],
-                                    }
-                                yield meta_info, cur
-                            pos += len(cur)
-                    if stream_done:
-                        break
+                coalesce = (
+                    _coalesce_text
+                    and incremental
+                    and sampling_params.get("n", 1) == 1
+                    and not json_data.get("return_logprob")
+                    and not pd_decode
+                    and not muse
+                )
+                async for data in iter_stream_events(
+                    response.content.iter_any(), coalesce
+                ):
+                    if pd_decode:
+                        finished = self._check_pd_finish(data["meta_info"]) or finished
+                    meta_info = data["meta_info"]
+                    if muse and data.get("output_ids"):
+                        last_output_ids = data["output_ids"][-1:]
+                    finish_reason = meta_info.get("finish_reason")
+                    if isinstance(finish_reason, dict):
+                        finish_reason = finish_reason.get("type")
+                    # A queue notification need not carry a text field.
+                    text = (
+                        (data.get("text") or "")
+                        if finish_reason == "abort"
+                        else data["text"]
+                    )
+                    cur = text if incremental else text[pos:]
+                    terminal = (
+                        finish_reason is not None
+                        and str(finish_reason).lower() != "none"
+                    )
+                    # Detokenization can hold text across token boundaries.
+                    # A skipped delta's scores will not be sent again.
+                    if incremental_logprobs and (pending_tokens or not cur):
+                        tokens = meta_info.get("output_token_logprobs") or []
+                        if tokens:
+                            pending_tokens.extend(tokens)
+                            top = (
+                                meta_info.get("output_top_logprobs")
+                                or meta_info.get("output_topk_logprobs")
+                                or []
+                            )
+                            # A missing alternative row occupies a sampled
+                            # position and must not shift the next delta.
+                            pending_top.extend(top[: len(tokens)])
+                            pending_top.extend([None] * (len(tokens) - len(top)))
+                        if pending_tokens and (cur or terminal):
+                            meta_info["output_token_logprobs"] = pending_tokens
+                            meta_info["output_top_logprobs"] = pending_top
+                            pending_tokens, pending_top = [], []
+                    if not cur and not terminal:
+                        # Detokenization can delay text even as usage advances.
+                        # Keep scores buffered until the next visible delta.
+                        if (
+                            _on_empty_usage is not None
+                            and meta_info.get("prompt_tokens") is not None
+                            and meta_info.get("completion_tokens") is not None
+                        ):
+                            _on_empty_usage(meta_info)
+                        continue
+                    if not incremental_logprobs:
+                        (
+                            meta_info,
+                            logprob_consumed,
+                        ) = SGLANGModel._slice_stream_logprobs(
+                            meta_info, logprob_consumed
+                        )
+                    if finish_reason == "stop" and last_output_ids:
+                        meta_info["_muse_output_ids"] = last_output_ids
+                    yield meta_info, cur
+                    if not incremental:
+                        pos += len(cur)
         if pd_decode and not finished:
             raise RuntimeError("SGLang PD decode stream ended without a finish reason")
 
@@ -1479,6 +1648,12 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
         future.set_result("DONE")  # Retain success until the active stream is released.
         return "DONE"
 
+    def _is_hy4_json(self, config: Dict[str, Any]) -> bool:
+        family = getattr(self, "model_family", None)
+        return getattr(family, "tool_parser", None) == "hy4" and (
+            config.get("response_format") or {}
+        ).get("type") in ("json_schema", "json_object")
+
     def _validate_structured_reasoning(self, thinking: bool) -> None:
         if not thinking and not getattr(self, "_model_config", {}).get(
             "reasoning_parser"
@@ -1500,6 +1675,51 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
                 "it requires a reasoning parser and request-level reasoning constraints"
             )
 
+    def _validate_hy4_structured_reasoning(self, thinking: bool) -> None:
+        try:
+            self._validate_structured_reasoning(thinking)
+        except NotImplementedError as exc:
+            raise InvalidModelRequestError(
+                "Hy4 structured output requires SGLang request-level reasoning support. "
+                "Install a compatible reasoning plugin or set enable_thinking=false "
+                "and close any open assistant reasoning prefill."
+            ) from exc
+
+    def _preflight_hy4_reasoning(self, config: Dict, assistant: Optional[Dict]) -> None:
+        context = (
+            self._get_chat_template_kwargs_from_generate_config(
+                config, self.reasoning_parser
+            )
+            or {}
+        )
+        if assistant is not None:
+            # Render only the final turn. The Hy4 template never appends a
+            # generation prompt after an assistant message.
+            prompt = self.get_full_context(
+                self._transform_messages([assistant]),
+                self.model_family.chat_template,
+                **context,
+            )
+            thinking = prompt_opens_reasoning(prompt, self.reasoning_parser)
+        else:
+            thinking = bool(
+                context.get("add_generation_prompt", True)
+                and context.get("enable_thinking")
+            )
+        self._validate_hy4_structured_reasoning(thinking)
+
+    def prepare_reasoning_request(self, config: Dict) -> Dict:
+        config = dict(config)
+        assistant = config.pop("_hy4_preflight_assistant", None)
+        config = super().prepare_reasoning_request(config)
+        if getattr(getattr(self, "model_family", None), "tool_parser", None) == "hy4":
+            forced = is_forced_tool_choice(config)
+            if forced:
+                validate_hy4_forced_tools(config)
+            if forced or self._is_hy4_json(config):
+                self._preflight_hy4_reasoning(config, assistant)
+        return config
+
     def _validate_forced_tools(self, config: Dict) -> None:
         if is_forced_tool_choice(config):
             context = (
@@ -1517,14 +1737,31 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
                     raise ValueError(
                         "Forced tool choice is incompatible with manual thinking"
                     )
-                self._validate_structured_reasoning(True)
+                # Hy4 checks the final turn at preflight and the actual rendered
+                # prompt in async_generate, including calls made without REST.
+                family = getattr(self, "model_family", None)
+                if getattr(family, "tool_parser", None) != "hy4":
+                    self._validate_structured_reasoning(True)
 
     async def async_prepare_anthropic_request(self, messages: List[Dict], config: Dict):
         if is_muse_family(getattr(self, "model_family", None)):
             config = muse_anthropic_config(config)
+        hy4 = getattr(getattr(self, "model_family", None), "tool_parser", None) == "hy4"
+        if hy4 and is_forced_tool_choice(config):
+            validate_hy4_forced_tools(config, anthropic=True)
+        hy4_structured = hy4 and (
+            is_forced_tool_choice(config) or self._is_hy4_json(config)
+        )
+        if hy4_structured:
+            assistant = (
+                messages[-1]
+                if messages and messages[-1].get("role") == "assistant"
+                else None
+            )
+            self._preflight_hy4_reasoning(config, assistant)
         self._validate_forced_tools(config)
         self._apply_thinking_budget(dict(config))
-        if config.get("response_format"):
+        if config.get("response_format") and not hy4_structured:
             context = (
                 self._get_chat_template_kwargs_from_generate_config(
                     config, self.reasoning_parser
@@ -1678,18 +1915,37 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
             if anthropic:
                 config = muse_anthropic_config(config)
         self._apply_thinking_budget(config)
-        if anthropic and is_forced_tool_choice(config):
+        hy4 = getattr(getattr(self, "model_family", None), "tool_parser", None) == "hy4"
+        if hy4 and config.get("json_schema") is None:
+            # A null native field must not mask the generated tool schema.
+            config.pop("json_schema", None)
+        if is_forced_tool_choice(config) and (anthropic or hy4):
+            if hy4 and "json_schema" in config:
+                raise InvalidModelRequestError(
+                    "Forced tool choice cannot be combined with json_schema"
+                )
+            if hy4:
+                validate_hy4_forced_tools(config, anthropic=anthropic)
             return await self._forced_tool_chat(messages, config, request_id)
-        if muse:
+        if muse or hy4:
             native_schema = config.get("json_schema")
             if native_schema is not None and not (
                 isinstance(native_schema, dict)
                 or (isinstance(native_schema, str) and native_schema.strip())
             ):
                 raise InvalidModelRequestError(
-                    "Muse-Spark-Open requires a JSON schema object"
+                    "Hy4 requires a JSON schema object"
+                    if hy4
+                    else "Muse-Spark-Open requires a JSON schema object"
                 )
+            if hy4 and isinstance(native_schema, dict):
+                config["json_schema"] = json.dumps(native_schema)
+        hy4_json = self._is_hy4_json(config)
+        if muse:
             plain_json = not anthropic and (muse_json or native_schema is not None)
+        elif hy4:
+            # Preserve token-zero constraints for native json_schema requests.
+            plain_json = not anthropic and not hy4_json and native_schema is not None
         else:
             plain_json = not anthropic and (config.get("response_format") or {}).get(
                 "type"
@@ -1715,6 +1971,19 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
         if parser is not None:
             parser = parser.for_request(tools)
         context = {**context, "_anthropic_request": anthropic}
+        if hy4_json and parser and isinstance(prompt, str):
+            context["enable_thinking"] = prompt_opens_reasoning(prompt, parser)
+        if hy4_prompt_is_closed(prompt, parser):
+            context["enable_thinking"] = False
+            parser = None
+        hide_reasoning = bool(
+            hy4_json
+            and parser
+            and context.get("enable_thinking")
+            and not context.get("reasoning_content", parser.reasoning_content)
+        )
+        if hide_reasoning:
+            context["reasoning_content"] = True
         completion = await self.async_generate(
             prompt,
             image_data=images,
@@ -1733,6 +2002,8 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
                 chunks = self._async_to_chat_completion_chunks(
                     completion, parser, stream_ctx
                 )
+            if hide_reasoning:
+                chunks = self._stream_without_reasoning(chunks)
             return (
                 cast(
                     AsyncGenerator[ChatCompletionChunk, None],
@@ -1750,6 +2021,15 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
                 )
             finally:
                 chat_context_var.reset(token)
+        elif hy4_json:
+            token = chat_context_var.set(context)
+            try:
+                result = self._to_chat_completion(completion, parser)
+            finally:
+                chat_context_var.reset(token)
+            if hide_reasoning:
+                for choice in result["choices"]:
+                    choice["message"].pop("reasoning_content", None)
         else:
             result = self._to_chat_completion(completion, parser)
         transfer = cast(Dict[str, Any], completion).get("_pd_kv_transfer_params")
@@ -1760,6 +2040,29 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
             if parallel is False
             else result
         )
+
+    async def _cached_tokenizer(self) -> Any:
+        # Caller holds the prefill tokenizer lock. Runtime.get_tokenizer()
+        # may reconstruct the entire vocabulary, so keep it off the actor loop.
+        tokenizer = self._prefill_tokenizer
+        if tokenizer is None:
+            engine = self._engine
+            tokenizer = await asyncio.to_thread(self._get_tokenizer)
+            if self._engine is engine:
+                self._prefill_tokenizer = tokenizer
+        return tokenizer
+
+    async def _resolve_score_bytes(self, scores: SGLangLogprobs) -> None:
+        if not scores.fragments:
+            return
+        try:
+            async with self._prefill_tokenizer_lock:
+                tokenizer = await self._cached_tokenizer()
+            scores.resolve_bytes(tokenizer)
+        except Exception:
+            # A remote or custom tokenizer may not expose vocabulary bytes.
+            # Never claim that the UTF-8 encoding of U+FFFD was sampled.
+            logger.debug("SGLang logprob bytes unavailable", exc_info=True)
 
     async def _prefill_size(self, prompt: Union[str, List[int]], config: dict) -> int:
         if self._prefill is None:
@@ -1777,12 +2080,7 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
             # call. Keep construction and encoding off the actor loop. Small
             # prompts and pretokenized requests never wait on this lock.
             async with self._prefill_tokenizer_lock:
-                tokenizer = self._prefill_tokenizer
-                if tokenizer is None:
-                    engine = self._engine
-                    tokenizer = await asyncio.to_thread(self._get_tokenizer)
-                    if self._engine is engine:
-                        self._prefill_tokenizer = tokenizer
+                tokenizer = await self._cached_tokenizer()
                 return len(await asyncio.to_thread(tokenizer.encode, prompt))
         except Exception:
             # Tokenization can be delegated to the native HTTP server.
@@ -1819,6 +2117,7 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
 
         cache_session = config.pop(CACHE_SESSION_ARG, None)
         anthropic = config.pop("_anthropic_request", False)
+        hy4_json = self._is_hy4_json(config)
         transfer = config.pop("_pd_kv_transfer_params", None)
         pd: Any = getattr(self, "_xavier_handoff", None) or getattr(
             self, "_nixl_handoff", None
@@ -1894,11 +2193,18 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
         thinking = bool(
             parser and parser.reasoning_end_tag and parser.is_enable_thinking()
         )
+        if hy4_json and parser and isinstance(prompt, str):
+            thinking = prompt_opens_reasoning(prompt, parser)
         if thinking or tools or is_muse_family(getattr(self, "model_family", None)):
             sanitized_generate_config["skip_special_tokens"] = False
         if sanitized_generate_config.get("json_schema"):
-            if anthropic:
-                self._validate_structured_reasoning(thinking)
+            if anthropic or hy4_json:
+                if not hy4_json and hy4_prompt_is_closed(prompt, parser):
+                    thinking = False
+                if hy4_json:
+                    self._validate_hy4_structured_reasoning(thinking)
+                else:
+                    self._validate_structured_reasoning(thinking)
                 if getattr(self, "_model_config", {}).get("reasoning_parser"):
                     sanitized_generate_config["require_reasoning"] = thinking
             else:
@@ -1967,15 +2273,30 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
                 )
                 # The JSON endpoint reports final usage, not first-token time.
                 meta = state["meta_info"]
-                observe(
-                    meta.get("prompt_tokens"), meta.get("cached_tokens"), timed=False
-                )
+                if is_abort_notification(meta):
+                    if pending_handoff is not None:
+                        raise RuntimeError("SGLang PD prefill aborted")
+                    # Queued requests have no prefill observation. A retracted
+                    # non-streaming request may already have partial output.
+                    output_text = state.get("text") or ""
+                    meta = {
+                        **meta,
+                        "prompt_tokens": meta.get("prompt_tokens") or 0,
+                        "completion_tokens": meta.get("completion_tokens") or 0,
+                    }
+                else:
+                    output_text = state["text"]
+                    observe(
+                        meta.get("prompt_tokens"),
+                        meta.get("cached_tokens"),
+                        timed=False,
+                    )
                 if handoff is not None:
                     await pd.check_hit(meta, handoff)
                 result = self._convert_state_to_completion(
                     request_id,
                     model=self.model_uid,
-                    output_text=state["text"]
+                    output_text=output_text
                     + (
                         muse_sglang_stop_boundary(
                             state["meta_info"].get("finish_reason"),
@@ -1984,8 +2305,12 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
                         if tools and is_muse_family(getattr(self, "model_family", None))
                         else ""
                     ),
-                    meta_info=state["meta_info"],
+                    meta_info=meta,
                 )
+                if meta.get("output_token_logprobs"):
+                    logprobs = result["choices"][0]["logprobs"]
+                    if isinstance(logprobs, SGLangLogprobs):
+                        await self._resolve_score_bytes(logprobs)
                 if is_muse_family(getattr(self, "model_family", None)):
                     prepare_sglang_scores(
                         result["choices"][0], state["meta_info"], self._get_tokenizer
@@ -2026,26 +2351,48 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
             diagnostics = inference_diagnostics.current_chat.get()
 
             async def stream_results(observe) -> AsyncGenerator[CompletionChunk, None]:
-                prompt_tokens, completion_tokens, total_tokens = 0, 0, 0
                 usage = CompletionUsage(
                     prompt_tokens=0, completion_tokens=0, total_tokens=0
                 )
-                complete_response = ""
-                match_tool_call_tmp_results: List[CompletionChunk] = []
-                is_match_tool_call = False
+                output_chars = 0
+                check_marker = bool(tools) and not getattr(
+                    getattr(self, "tool_parser", None),
+                    "handles_tool_call_marker",
+                    False,
+                )
+                marker = QWEN_TOOL_CALL_SYMBOLS[0]
+                prefix = ""
+                pending_chunks: List[CompletionChunk] = []
+                tool_text: List[str] = []
+                tool_scores: List[CompletionLogprobs] = []
                 chunk = None
                 finish_reason = None
                 terminal_ids = None
                 handoff_checked = False
                 saw_usage = False
+
+                def record_empty_usage(meta: Dict) -> None:
+                    nonlocal usage, saw_usage
+                    if not saw_usage:
+                        observe(meta["prompt_tokens"], meta.get("cached_tokens"))
+                    usage = self._get_completion_usage(meta)
+                    saw_usage = True
+
                 muse = is_muse_family(getattr(self, "model_family", None))
                 scores = MuseSGLangStream() if muse else None
                 async for meta_info, out in self._stream_generate(
                     prompt,
                     image_data,
                     request_id=request_id,
+                    _coalesce_text=not tools and not thinking,
+                    _on_empty_usage=record_empty_usage,
                     **sanitized_generate_config,
                 ):
+                    if is_abort_notification(meta_info, usage["completion_tokens"]):
+                        # Preserve the last observed counters (zero before
+                        # prefill). The abort echo is not a new text delta.
+                        finish_reason = "abort"
+                        continue
                     if not saw_usage:
                         observe(
                             meta_info["prompt_tokens"], meta_info.get("cached_tokens")
@@ -2061,76 +2408,61 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
                         self.model_uid,
                         output_text=out,
                         meta_info=meta_info,
-                        text_offset_base=len(complete_response)
+                        text_offset_base=output_chars
                         + (scores.pending_chars if scores is not None else 0),
                     )
+                    if meta_info.get("output_token_logprobs"):
+                        logprobs = new_chunk["choices"][0]["logprobs"]
+                        if isinstance(logprobs, SGLangLogprobs):
+                            await self._resolve_score_bytes(logprobs)
                     finish_reason = meta_info["finish_reason"]
                     terminal_ids = meta_info.get("_muse_output_ids")
                     if scores is not None:
                         out = scores.process(
                             new_chunk["choices"][0], meta_info, self._get_tokenizer
                         )
-                    complete_response += out
-                    prompt_tokens = meta_info["prompt_tokens"]
-                    completion_tokens = meta_info["completion_tokens"]
-                    total_tokens = prompt_tokens + completion_tokens
+                    output_chars += len(out)
                     usage = new_chunk["usage"]
                     saw_usage = True
                     if not out:
                         # Keep terminal metadata without replacing buffered tool text.
                         continue
                     chunk = new_chunk
-                    if muse and finish_reason is not None:
-                        # Only final_chunk may close the Muse stream. A terminal
-                        # text delta must not clear history before the stop boundary.
+                    if finish_reason is not None:
+                        # A final delta can carry text. Only final_chunk closes
+                        # the stream, after all text and tool boundaries.
                         chunk["choices"][0]["finish_reason"] = None
-                    if tools and not getattr(
-                        getattr(self, "tool_parser", None),
-                        "handles_tool_call_marker",
-                        False,
-                    ):
-                        """
-                        The qwen2 tool call returns format like this:
-                        <tool_call>
-                        {...}
-                        </tool_call>
-                        Here is to match this.
-                        """
-                        if (
-                            len(QWEN_TOOL_CALL_SYMBOLS[0]) > len(complete_response)
-                        ) and (
-                            not QWEN_TOOL_CALL_SYMBOLS[0].startswith(complete_response)
-                        ):
-                            for c in match_tool_call_tmp_results:
-                                yield c
-                            match_tool_call_tmp_results.clear()
-                            yield chunk
-                        elif (
-                            len(QWEN_TOOL_CALL_SYMBOLS[0]) > len(complete_response)
-                        ) and (QWEN_TOOL_CALL_SYMBOLS[0].startswith(complete_response)):
-                            match_tool_call_tmp_results.append(chunk)
-                        else:
-                            assert len(QWEN_TOOL_CALL_SYMBOLS[0]) <= len(
-                                complete_response
-                            )
-                            if not is_match_tool_call and complete_response.startswith(
-                                QWEN_TOOL_CALL_SYMBOLS[0]
-                            ):
-                                is_match_tool_call = True
-                                match_tool_call_tmp_results.clear()
+                    # Only legacy Qwen tool calls need the entire response.
+                    if check_marker or tool_text:
+                        chunk_scores = chunk["choices"][0]["logprobs"]
+                        if chunk_scores is not None:
+                            tool_scores.append(chunk_scores)
+                    if tool_text:
+                        tool_text.append(out)
+                        continue
+                    if check_marker:
+                        prefix += out
+                        if prefix.startswith(marker):
+                            tool_text.append(prefix)
+                            pending_chunks.clear()
+                            continue
+                        if marker.startswith(prefix):
+                            pending_chunks.append(chunk)
+                            continue
+                        check_marker = False
+                        tool_scores.clear()
+                        for pending in pending_chunks:
+                            yield pending
+                        pending_chunks.clear()
+                    yield chunk
 
-                            if not is_match_tool_call:
-                                for c in match_tool_call_tmp_results:
-                                    yield c
-                                match_tool_call_tmp_results.clear()
-                                yield chunk
-                            else:
-                                chunk["choices"][0]["text"] = complete_response
-                    else:
-                        yield chunk
-
-                if is_match_tool_call:
+                # A truncated marker is ordinary text.
+                for pending in pending_chunks:
+                    yield pending
+                if tool_text:
                     assert chunk is not None
+                    chunk["choices"][0]["text"] = "".join(tool_text)
+                    chunk["choices"][0]["logprobs"] = join_logprobs(tool_scores)
                     yield chunk
 
                 boundary = (
@@ -2154,9 +2486,9 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
                     finish_reason=finish_reason,
                     chunk_id=request_id,
                     model_uid=self.model_uid,
-                    prompt_tokens=prompt_tokens,
-                    completion_tokens=completion_tokens,
-                    total_tokens=total_tokens,
+                    prompt_tokens=usage["prompt_tokens"],
+                    completion_tokens=usage["completion_tokens"],
+                    total_tokens=usage["total_tokens"],
                 )
                 if diagnostics is not None and saw_usage:
                     diagnostics.usage(usage)
@@ -2252,6 +2584,21 @@ class SGLANGChatModel(SGLANGModel):
                 False,
                 f"Model architectures {llm_family.architectures} are not supported by SGLang chat",
             )
+        if llm_family.has_architecture("GlmMoeDsaForCausalLM"):
+            # Earlier GLM releases share the architecture string but use
+            # different indexer layouts.
+            if llm_family.model_name != "glm-5.3":
+                return False, "SGLang DSA support is limited to GLM-5.3"
+        if (
+            llm_family.has_architecture("GlmMoeDsaForCausalLM", "DeepseekV4ForCausalLM")
+            and not _virtual_env_allows_missing_sglang()
+        ):
+            installed = _get_sglang_version()
+            if installed is None or installed < Version("0.5.23"):
+                name = (
+                    "GLM-5.3" if llm_family.model_name == "glm-5.3" else "DeepSeek-V4"
+                )
+                return False, f"{name} requires SGLang >= 0.5.23"
         if "chat" not in llm_family.model_ability:
             return False, "SGLang chat engine requires chat ability"
         if llm_family.has_architecture(MINICPM5_MOE_ARCHITECTURE):
@@ -2324,11 +2671,25 @@ class SGLANGChatModel(SGLANGModel):
             in CHAT_TEMPLATE_TOOL_PARSER_GROUPS
         ):
             full_context_kwargs["tools"] = tools
-        if self.model_family.has_architecture(MINICPM5_MOE_ARCHITECTURE):
+        if self.model_family.has_architecture(
+            MINICPM5_MOE_ARCHITECTURE, "DeepseekV4ForCausalLM"
+        ):
             full_context_kwargs["tokenizer"] = self._get_tokenizer()
         full_prompt = self.get_full_context(
             messages, chat_template, **full_context_kwargs
         )
+        try:
+            tokenizer = full_context_kwargs.get("tokenizer")
+            if tokenizer is None and getattr(self, "_engine", None) is not None:
+                tokenizer = self._prefill_tokenizer
+                if tokenizer is None:
+                    async with self._prefill_tokenizer_lock:
+                        tokenizer = await self._cached_tokenizer()
+            # SGLang encodes the text with the tokenizer's default special tokens.
+            full_prompt = drop_repeated_bos(full_prompt, tokenizer)
+        except Exception:
+            # The SGLang server can encode the text without a tokenizer here.
+            logger.debug("Repeated BOS check unavailable", exc_info=True)
         generate_config = self._sanitize_chat_config(generate_config)
         return full_prompt, None, tools, chat_template_kwargs, generate_config
 
@@ -2343,6 +2704,20 @@ class SGLANGVisionModel(SGLANGModel):
         if error:
             raise ValueError(error)
         super().validate_launch(llm_family)
+        if (
+            llm_family.has_architecture("HYV4VLForConditionalGeneration")
+            and not _virtual_env_allows_missing_sglang()
+        ):
+            error = _hy4_runtime_error()
+            if error:
+                raise ValueError(error)
+        if (
+            llm_family.has_architecture("GlmLoopForConditionalGeneration")
+            and not _virtual_env_allows_missing_sglang()
+        ):
+            error = _glm54_runtime_error()
+            if error:
+                raise ValueError(error)
         if llm_family.has_architecture(QWEN4_MOE_ARCHITECTURE):
             if not cls._is_linux() or not cls._has_cuda_device():
                 raise ValueError("Qwen4's SGLang backend requires Linux with CUDA")
@@ -2355,6 +2730,14 @@ class SGLANGVisionModel(SGLANGModel):
                 )
 
     def load(self):
+        if self.model_family.has_architecture("HYV4VLForConditionalGeneration"):
+            error = _hy4_runtime_error()
+            if error:
+                raise ValueError(error)
+        if self.model_family.has_architecture("GlmLoopForConditionalGeneration"):
+            error = _glm54_runtime_error()
+            if error:
+                raise ValueError(error)
         # Reused virtual environments may satisfy the shared SGLang requirement only.
         if self.model_family.has_architecture("MuseSparkForConditionalGeneration"):
             installed = _get_sglang_version()
@@ -2448,6 +2831,18 @@ class SGLANGVisionModel(SGLANGModel):
             return False, "SGLang vision engine requires CUDA GPUs"
         if not cls._is_linux():
             return False, "SGLang vision engine is only supported on Linux"
+        if (
+            llm_family.has_architecture("HYV4VLForConditionalGeneration")
+            and not _virtual_env_allows_missing_sglang()
+        ):
+            error = _hy4_runtime_error()
+            if error:
+                return False, error
+        if llm_family.has_architecture("GlmLoopForConditionalGeneration"):
+            if not _virtual_env_allows_missing_sglang():
+                error = _glm54_runtime_error()
+                if error:
+                    return False, error
         if llm_family.has_architecture(QWEN4_MOE_ARCHITECTURE):
             error = _qwen4_runtime_error()
             if error:
@@ -2579,6 +2974,12 @@ class SGLANGVisionModel(SGLANGModel):
         if video_inputs:
             raise ValueError("Not support video input now.")
 
+        if generate_config:
+            omit_hy4_json_tools(
+                generate_config,
+                self.model_family,
+                native_json=generate_config.get("json_schema") is not None,
+            )
         tools = (
             list(generate_config.pop("tools", None) or []) if generate_config else None
         )
