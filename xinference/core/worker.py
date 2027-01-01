@@ -3550,10 +3550,11 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                     self._cache_tracker_ref = cache_tracker_ref
                     self._progress_tracker_ref = None
                     self._registered = True
-                    # Replicas that the Supervisor serves need no further check.
+                    # Loaded replicas that the Supervisor serves need no further
+                    # check. The others are checked again once they have loaded.
                     for state in replica_states:
                         uid = state["replica_model_uid"]
-                        if state.get("claimed") and uid not in (rejected or ()):
+                        if state.get("loaded") and uid not in (rejected or ()):
                             self._claimed_replicas.pop(uid, None)
                     self._supervisor_ref_generation += 1
                     generation = self._supervisor_ref_generation
@@ -3793,9 +3794,11 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                     "instance_created_ts": created_ts,
                 }
             )
-            if replica_model_uid in getattr(self, "_claimed_replicas", ()):
+            claims = getattr(self, "_claimed_replicas", {})
+            if replica_model_uid in claims:
                 # The Supervisor checks the claim before it publishes the route.
                 replica_states[-1]["claimed"] = True
+                replica_states[-1]["loaded"] = claims[replica_model_uid]
             if prefill_routing_enabled(
                 launch_args.get("model_engine"), launch_args.get("prefill_admission")
             ):

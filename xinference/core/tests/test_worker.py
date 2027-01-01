@@ -6081,19 +6081,68 @@ async def test_registration_under_way_does_not_block_model_that_failed(lost_mode
 
 
 @pytest.mark.asyncio
-async def test_replica_published_while_loading_is_checked_again(lost_model):
+@pytest.mark.parametrize("sibling", [False, True])
+@pytest.mark.parametrize("registrations", [1, 2, 3])
+async def test_replica_published_while_loading_is_checked_again(
+    lost_model, registrations, sibling
+):
+    if sibling:
+        await lost_model.add_worker("worker-2", replica_model_uids=["model-a-rep1"])
+
     async def while_loading(model_uid):
         await _report_status(worker)
         assert "model-a" in lost_model._model_uid_to_replica_info
         # The Worker is cut off, and the model is deleted before it is back.
         await lost_model.remove_worker("worker-1")
-        await _delete(lost_model)
+        if sibling:
+            await lost_model.terminate_model("model-a")
+        else:
+            await _delete(lost_model)
+        for _ in range(registrations - 1):
+            worker._registered = False
+            await _report_status(worker)
+            assert "model-a" not in lost_model._model_uid_to_replica_info
 
     worker = _RestartedWorker(lost_model, while_loading)
     await worker.recover()
 
     assert worker.loaded == ["model-a-rep0"]
     assert not worker._model_uid_to_model
+    assert not worker._claimed_replicas
+    assert "model-a" not in lost_model._model_uid_to_replica_info
+    assert not lost_model._recovering_replicas
+
+
+@pytest.mark.asyncio
+async def test_replica_that_loads_while_it_is_published_is_checked_again(lost_model):
+    started = asyncio.Event()
+
+    async def add_worker(*args, **kwargs):
+        rejected = await lost_model.add_worker(*args, **kwargs)
+        if not started.is_set():
+            assert "model-a" in lost_model._model_uid_to_replica_info
+            started.set()
+            # It has loaded, and is deleted, before the Worker gets the answer.
+            while not worker._claimed_replicas["model-a-rep0"]:
+                await asyncio.sleep(0)
+            await lost_model.remove_worker("worker-1")
+            await _delete(lost_model)
+        return rejected
+
+    async def while_loading(model_uid):
+        # The abilities of an LLM may change when it has loaded.
+        worker._model_uid_to_model_spec[model_uid]["model_type"] = "embedding"
+        registrations.append(asyncio.create_task(worker.get_supervisor_ref()))
+        await asyncio.wait_for(started.wait(), 5)
+
+    registrations: List[asyncio.Task] = []
+    lost_model.ref.add_worker = add_worker
+    worker = _RestartedWorker(lost_model, while_loading)
+    await asyncio.wait_for(worker.recover(), 5)
+    await registrations[0]
+
+    assert not worker._model_uid_to_model
+    assert not worker._claimed_replicas
     assert "model-a" not in lost_model._model_uid_to_replica_info
 
 
