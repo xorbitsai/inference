@@ -187,6 +187,45 @@ def test_base_diffusers_video_invalid_default_fps_is_a_server_error(
     assert model._output_to_video.call_args.args[1] == 8
 
 
+@pytest.mark.parametrize(
+    ("model_name", "fps"),
+    [
+        ("CogVideoX-2b", 8),
+        ("CogVideoX-5b", 8),
+        ("HunyuanVideo", 24),
+        ("Wan2.1-1.3B", 16),
+        ("Wan2.1-14B", 16),
+        ("Wan2.1-i2v-14B-480p", 16),
+        ("Wan2.1-i2v-14B-720p", 16),
+        ("Wan2.1-flf2v-14B-720p", 16),
+        ("Wan2.2-A14B", 16),
+        ("Wan2.2-i2v-A14B", 16),
+        ("Wan2.2-ti2v-5B", 24),
+    ],
+)
+def test_builtin_diffusers_video_plays_at_the_native_speed(model_name, fps):
+    methods = {
+        "text2video": ("text_to_video", ()),
+        "image2video": ("image_to_video", ("image",)),
+        "firstlastframe2video": (
+            "firstlastframe_to_video",
+            ("first_frame", "last_frame"),
+        ),
+    }
+    specs = [s for s in BUILTIN_VIDEO_MODELS[model_name] if s.engine == "diffusers"]
+    assert specs
+    for spec in specs:
+        model = DiffusersVideoModel("video", "/tmp/video", spec)
+        model._model = MagicMock(return_value="result")
+        model._process_progressor = MagicMock()
+        model._output_to_video = MagicMock(return_value="video")
+        for ability in spec.model_ability:
+            method, image_args = methods[ability]
+            options = {name: Image.new("RGB", (32, 32)) for name in image_args}
+            getattr(model, method)(prompt="test", width=32, height=32, **options)
+            assert model._output_to_video.call_args.args[1] == fps
+
+
 def test_process_seed_builds_generator_or_ignores_it(monkeypatch):
     import torch
 
