@@ -27,6 +27,7 @@ from .core import OmniModel
 _PROCESSOR_FILES = [
     "config.json",
     "configuration_minicpmo.py",
+    "fc_protocol.py",
     "tokenizer.json",
     "tokenizer_config.json",
     "tokenization_minicpmo_fast.py",
@@ -41,7 +42,7 @@ _PROCESSOR_FILES = [
 ]
 
 
-def _duplex_processor(hub: str, processor_path: str | None) -> Path:
+def _duplex_processor(hub: str | None, processor_path: str | None) -> Path:
     if processor_path:
         return Path(processor_path).absolute()
     from ..llm_family import match_llm
@@ -89,7 +90,11 @@ class MiniCPMO55Weights(OmniModel):
             self._prepare_checkpoint(
                 Path(original),
                 view,
-                self.model_spec.model_hub,
+                (
+                    None
+                    if self.model_family._model_path_supplied
+                    else self.model_spec.model_hub
+                ),
                 self.config.get("processor_path"),
             )
             self.model_path = str(view)
@@ -109,7 +114,11 @@ class MiniCPMO55Weights(OmniModel):
 
     @classmethod
     def _prepare_checkpoint(
-        cls, source: Path, view: Path, hub: str, processor_path: str | None = None
+        cls,
+        source: Path,
+        view: Path,
+        hub: str | None,
+        processor_path: str | None = None,
     ) -> None:
         """Adapt module names without editing the shared hub snapshot."""
         config = json.loads((source / "config.json").read_text(encoding="utf-8"))

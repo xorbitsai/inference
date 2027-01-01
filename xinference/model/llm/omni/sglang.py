@@ -249,6 +249,37 @@ class SGLangMiniCPMO55(MiniCPMO55Weights, SGLangOmniModel):
             not self.client_tools and caps.supports_text_injection
         )
 
+    @staticmethod
+    def tool_prompt(tools: list[dict]) -> str:
+        # Mirror ToolSerializerMiniCPM4Xml as in SGLive's minicpm55 gateway.
+        # SGLang validates the flat schemas but needs the prompt separately.
+        definitions = json.dumps(
+            [
+                {
+                    "type": "function",
+                    "function": {
+                        k: tool[k]
+                        for k in ("name", "description", "parameters")
+                        if k in tool
+                    },
+                }
+                for tool in tools
+            ],
+            ensure_ascii=False,
+            allow_nan=False,
+        )
+        return (
+            "You are provided with function signatures within <tools></tools> XML tags:\n"
+            f"<tools>\n{definitions}\n</tools>\n\nTool usage guidelines:\n"
+            "- You may call zero or more functions. If no function calls are needed, "
+            "just answer normally and do not include any <function ... </function>.\n"
+            "- When calling a function, return an XML object within <function ... </function> using:\n"
+            '<function name="function-name"><param name="param-name">param-value</param></function>\n'
+            "- param-value may be multi-line. If it contains <, & or newline characters, "
+            "wrap it in a CDATA block: "
+            '<param name="param-name"><![CDATA[...multi-line value...]]></param>'
+        )
+
 
 class SGLangAmphionLive(SGLangOmniModel):
     architecture = "AmphionLive"
@@ -319,25 +350,9 @@ class SGLangSession(OmniSession):
         if self.instructions:
             patch["instructions"] = self.instructions
         if self.session_tools:
-            # FC uses tools to type-check arguments but does not render the
-            # schemas in the model prompt. Supply both parts of the protocol.
             patch["tools"] = self.session_tools
-            schemas = json.dumps(
-                [
-                    {
-                        "type": "function",
-                        "function": {k: v for k, v in tool.items() if k != "type"},
-                    }
-                    for tool in self.session_tools
-                ],
-                ensure_ascii=False,
-            )
             patch["sglang"] = {
-                "post_audio_instructions": (
-                    f"<tools>\n{schemas}\n</tools>\n"
-                    'Use <function name="NAME"><param name="KEY">VALUE</param></function> '
-                    "for function calls."
-                )
+                "post_audio_instructions": self.model.tool_prompt(self.session_tools)
             }
         await self.native.update(patch, "start")
         if self.native.state != "OPEN":

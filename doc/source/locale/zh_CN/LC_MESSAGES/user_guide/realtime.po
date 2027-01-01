@@ -404,8 +404,8 @@ msgstr "通过 ``session_tools`` 最多声明 16 个函数。请验证每次调�
 msgid "For W4A16 on the same two GPUs, set ``quantization=\"Int4\"`` and choose ``model_format=\"gptq\"`` (GPTQ), ``model_format=\"awq\"`` (AWQ) or ``model_format=\"pytorch\"`` (RTN). Only the routed experts are quantized. For legacy vision weights, vLLM-Omni needs about 4 GB of temporary disk space per replica until the model stops."
 msgstr "在同样的两张 GPU 上使用 W4A16 时，设置 ``quantization=\"Int4\"``，并选择 ``model_format=\"gptq\"``（GPTQ）、``model_format=\"awq\"``（AWQ）或 ``model_format=\"pytorch\"``（RTN）。只有路由专家经过量化。加载旧版视觉权重时，vLLM-Omni 每个副本需约 4 GB 临时磁盘空间，模型停止后释放。"
 
-msgid "The original RTN tokenizer lacks 24 duplex tokens. Xinference loads the processor and configuration from the official GPTQ repository on the same hub, keeping the RTN weights. For offline deployment, set ``processor_path`` to a local copy of that processor and configuration."
-msgstr "早期 RTN 分词器缺少 24 个全双工标记。Xinference 从同一模型仓库平台的官方 GPTQ 版本加载处理器和配置，保留 RTN 权重。离线部署时，将 ``processor_path`` 设为这套处理器和配置所在的本地目录。"
+msgid "The original RTN tokenizer lacks 24 duplex tokens. Xinference loads the processor and configuration from the official GPTQ repository on the same hub, keeping the RTN weights. When using ``model_path`` or deploying offline, set ``processor_path`` to a local copy of that processor and configuration. Include ``fc_protocol.py`` for vLLM-Omni tool calls."
+msgstr "早期 RTN 分词器缺少 24 个全双工标记。Xinference 从同一模型仓库平台的官方 GPTQ 版本加载处理器和配置，保留 RTN 权重。指定 ``model_path`` 或离线部署时，须将 ``processor_path`` 设为这套处理器和配置所在的本地目录。在 vLLM-Omni 中使用工具调用时，目录中还需包含 ``fc_protocol.py``。"
 
 msgid "This GPTQ configuration ran a voice session on two RTX 3090 Ti GPUs with a 512 MiB Thinker KV cache. Test concurrency and call duration on your hardware."
 msgstr "这套 GPTQ 配置在两张 RTX 3090 Ti 上完成了一次语音通话，Thinker 的 KV 缓存为 512 MiB。请在目标硬件上测试并发量和通话时长。"

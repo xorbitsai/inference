@@ -250,10 +250,11 @@ def test_minicpmo55_vllm_resampler(tmp_path):
 
 @pytest.mark.parametrize("hub", ["huggingface", "modelscope", "local"])
 def test_minicpmo55_legacy_rtn_metadata(tmp_path, monkeypatch, hub):
+    from ..cache_manager import LLMCacheManager
+
     source = tmp_path / "rtn"
     processor = tmp_path / "processor"
-    view = tmp_path / "view"
-    for folder in (source, processor, view):
+    for folder in (source, processor):
         folder.mkdir()
     quant = {
         "quant_method": "compressed-tensors",
@@ -278,27 +279,48 @@ def test_minicpmo55_legacy_rtn_metadata(tmp_path, monkeypatch, hub):
         )
     )
     (processor / "configuration_minicpmo.py").touch()
+    (processor / "fc_protocol.py").touch()
     (processor / "tokenizer.json").write_text("duplex")
     (processor / "other.safetensors").touch()
 
     def download(self, model_id, *, revision, allow_patterns):
         assert self.hub == hub
         assert model_id.endswith("MiniCPM-o-5_5-GPTQ")
-        assert revision and "tokenizer.json" in allow_patterns
+        assert revision and {"tokenizer.json", "fc_protocol.py"} <= set(allow_patterns)
         assert not any("safetensors" in item for item in allow_patterns)
         return str(processor)
 
     monkeypatch.setattr(ModelArtifactSource, "snapshot_download", download)
-    SGLangMiniCPMO55._prepare_checkpoint(
-        source, view, hub, str(processor) if hub == "local" else None
+    monkeypatch.setattr(OmniModel, "_supported_runtime", staticmethod(lambda: True))
+    monkeypatch.setattr(LLMCacheManager, "cache", lambda self: str(source))
+    monkeypatch.setattr(OmniModel, "load", lambda self: None)
+    model = create_llm_model_instance(
+        "live-0",
+        "MiniCPM-o-5.5",
+        "vLLM-Omni",
+        "pytorch",
+        35,
+        "Int4",
+        download_hub=hub if hub != "local" else "huggingface",
+        model_path=str(source) if hub == "local" else None,
+        enable_virtual_env=True,
     )
+    if hub == "local":
+        with pytest.raises(ValueError, match="processor_path"):
+            model.load()
+        model.config["processor_path"] = str(processor)
+    model.load()
+    view = Path(model._checkpoint.name)
     normalized = json.loads((view / "config.json").read_text())
     assert normalized["version"] == "5.5" and normalized["duplex_slot_protocol"]
     assert normalized["quantization_config"]["config_groups"] == quant["config_groups"]
     assert (view / "tokenizer.json").read_text() == "duplex"
+    assert (view / "fc_protocol.py").samefile(processor / "fc_protocol.py")
     assert (source / "tokenizer.json").read_text() == "legacy"
     assert not (view / "other.safetensors").exists()
     assert (view / "rtn.safetensors").samefile(source / "rtn.safetensors")
+    model.stop()
+    assert not view.exists()
 
 
 class _Handle:
@@ -395,7 +417,10 @@ async def _receive(ws):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("cls", [VLLMMiniCPMO55, SGLangMiniCPMO55])
 async def test_minicpmo55_session_tools(monkeypatch, cls):
-    tool = {"name": "lookup", "parameters": {"type": "object", "properties": {}}}
+    tool = {
+        "name": "lookup",
+        "parameters": {"type": "object", "properties": {"q": {"type": "string"}}},
+    }
     if cls is VLLMMiniCPMO55:
         handle = _Handle()
         model, preset = _vllm(monkeypatch, handle, cls=cls)
@@ -419,16 +444,25 @@ async def test_minicpmo55_session_tools(monkeypatch, cls):
         else:
             patch = handle.update.call_args.args[0]
             assert patch["tools"] == expected
-            assert "lookup" in patch["sglang"]["post_audio_instructions"]
+            prompt = patch["sglang"]["post_audio_instructions"]
+            assert prompt.startswith("You are provided with function signatures within")
+            definitions = prompt.split("\n<tools>\n")[1].split("\n</tools>\n")[0]
+            assert json.loads(definitions) == [{"type": "function", "function": tool}]
+            assert "Tool usage guidelines:" in prompt
+            assert "contains <, & or newline characters" in prompt
+            assert "<![CDATA[...multi-line value...]]>" in prompt
         # An unconfigured voice chat on the same model must not inherit tools.
         other = model.create_realtime_session(_duplex_start({}), runtime)
         assert not other.capabilities["tools"]
         assert "text" not in other.capabilities["input"]
         await ws.send_bytes(bytes(32000))
-        call = {"name": "lookup", "arguments": "{}", "call_id": "c1"}
+        arguments = {"q": "a < b & c\n第二行"}
+        call = {"name": "lookup", "arguments": json.dumps(arguments), "call_id": "c1"}
         if cls is VLLMMiniCPMO55:
             handle.publish(
-                "response.function_call_arguments.done", call_id="c1", arguments="{}"
+                "response.function_call_arguments.done",
+                call_id="c1",
+                arguments=call["arguments"],
             )
             handle.publish(
                 "response.output_item.done",
@@ -436,7 +470,7 @@ async def test_minicpmo55_session_tools(monkeypatch, cls):
             )
         else:
             handle.publish("response.function_call_arguments.done", **call)
-        assert (await _receive(ws))["tool_calls"] == [{**call, "arguments": {}}]
+        assert (await _receive(ws))["tool_calls"] == [{**call, "arguments": arguments}]
         handle.publish("response.output_audio.delta", delta="AAAA")
         assert (await _receive(ws))["audio"] == "AAAA"
         for _ in range(2):

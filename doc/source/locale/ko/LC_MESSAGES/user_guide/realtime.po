@@ -417,8 +417,8 @@ msgstr "``session_tools`` 로 함수를 최대 16개까지 선언하세요. 각 
 msgid "For W4A16 on the same two GPUs, set ``quantization=\"Int4\"`` and choose ``model_format=\"gptq\"`` (GPTQ), ``model_format=\"awq\"`` (AWQ) or ``model_format=\"pytorch\"`` (RTN). Only the routed experts are quantized. For legacy vision weights, vLLM-Omni needs about 4 GB of temporary disk space per replica until the model stops."
 msgstr "동일한 GPU 두 개에서 W4A16을 사용하려면 ``quantization=\"Int4\"`` 설정 후 ``model_format=\"gptq\"`` (GPTQ), ``model_format=\"awq\"`` (AWQ) 또는 ``model_format=\"pytorch\"`` (RTN)를 선택하세요. 라우팅되는 전문가만 양자화됩니다. 이전 형식의 비전 가중치를 사용하는 경우 vLLM-Omni는 모델이 중지될 때까지 복제본당 약 4 GB의 임시 디스크 공간을 사용합니다."
 
-msgid "The original RTN tokenizer lacks 24 duplex tokens. Xinference loads the processor and configuration from the official GPTQ repository on the same hub, keeping the RTN weights. For offline deployment, set ``processor_path`` to a local copy of that processor and configuration."
-msgstr "초기 RTN 토크나이저에는 전이중 토큰 24개가 없습니다. Xinference는 RTN 가중치를 유지하고 같은 허브의 공식 GPTQ 저장소에서 프로세서와 설정을 불러옵니다. 오프라인 배포 시 ``processor_path`` 값으로 해당 프로세서와 설정의 로컬 경로를 지정하세요."
+msgid "The original RTN tokenizer lacks 24 duplex tokens. Xinference loads the processor and configuration from the official GPTQ repository on the same hub, keeping the RTN weights. When using ``model_path`` or deploying offline, set ``processor_path`` to a local copy of that processor and configuration. Include ``fc_protocol.py`` for vLLM-Omni tool calls."
+msgstr "초기 RTN 토크나이저에는 전이중 토큰 24개가 없습니다. Xinference는 RTN 가중치를 유지하고 같은 허브의 공식 GPTQ 저장소에서 프로세서와 설정을 불러옵니다. ``model_path`` 를 사용하거나 오프라인으로 배포할 때는 ``processor_path`` 에 해당 프로세서와 설정의 로컬 경로를 지정하세요. vLLM-Omni에서 도구를 호출하려면 ``fc_protocol.py`` 도 포함하세요."
 
 msgid "This GPTQ configuration ran a voice session on two RTX 3090 Ti GPUs with a 512 MiB Thinker KV cache. Test concurrency and call duration on your hardware."
 msgstr "이 GPTQ 구성에서 Thinker KV 캐시를 512 MiB로 설정하고 RTX 3090 Ti 두 개로 음성 통화를 실행했습니다. 실제 하드웨어에서 동시 통화 수와 통화 시간을 테스트하세요."

@@ -1273,11 +1273,35 @@ def test_minicpmo55_vocoder_installation(tmp_path, monkeypatch, engine):
     packages, _ = manager.calls[0]
     if engine == "vLLM-Omni":
         assert not any(p.startswith("minicpmo-utils") for p in packages)
-        command, _ = install.call_args.args
-        assert command[-1] == "minicpmo-utils==2.0.2"
-        assert "--no-deps" in command and "venv-python" in command
+        vocoder, tokenizer = [call.args[0] for call in install.call_args_list]
+        assert vocoder[-1] == "minicpmo-utils==2.0.2"
+        assert tokenizer[-2:] == ["--reinstall", "s3tokenizer==0.3.0"]
+        assert tokenizer[:-2] == vocoder[:-1]
+        assert "--no-deps" in vocoder and "venv-python" in vocoder
     else:
         install.assert_not_called()
+
+
+@pytest.mark.parametrize("failure", ["minicpmo-utils==2.0.2", "s3tokenizer==0.3.0"])
+def test_minicpmo55_vocoder_install_failure(monkeypatch, failure):
+    from .. import virtual_env_manager
+
+    def run(command, cancel_event):
+        return subprocess.CompletedProcess(
+            command, int(command[-1] == failure), "build log", "failed token=private"
+        )
+
+    monkeypatch.setattr(
+        virtual_env_manager, "resolve_virtualenv_python_path", lambda _: "venv-python"
+    )
+    monkeypatch.setattr(virtual_env_manager, "_run_post_install_command", run)
+    with pytest.raises(RuntimeError) as exc:
+        virtual_env_manager.install_minicpmo_vocoder(
+            DummyVirtualEnvManager(), "minicpmo-utils==2.0.2", {}, None
+        )
+    message = str(exc.value)
+    assert failure in message and "build log" in message and "failed" in message
+    assert "private" not in message
 
 
 def test_prepare_virtual_env_injects_engine_vars(tmp_path):

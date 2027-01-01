@@ -259,7 +259,7 @@ vLLM-Omni supports up to eight sessions with this preset. It accepts tools at se
 
 For W4A16 on the same two GPUs, set ``quantization="Int4"`` and choose ``model_format="gptq"`` (GPTQ), ``model_format="awq"`` (AWQ) or ``model_format="pytorch"`` (RTN). Only the routed experts are quantized. For legacy vision weights, vLLM-Omni needs about 4 GB of temporary disk space per replica until the model stops.
 
-The original RTN tokenizer lacks 24 duplex tokens. Xinference loads the processor and configuration from the official GPTQ repository on the same hub, keeping the RTN weights. For offline deployment, set ``processor_path`` to a local copy of that processor and configuration.
+The original RTN tokenizer lacks 24 duplex tokens. Xinference loads the processor and configuration from the official GPTQ repository on the same hub, keeping the RTN weights. When using ``model_path`` or deploying offline, set ``processor_path`` to a local copy of that processor and configuration. Include ``fc_protocol.py`` for vLLM-Omni tool calls.
 
 This GPTQ configuration ran a voice session on two RTX 3090 Ti GPUs with a 512 MiB Thinker KV cache. Test concurrency and call duration on your hardware.
 

@@ -1538,23 +1538,26 @@ def install_minicpmo_vocoder(
     if not python_path:
         raise RuntimeError("MiniCPM-o vocoder installation requires a virtualenv")
     uv = getattr(manager, "_get_uv_path", lambda: None)() or shutil.which("uv") or "uv"
-    result = _run_post_install_command(
-        [
-            uv,
-            "pip",
-            "install",
-            "--python",
-            python_path,
-            "--no-deps",
-            *build_uv_source_options(conf),
-            package,
-        ],
-        cancel_event,
-    )
-    if result.returncode:
-        raise RuntimeError(
-            f"Failed to install {package} for MiniCPM-o speech synthesis"
-        )
+    command = [
+        uv,
+        "pip",
+        "install",
+        "--python",
+        python_path,
+        "--no-deps",
+        *build_uv_source_options(conf),
+    ]
+    # minicpmo-utils bundles an older s3tokenizer under the same import path.
+    # Restore vLLM-Omni's standalone package after installing the vocoder.
+    for args in ([package], ["--reinstall", "s3tokenizer==0.3.0"]):
+        result = _run_post_install_command(command + args, cancel_event)
+        if result.returncode:
+            raise RuntimeError(
+                f"Failed to install {args[-1]} for MiniCPM-o speech synthesis "
+                f"with exit code {result.returncode}. "
+                f"stdout={_format_subprocess_output(result.stdout)!r}, "
+                f"stderr={_format_subprocess_output(result.stderr)!r}"
+            )
 
 
 def apply_flash_attn_wheel_post_install(
