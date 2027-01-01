@@ -254,6 +254,29 @@ class MiniMaxM3ToolParser(ToolParser):
         return min(found)[1] if found else None
 
     @staticmethod
+    def _namespaced_tree(body: str) -> Optional[ET.Element]:
+        """Read the arguments the way the chat template writes them.
+
+        It copies keys and values as they are. A key can be "$gt" or
+        "src/main.py", so this is not XML. Returns None for any other shape.
+        """
+        root = ET.Element("root")
+        stack = [root]
+        for part in body.split(NAMESPACE)[1:]:
+            tag, tag_end, text = part.partition(">")
+            if not tag_end or not tag.startswith("<"):
+                return None
+            # A key can start with a slash too, as in "/etc/hosts". Only the
+            # innermost open key tells that this tag closes it.
+            if len(stack) > 1 and tag == f"</{stack[-1].tag}":
+                stack.pop()
+            else:
+                element = ET.SubElement(stack[-1], tag[1:])
+                element.text = text
+                stack.append(element)
+        return root if len(stack) == 1 else None
+
+    @staticmethod
     def _namespace_to_xml(body: str) -> str:
         """Keep the namespaced tags and escape everything else, which is text."""
         parts = body.split(NAMESPACE)
@@ -266,6 +289,7 @@ class MiniMaxM3ToolParser(ToolParser):
     def _parse_invoke_args(
         self, name: str, body: str, namespaced: bool = False
     ) -> Dict[str, Any]:
+        root = self._namespaced_tree(body) if namespaced else None
         if namespaced:
             body = self._namespace_to_xml(body)
         # Model output is often XML-like rather than strictly valid XML. Escape
@@ -278,7 +302,8 @@ class MiniMaxM3ToolParser(ToolParser):
         )
         schema = self._parameters_schema(name)
         try:
-            root = ET.fromstring(f"<root>{escaped_body}</root>")
+            if root is None:
+                root = ET.fromstring(f"<root>{escaped_body}</root>")
         except ET.ParseError:
             # Keep compatibility with the legacy MiniMax parameter format if
             # the model emits text that is not valid nested XML.
