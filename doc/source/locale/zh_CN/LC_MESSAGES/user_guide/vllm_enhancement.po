@@ -725,8 +725,8 @@ msgid "Choose one remote L2 backend for ordinary replicas or prefill history. In
 msgstr "为普通副本或预填充历史缓存选择一个远程 L2 后端。将 LMCache 启动示例中的 ``xavier_cache_backend_config`` 整体替换为下方的 ``config``。自动扩缩容仍需使用 ``filesystem``。"
 
 #: ../../source/user_guide/vllm_enhancement.rst
-msgid "On the Linux storage host, install ``awscrt`` and ``boto3`` for S3. Use the AWS credential chain and include the bucket in the hostname. For an HTTP endpoint, set ``disable_tls=True`` in ``s3_config``."
-msgstr "使用 S3 时，在 Linux 存储主机上安装 ``awscrt`` 和 ``boto3``，使用 AWS 凭证链，并在主机名中包含存储桶名称。如果端点使用 HTTP，请在 ``s3_config`` 中设置 ``disable_tls=True``。"
+msgid "On the Linux storage host, install ``awscrt`` and ``boto3`` for S3. Use the AWS credential chain and include the bucket in the hostname. For an HTTP endpoint, set ``disable_tls=True`` in ``s3_config``. Only allow trusted users to set ``s3_endpoint`` at launch because the storage host signs requests to that endpoint with its AWS credentials."
+msgstr "使用 S3 时，在 Linux 存储主机上安装 ``awscrt`` 和 ``boto3``，使用 AWS 凭证链，并在主机名中包含存储桶名称。如果端点使用 HTTP，请在 ``s3_config`` 中设置 ``disable_tls=True``。 存储主机会用自身的 AWS 凭证为发往该端点的请求签名，因此只应允许受信任的用户在启动模型时指定 ``s3_endpoint``。"
 
 #: ../../source/user_guide/vllm_enhancement.rst
 msgid "Redis uses LMCache’s native ``lmcache_redis`` extension. For clusters or TLS, use ``valkey`` with ``valkey-glide-sync>=2.3.0`` and set ``cluster_mode`` or ``tls_enable``. Aerospike requires the C client and LMCache built with ``BUILD_AEROSPIKE=1``."

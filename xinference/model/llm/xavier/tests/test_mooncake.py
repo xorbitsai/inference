@@ -179,6 +179,7 @@ def storage_runtime(monkeypatch):
             self.pending = {}
             self.closed = False
             self.attached = True
+            self.listener = None
             self.deleted = []
             self.finished_owners = []
             managers.append(self)
@@ -211,6 +212,9 @@ def storage_runtime(monkeypatch):
         def l2_adapters(self):
             return [(SimpleNamespace(index=0), self)] if self.attached else []
 
+        def register_l2_listener(self, listener):
+            self.listener = listener
+
         def delete_l2_adapter(self, index, timeout):
             assert index == 0
             self.attached = False
@@ -220,8 +224,9 @@ def storage_runtime(monkeypatch):
 
         def delete(self, keys):
             self.deleted.extend(keys)
-            for key in keys:
-                pool.pop(key, None)
+            removed = [key for key in keys if pool.pop(key, None) is not None]
+            if removed and self.listener is not None:
+                self.listener.on_l2_keys_deleted(removed)
 
         def close(self):
             self.closed = True
@@ -577,6 +582,7 @@ def test_real_remote_roundtrip_and_cleanup(backend):
             assert torch.equal(pages[key], expected)
     finally:
         storage.close()
+    assert not storage._remote_keys
 
     # Reopen just this test's namespace to check remote deletion.
     probe = lmcache._LMCacheStorage(config, namespace, page.numel())
@@ -600,6 +606,84 @@ def test_remote_eviction_bounds_ownership_and_allows_later_admission(storage_run
         assert set(storage._remote_keys) == {2, 3}
         assert storage._key(1) not in pool
         assert len(pool) == 2
+    finally:
+        storage.close()
+    assert not pool
+
+
+def test_remote_unconfirmed_deletion_keeps_capacity_until_retry(storage_runtime):
+    pool, _ = storage_runtime
+    _, config = normalize_cache_backend("lmcache", remote_options("s3"))
+    storage = lmcache._LMCacheStorage(config, "retry", 16)
+    page = torch.zeros(16, dtype=torch.uint8)
+    delete = storage.manager.delete
+    attempts = []
+
+    def skip_first(objects):
+        attempts.append(list(objects))
+        if len(attempts) > 1:
+            delete(objects)
+
+    storage.manager.delete = skip_first
+    try:
+        assert storage.store(1, page) and storage.store(2, page)
+        assert not storage.store(3, page)
+        storage._delete_future.result(timeout=2)
+        assert set(storage._remote_keys) == {1, 2}
+        assert len(pool) == 2
+        # A stuck key must neither free a slot nor block other victims.
+        assert not storage.store(3, page)
+        storage._delete_future.result(timeout=2)
+        assert storage.store(3, page)
+        assert set(storage._remote_keys) == {1, 3}
+    finally:
+        storage.close()
+    assert attempts[0] == [storage._key(1)]
+    assert storage._key(1) in attempts[-1]
+    assert not storage._remote_keys and not pool
+
+
+def test_remote_partial_delete_retries_only_unconfirmed_keys(storage_runtime):
+    pool, _ = storage_runtime
+    storage = make_storage()
+    page = torch.zeros(16, dtype=torch.uint8)
+    delete = storage.manager.delete
+    try:
+        assert storage.store(1, page) and storage.store(2, page)
+        storage.manager.delete = lambda objects: delete(objects[1:])
+        storage._remove_remote([1, 2])
+        assert list(storage._remote_keys) == [1]
+        assert list(pool) == [storage._key(1)]
+    finally:
+        storage.manager.delete = delete
+        storage.close()
+    assert storage.manager.deleted == [storage._key(2), storage._key(1)]
+    assert not pool
+
+
+def test_remote_eviction_skips_inflight_lookup_and_releases_on_error(storage_runtime):
+    pool, _ = storage_runtime
+    _, config = normalize_cache_backend("lmcache", remote_options("valkey"))
+    storage = lmcache._LMCacheStorage(config, "lookup", 16)
+    page = torch.zeros(16, dtype=torch.uint8)
+
+    def wait_for_lookup(handle, timeout):
+        # L2 has locked key 1 but L1 has not staged it yet.
+        assert not storage.store(3, page)
+        storage._delete_future.result(timeout=2)
+        assert list(pool) == [storage._key(1)]
+        raise RuntimeError("lookup failed")
+
+    storage.manager.submit_prefetch_task = lambda spec: 1
+    storage.manager.wait_prefetch_status = wait_for_lookup
+    try:
+        assert storage.store(1, page) and storage.store(2, page)
+        with pytest.raises(RuntimeError, match="lookup failed"):
+            storage.load([1])
+        assert storage.store(3, page)
+        assert not storage.store(4, page)
+        storage._delete_future.result(timeout=2)
+        assert list(pool) == [storage._key(3)]
     finally:
         storage.close()
     assert not pool

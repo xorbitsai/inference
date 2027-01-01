@@ -321,6 +321,33 @@ def _check_auth_endpoint(prefix: str, setup: dict, fields: Tuple[str, ...]) -> N
             )
 
 
+class _RemoteDeleteListener:
+    """Track one batch at a time, on the eviction worker or after it drains."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._pending: Set[Any] = set()
+
+    def on_l2_keys_stored(self, keys, sizes) -> None:
+        pass
+
+    def on_l2_keys_accessed(self, keys) -> None:
+        pass
+
+    def on_l2_keys_deleted(self, keys) -> None:
+        with self._lock:
+            self._pending.difference_update(keys)
+
+    def delete(self, adapter: Any, objects: List[Any]) -> Set[Any]:
+        # delete() returns None even on a partial failure. Native connectors
+        # notify from their completion thread before unblocking the caller.
+        with self._lock:
+            self._pending = set(objects)
+        adapter.delete(objects)
+        with self._lock:
+            return set(objects) - self._pending
+
+
 class _LMCacheStorage:
     """The version-specific LMCache API is confined to this adapter."""
 
@@ -365,7 +392,7 @@ class _LMCacheStorage:
         self._disk_path = None
         self._filesystem_guard: Optional[_FilesystemHandoffGuard] = None
         self._remote_keys: Optional[OrderedDict[int, int]] = None
-        self._remote_scale_in: Counter[int] = Counter()
+        self._remote_pins: Counter[int] = Counter()
         self._remote_lock = threading.Lock()
         self._delete_future: Optional[Future] = None
         self._delete_executor: Optional[ThreadPoolExecutor] = None
@@ -453,6 +480,8 @@ class _LMCacheStorage:
                 (state,) = eviction._adapter_states
                 self._filesystem_guard.protect_eviction_selection(state.eviction_policy)
         if self._remote_keys is not None:
+            self._remote_deletes = _RemoteDeleteListener()
+            self.manager.register_l2_listener(self._remote_deletes)
             self._delete_executor = ThreadPoolExecutor(
                 max_workers=1, thread_name_prefix="xavier-lmcache-evict"
             )
@@ -492,11 +521,12 @@ class _LMCacheStorage:
             for start in range(0, len(keys), _REMOTE_DELETE_BATCH):
                 batch = keys[start : start + _REMOTE_DELETE_BATCH]
                 with self._remote_lock:
-                    objects = [
-                        self._key(key, self._remote_keys[key])
+                    owners = {
+                        self._key(key, self._remote_keys[key]): key
                         for key in batch
                         if key in self._remote_keys
-                    ]
+                    }
+                objects = list(owners)
                 # A store can be between the queue and the in-flight counter.
                 # Retire its L1 source without forcing a lock, so a late PUT
                 # cannot recreate the object after DELETE.
@@ -504,10 +534,26 @@ class _LMCacheStorage:
                     if time.monotonic() >= deadline:
                         raise TimeoutError("LMCache pages still locked during cleanup")
                     time.sleep(0.05)
-                adapter.delete(objects)
-        with self._remote_lock:
-            for key in keys:
-                self._remote_keys.pop(key, None)
+                deleted = self._remote_deletes.delete(adapter, objects)
+                with self._remote_lock:
+                    for obj in deleted:
+                        self._remote_keys.pop(owners[obj], None)
+
+    def _pin_remote(self, keys: List[int]) -> bool:
+        if self._remote_keys is not None:
+            with self._remote_lock:
+                if self._evicting_remote in keys:
+                    return False
+                self._remote_pins.update(keys)
+        return True
+
+    def _unpin_remote(self, keys: List[int]) -> None:
+        if self._remote_keys is not None:
+            with self._remote_lock:
+                for key in keys:
+                    self._remote_pins[key] -= 1
+                    if not self._remote_pins[key]:
+                        del self._remote_pins[key]
 
     def _admit_remote(self, key: int, size: int) -> Tuple[bool, bool]:
         """Return admission and whether this call created an ownership record."""
@@ -532,7 +578,7 @@ class _LMCacheStorage:
                         (
                             candidate
                             for candidate in self._remote_keys
-                            if candidate not in self._remote_scale_in
+                            if candidate not in self._remote_pins
                         ),
                         None,
                     )
@@ -553,6 +599,10 @@ class _LMCacheStorage:
             self._remove_remote([key])
         finally:
             with self._remote_lock:
+                # A skipped delete still consumes capacity. Try other victims
+                # before retrying it, including when a service TTL expired.
+                if self._remote_keys is not None and key in self._remote_keys:
+                    self._remote_keys.move_to_end(key)
                 self._evicting_remote = None
 
     def _key(self, key: int, page_bytes: Optional[int] = None):
@@ -587,11 +637,8 @@ class _LMCacheStorage:
             release_filesystem = self._filesystem_guard.hold(objects)
             if release_filesystem is None:
                 return None
-        if self._remote_keys is not None:
-            with self._remote_lock:
-                if self._evicting_remote in keys:
-                    return None
-                self._remote_scale_in.update(keys)
+        if not self._pin_remote(keys):
+            return None
         held_l1: list[Any] = []
         held_l2: list[Any] = []
 
@@ -621,12 +668,7 @@ class _LMCacheStorage:
                 finally:
                     if release_filesystem is not None:
                         release_filesystem()
-                    if self._remote_keys is not None:
-                        with self._remote_lock:
-                            self._remote_scale_in.subtract(keys)
-                            for key in keys:
-                                if self._remote_scale_in[key] == 0:
-                                    del self._remote_scale_in[key]
+                    self._unpin_remote(keys)
 
         async def poll(task_id):
             while not self._closed.is_set():
@@ -836,14 +878,20 @@ class _LMCacheStorage:
             [self._group_type(object_keys, 0, self._page_layout(size))],
             fetching_policy="full",
         )
-        handle = self.manager.submit_prefetch_task(spec)
-        result = None
-        with profile_stage("lmcache_prefetch", pages=len(keys)):
-            while not self._closed.is_set():
-                if self.manager.wait_prefetch_status(handle, 0.1):
-                    result = self.manager.query_prefetch_status(handle)
-                    if result is not None:
-                        break
+        # L2 can hold a lookup lock before the page even exists in L1.
+        if not self._pin_remote(keys):
+            return {}, set(), 0, 0
+        try:
+            handle = self.manager.submit_prefetch_task(spec)
+            result = None
+            with profile_stage("lmcache_prefetch", pages=len(keys)):
+                while not self._closed.is_set():
+                    if self.manager.wait_prefetch_status(handle, 0.1):
+                        result = self.manager.query_prefetch_status(handle)
+                        if result is not None:
+                            break
+        finally:
+            self._unpin_remote(keys)
         if result is None:
             return {}, set(), 0, 0
         indices = result.hit_cells[0].get_indices_list()
@@ -1017,6 +1065,11 @@ class _LMCacheStorage:
                 self._delete_executor.shutdown(wait=True)
                 try:
                     self._remove_remote(list(self._remote_keys))
+                    if self._remote_keys:
+                        logger.warning(
+                            "LMCache could not confirm deletion of %d remote objects",
+                            len(self._remote_keys),
+                        )
                 except Exception:
                     logger.warning(
                         "Remote LMCache cleanup failed, objects may remain in storage",

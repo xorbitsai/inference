@@ -758,8 +758,8 @@ msgid "Choose one remote L2 backend for ordinary replicas or prefill history. In
 msgstr "通常のレプリカまたはプリフィル履歴用にリモート L2 バックエンドを 1 つ選択します。LMCache の起動例の ``xavier_cache_backend_config`` 全体を以下の ``config`` に置き換えてください。自動スケーリングには引き続き ``filesystem`` が必要です。"
 
 #: ../../source/user_guide/vllm_enhancement.rst
-msgid "On the Linux storage host, install ``awscrt`` and ``boto3`` for S3. Use the AWS credential chain and include the bucket in the hostname. For an HTTP endpoint, set ``disable_tls=True`` in ``s3_config``."
-msgstr "S3 を使用するには、Linux ストレージホストに ``awscrt`` と ``boto3`` をインストールします。AWS 認証情報チェーンを使用し、ホスト名にバケット名を含めます。HTTP エンドポイントを使用する場合は ``s3_config`` で ``disable_tls=True`` を設定します。"
+msgid "On the Linux storage host, install ``awscrt`` and ``boto3`` for S3. Use the AWS credential chain and include the bucket in the hostname. For an HTTP endpoint, set ``disable_tls=True`` in ``s3_config``. Only allow trusted users to set ``s3_endpoint`` at launch because the storage host signs requests to that endpoint with its AWS credentials."
+msgstr "S3 を使用するには、Linux ストレージホストに ``awscrt`` と ``boto3`` をインストールします。AWS 認証情報チェーンを使用し、ホスト名にバケット名を含めます。HTTP エンドポイントを使用する場合は ``s3_config`` で ``disable_tls=True`` を設定します。 信頼できるユーザーだけが起動時に ``s3_endpoint`` を指定できるようにしてください。ストレージホストは自身の AWS 認証情報でその宛先へのリクエストに署名します。"
 
 #: ../../source/user_guide/vllm_enhancement.rst
 msgid "Redis uses LMCache’s native ``lmcache_redis`` extension. For clusters or TLS, use ``valkey`` with ``valkey-glide-sync>=2.3.0`` and set ``cluster_mode`` or ``tls_enable``. Aerospike requires the C client and LMCache built with ``BUILD_AEROSPIKE=1``."

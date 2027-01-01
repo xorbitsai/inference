@@ -831,8 +831,8 @@ msgid "Choose one remote L2 backend for ordinary replicas or prefill history. In
 msgstr "Wählen Sie für reguläre Replikate oder den Prefill-Verlauf ein entferntes L2-Backend. Ersetzen Sie im LMCache-Startbeispiel den gesamten Wert von ``xavier_cache_backend_config`` durch das unten definierte ``config``. Die automatische Skalierung erfordert weiterhin ``filesystem``."
 
 #: ../../source/user_guide/vllm_enhancement.rst
-msgid "On the Linux storage host, install ``awscrt`` and ``boto3`` for S3. Use the AWS credential chain and include the bucket in the hostname. For an HTTP endpoint, set ``disable_tls=True`` in ``s3_config``."
-msgstr "Installieren Sie für S3 ``awscrt`` und ``boto3`` auf dem Linux-Speicherhost. Verwenden Sie die AWS-Anmeldeinformationskette und geben Sie den Bucket-Namen im Hostnamen an. Setzen Sie für einen HTTP-Endpunkt in ``s3_config`` die Option ``disable_tls=True``."
+msgid "On the Linux storage host, install ``awscrt`` and ``boto3`` for S3. Use the AWS credential chain and include the bucket in the hostname. For an HTTP endpoint, set ``disable_tls=True`` in ``s3_config``. Only allow trusted users to set ``s3_endpoint`` at launch because the storage host signs requests to that endpoint with its AWS credentials."
+msgstr "Installieren Sie für S3 ``awscrt`` und ``boto3`` auf dem Linux-Speicherhost. Verwenden Sie die AWS-Anmeldeinformationskette und geben Sie den Bucket-Namen im Hostnamen an. Setzen Sie für einen HTTP-Endpunkt in ``s3_config`` die Option ``disable_tls=True``. Nur vertrauenswürdige Benutzer sollten beim Start ``s3_endpoint`` festlegen dürfen, da der Speicherhost Anfragen an diesen Endpunkt mit seinen AWS-Zugangsdaten signiert."
 
 #: ../../source/user_guide/vllm_enhancement.rst
 msgid "Redis uses LMCache’s native ``lmcache_redis`` extension. For clusters or TLS, use ``valkey`` with ``valkey-glide-sync>=2.3.0`` and set ``cluster_mode`` or ``tls_enable``. Aerospike requires the C client and LMCache built with ``BUILD_AEROSPIKE=1``."
