@@ -387,6 +387,36 @@ def test_wan_ti2v_routes_image_and_text_requests(monkeypatch, tmp_path):
     from_pipe.assert_called_once_with(text_pipe, torch_dtype=None)
 
 
+@pytest.mark.parametrize("gpus", [1, 2])
+@pytest.mark.parametrize("device_map", [None, "balanced"])
+def test_load_moves_the_pipeline_off_the_cpu(monkeypatch, tmp_path, gpus, device_map):
+    import diffusers
+
+    from .. import diffusers as diffusers_module
+
+    pipeline = MagicMock()
+    load = MagicMock(return_value=pipeline)
+    move = MagicMock(return_value=pipeline)
+    monkeypatch.setattr(diffusers.WanPipeline, "from_pretrained", load)
+    monkeypatch.setattr(diffusers_module, "gpu_count", lambda: gpus)
+    monkeypatch.setattr(diffusers_module, "move_model_to_available_device", move)
+    model = DiffusersVideoModel(
+        "mock",
+        str(tmp_path),
+        SimpleNamespace(  # type: ignore[arg-type]
+            model_family="Wan",
+            model_ability=["text2video"],
+            default_model_config={},
+        ),
+        **({"device_map": device_map} if device_map else {}),
+    )
+    model.load()
+
+    # from_pretrained places the components only when it gets a device map.
+    assert load.call_args.kwargs.get("device_map") == device_map
+    assert move.call_count == (0 if device_map else 1)
+
+
 def test_wan_dual_ability_without_expand_timesteps_skips_i2v_pipeline(
     monkeypatch, tmp_path
 ):
