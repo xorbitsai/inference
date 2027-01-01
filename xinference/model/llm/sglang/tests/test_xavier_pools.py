@@ -833,16 +833,242 @@ def test_mla_handoff_config(deepseek_path, kind, arch):
         configure_xavier(str(deepseek_path), {}, dict(cache, sglang_version="0.5.22"))
 
 
+@pytest.mark.parametrize(
+    "kind,arch",
+    [
+        ("qwen3_5", "Qwen3_5ForConditionalGeneration"),
+        ("qwen3_5_moe", "Qwen3_5MoeForConditionalGeneration"),
+        ("qwen3_5_moe_text", "Qwen3_5MoeForCausalLM"),
+        ("qwen4_exp", "Qwen4ExpForConditionalGeneration"),
+        ("qwen4_moe", "Qwen4MoeForConditionalGeneration"),
+    ],
+)
+def test_hybrid_handoff_config(deepseek_path, kind, arch):
+    qsa = kind.startswith("qwen4")
+    layers = (["linear_attention"] * 3 + ["full_attention"]) * 2
+    text = dict(layer_types=layers, num_hidden_layers=len(layers))
+    if qsa:
+        text["indexer_compress_ratio"] = 4
+    config = dict(model_type=kind, architectures=[arch])
+    config.update(text if kind.endswith("_text") else dict(text_config=text))
+    (deepseek_path / "config.json").write_text(json.dumps(config))
+    version = "1.0.1" if kind == "qwen4_moe" else "0.5.23"
+    cache = dict(scale_in="lmcache", sglang_version=version, replicas=3)
+    options = dict(tp_size=2, mamba_scheduler_strategy="extra_buffer")
+    configure_xavier(str(deepseek_path), options, cache.copy())
+    identity = _storage_config(options)["identity"]
+    assert identity["hybrid_layers"] == layers and identity["qsa"] == qsa
+    assert options["page_size"] == options["mamba_track_interval"] == 64
+    assert options["hicache_mem_layout"] == "page_first"
+    assert options["mamba_radix_cache_strategy"] == "extra_buffer"
+    assert "mamba_scheduler_strategy" not in options
+    for invalid in (
+        {"mamba_radix_cache_strategy": "no_buffer"},
+        {"page_size": 1},
+        {"enable_int8_mamba_checkpoint": True},
+        {"enable_unified_memory": True},
+        {"enable_multimodal": True},
+        {"hicache_mem_layout": "layer_first"},
+    ):
+        with pytest.raises(ValueError, match="hybrid Qwen|page_first"):
+            configure_xavier(str(deepseek_path), invalid, cache.copy())
+    with pytest.raises(ValueError, match="SGLang"):
+        configure_xavier(str(deepseek_path), {}, dict(cache, scale_in=None))
+    config["architectures"] = ["Unknown"]
+    (deepseek_path / "config.json").write_text(json.dumps(config))
+    with pytest.raises(ValueError, match="scale-in"):
+        configure_xavier(str(deepseek_path), {}, dict(cache, sglang_version="0.5.23"))
+
+
+def test_qwen4_handoff_source_build(monkeypatch):
+    import importlib.metadata
+
+    revision = "b69214f35e86050e9e7663fefb0836c2b630b323"
+    source = {"vcs_info": {"commit_id": revision}}
+    dist = SimpleNamespace(read_text=lambda name: json.dumps(source))
+    monkeypatch.setattr(importlib.metadata, "distribution", lambda name: dist)
+    assert xavier_config._qwen4_handoff_build("0.5.25.dev123")
+    source.clear()
+    assert xavier_config._qwen4_handoff_build(f"0.5.25.dev123+g{revision[:10]}")
+    assert not xavier_config._qwen4_handoff_build("0.5.23")
+
+
 @pytest.fixture
 def scale_in_command(tmp_path, monkeypatch):
     monkeypatch.setitem(
         sys.modules,
         "sglang.srt.mem_cache.unified_cache.component_type",
-        SimpleNamespace(ComponentType=SimpleNamespace(FULL=0, SWA=1)),
+        SimpleNamespace(ComponentType=SimpleNamespace(FULL=0, SWA=1, MAMBA=2)),
     )
     command = tmp_path / "command"
     command.touch()
     return command
+
+
+@pytest.mark.parametrize("qsa,pp", [(False, 1), (True, 1), (True, 2)])
+def test_hybrid_handoff_checkpoints(
+    storage_class, scale_in_command, monkeypatch, qsa, pp
+):
+    from ...xavier.backends.bytes.storage import XavierReplicaCacheActor
+    from ..xavier.scale_in import preserve
+
+    # Uneven stages have different maxima for KV and recurrent state.
+    layers = (["linear_attention"] * 3 + ["full_attention"]) * 3
+    spans = [(0, 12)] if pp == 1 else [(0, 6), (6, 12)]
+    monkeypatch.setitem(
+        sys.modules,
+        "sglang.srt.distributed.utils",
+        SimpleNamespace(get_pp_indices=lambda count, stage, size: spans[stage]),
+    )
+    actor = XavierReplicaCacheActor(1 << 20)
+    lease = actor.begin_scale_in()
+
+    def replica(rank):
+        stage = rank if pp == 2 else 0
+        start, end = spans[stage]
+        full = layers[start:end].count("full_attention")
+        linear = end - start - full
+        storage = storage_class(
+            SimpleNamespace(
+                tp_size=2 // pp,
+                tp_rank=rank % (2 // pp),
+                pp_size=pp,
+                pp_rank=stage,
+                is_mla_model=False,
+                extra_config=dict(
+                    pools=True,
+                    scale_in="native",
+                    identity=dict(hybrid_layers=layers, qsa=qsa),
+                ),
+            )
+        )
+        storage._rpc = lambda method, *args, deadline=None: getattr(actor, method)(
+            *args
+        )
+        kv = BytePool(page_size=64, layers=full, item_bytes=128)
+        state = BytePool(page_size=1, layers=linear, item_bytes=8)
+        state.size = 4
+        state.num_mamba_layers = linear
+        state.buffer_info = SimpleNamespace(
+            temporal=torch.full((linear, 4, 1), rank + 1, dtype=torch.float32),
+            conv=(torch.arange(linear * 8, dtype=torch.int16).reshape(linear, 4, 2),),
+        )
+        state.slot_state_device_tensors = []
+        pools = {"kv": kv, "mamba": state}
+        if qsa:
+            pools["indexer"] = BytePool(page_size=64, layers=full)
+        for name, pool in pools.items():
+            pool.layout = "page_first"
+            if name == "kv":
+                storage.register_mem_pool_host(pool)
+            storage.register_mem_host_pool_v2(pool, name)
+        storage.on_host_pools_registered()
+        return storage, pools
+
+    for rank in range(2):
+        storage, pools = replica(rank)
+        for pool in pools.values():
+            pool.fill(rank + 1)
+        depth = pools["kv"].layer_num
+        kv = (
+            torch.arange(2 * depth * 128, dtype=torch.uint8).reshape(2, 128, depth)
+            + rank
+        )
+        if qsa:
+            pools["indexer"].device_buffers = list(pools["indexer"].data.unbind(1))
+        device = SimpleNamespace(
+            full_kv_pool=SimpleNamespace(
+                get_cpu_copy=lambda indices: [[kv[:, indices, i]] for i in range(depth)]
+            ),
+            _mamba_translate=lambda slots: slots,
+        )
+        host = SimpleNamespace(host_value=torch.arange(64), value=None)
+        checkpoint = SimpleNamespace(host_value=torch.tensor([0]), value=None)
+        gpu = SimpleNamespace(host_value=None, value=torch.arange(128))
+        last = SimpleNamespace(host_value=None, value=torch.tensor([2]))
+        tail = SimpleNamespace(
+            key=range(128),
+            hash_value=["b", "c"],
+            children={},
+            component=lambda ct: gpu if ct == 0 else last,
+        )
+        head = SimpleNamespace(
+            key=range(64),
+            hash_value=["a"],
+            children={1: tail},
+            component=lambda ct: host if ct == 0 else checkpoint,
+        )
+        tree = SimpleNamespace(
+            tree_core=SimpleNamespace(root_node=SimpleNamespace(children={1: head})),
+            page_size=64,
+            cache_controller=SimpleNamespace(storage_backend=storage),
+            sidecar_pool_specs=(
+                [SimpleNamespace(pool_name="indexer", indices_from_pool="kv")]
+                if qsa
+                else []
+            ),
+        )
+        scheduler = SimpleNamespace(
+            tree_cache=tree,
+            is_fully_idle=lambda: True,
+            token_to_kv_pool_allocator=SimpleNamespace(get_kvcache=lambda: device),
+        )
+        args = (scheduler, lease, time.monotonic() + 90, scale_in_command)
+        result = preserve(*args)
+        assert result["blocks"] == 3
+        # Evicted state leaves the same KV keys, but a different rank inventory.
+        last.value = None
+        assert preserve(*args)["digest"] != result["digest"]
+        last.value = torch.tensor([1, 2])
+        with pytest.raises(ValueError, match="checkpoint slot"):
+            preserve(*args)
+        if qsa:
+            last.value = torch.tensor([2])
+            tree.sidecar_pool_specs.clear()
+            with pytest.raises(ValueError, match="sidecar"):
+                preserve(*args)
+            del storage._layouts["indexer"]
+            with pytest.raises(ValueError, match="hybrid Qwen pools"):
+                storage.on_host_pools_registered()
+
+    actor.release_scale_in(lease)
+    for rank in range(2):
+        reader, pools = replica(rank)
+        keys = ["a", "b", "c"]
+        transfers = [
+            PoolTransfer(
+                "mamba", torch.arange(2), ["a", "c"], PoolHitPolicy.TRAILING_PAGES
+            )
+        ]
+        if qsa:
+            transfers.append(PoolTransfer("indexer", torch.arange(192), keys))
+        lookup = [
+            PoolTransfer("mamba", keys=[""], hit_policy=PoolHitPolicy.TRAILING_PAGES),
+            *transfers[1:],
+        ]
+        assert reader.batch_exists_v2(keys, lookup).restorable_prefix_pages == [1, 3]
+        assert reader.batch_exists_v2(keys[:2], lookup).kv_hit_pages == 1
+        assert reader.batch_exists_v2(["other"], lookup).kv_hit_pages == 0
+        assert reader.batch_get_v1(keys, torch.arange(192)) == [True] * 3
+        assert all(all(ok) for ok in reader.batch_get_v2(transfers).values())
+        depth = pools["kv"].layer_num
+        expected = (
+            torch.arange(2 * depth * 128, dtype=torch.uint8).reshape(2, 128, depth)
+            + rank
+        )
+        assert torch.equal(pools["kv"].get_data_page(64), expected[:, :64].flatten())
+        state = pools["mamba"].buffer_info
+        raw = torch.cat(
+            [
+                t[:, 2].contiguous().view(torch.uint8).flatten()
+                for t in (state.temporal, *state.conv)
+            ]
+        )
+        assert torch.equal(pools["mamba"].get_data_page(1), raw)
+        for pool in pools.values():
+            assert pool.get_data_page(0)[0].item() == rank + 1
+        if qsa:
+            assert pools["indexer"].get_data_page(128)[0].item() == rank + 1 + 6 * depth
 
 
 def _mla_scheduler(storage, sources, host_window=False):

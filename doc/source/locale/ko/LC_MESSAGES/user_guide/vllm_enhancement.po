@@ -741,3 +741,7 @@ msgstr "Xavier 인계를 지원하는 MLX 복제본 정책에서는 ``enable_xav
 #: ../../source/user_guide/vllm_enhancement.rst
 msgid "Size ``xavier_cache_bytes`` for the distinct pages of all resident prompt prefixes on the departing replica and any pages reserved by other handoffs. Each 64-token page costs ``256 * num_layers * num_kv_heads * head_dim`` bytes, even for a partial page. Limit each replica's local cache with ``prompt_cache_size`` (default 2 entries) and ``prompt_cache_bytes`` (no byte limit by default)."
 msgstr "``xavier_cache_bytes`` 를 설정할 때 제거할 복제본의 로컬 캐시에 남은 모든 프롬프트 접두사 페이지와 다른 인계에서 예약한 페이지를 중복 없이 계산하세요. 각 페이지는 64개 토큰을 담으며 일부만 사용해도 ``256 * num_layers * num_kv_heads * head_dim`` 바이트를 차지합니다. 각 복제본의 로컬 캐시는 ``prompt_cache_size`` (기본값 2개 항목)와 ``prompt_cache_bytes`` (기본값은 바이트 제한 없음)로 제한할 수 있습니다."
+
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid "For text requests on Qwen3.5, Qwen3.6 and Qwen3.8 (including Flash-Next), use SGLang 0.5.23. For Qwen4-35B-A3B, use the pinned SGLang build or 1.0.1. Each PP stage needs both full and linear attention layers. Xavier uses 64-token pages and page-first HiCache. A prefix can be reused only up to a saved recurrent state with all matching KV pages and, for Flash-Next and Qwen4, compressed index pages."
+msgstr "Qwen3.5, Qwen3.6 및 Qwen3.8(Flash-Next 포함)의 텍스트 요청에는 SGLang 0.5.23을 사용하세요. Qwen4-35B-A3B에는 모델 설정에 지정된 SGLang 빌드 또는 1.0.1을 사용하세요. 각 PP 단계에는 전체 어텐션 계층과 선형 어텐션 계층이 모두 필요합니다. Xavier는 페이지당 64개 토큰을 담는 페이지 우선 HiCache를 사용합니다. 순환 상태가 저장되고 해당 KV 페이지가 모두 있는 지점까지만 접두사를 재사용할 수 있습니다. Flash-Next와 Qwen4에는 압축 인덱스 페이지도 필요합니다."

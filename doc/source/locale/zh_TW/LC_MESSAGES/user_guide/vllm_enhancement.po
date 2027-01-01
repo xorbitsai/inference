@@ -715,3 +715,7 @@ msgstr "MLX 使用支援 Xavier 交接的副本策略時，請設定 ``enable_xa
 #: ../../source/user_guide/vllm_enhancement.rst
 msgid "Size ``xavier_cache_bytes`` for the distinct pages of all resident prompt prefixes on the departing replica and any pages reserved by other handoffs. Each 64-token page costs ``256 * num_layers * num_kv_heads * head_dim`` bytes, even for a partial page. Limit each replica's local cache with ``prompt_cache_size`` (default 2 entries) and ``prompt_cache_bytes`` (no byte limit by default)."
 msgstr "設定 ``xavier_cache_bytes`` 時，請計入待移除副本本機所有常駐提示詞前綴的快取頁，以及其他交接已預留的頁面。相同的頁面只計一次。每頁容納 64 個 token，占用 ``256 * num_layers * num_kv_heads * head_dim`` 位元組，未滿一頁也按整頁計算。可透過 ``prompt_cache_size`` （預設 2 筆）和 ``prompt_cache_bytes`` （預設不限位元組數）限制每個副本的本機快取。"
+
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid "For text requests on Qwen3.5, Qwen3.6 and Qwen3.8 (including Flash-Next), use SGLang 0.5.23. For Qwen4-35B-A3B, use the pinned SGLang build or 1.0.1. Each PP stage needs both full and linear attention layers. Xavier uses 64-token pages and page-first HiCache. A prefix can be reused only up to a saved recurrent state with all matching KV pages and, for Flash-Next and Qwen4, compressed index pages."
+msgstr "Qwen3.5、Qwen3.6 和 Qwen3.8（含 Flash-Next）的文字請求使用 SGLang 0.5.23，Qwen4-35B-A3B 使用模型設定指定的 SGLang 建置版本或 1.0.1。每個 PP 階段都需要同時包含全注意力層和線性注意力層。Xavier 使用每頁 64 個 token 的頁面優先 HiCache 配置。前綴只能重用到已儲存循環狀態且對應 KV 頁面齊全的位置。Flash-Next 和 Qwen4 還需要對應的壓縮索引頁面。"

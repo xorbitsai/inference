@@ -143,6 +143,12 @@ With a replica policy that supports Xavier handoff, use SGLang 0.5.23 and full-a
 
 On SGLang 0.5.23, Xavier also transfers DeepSeek V2/V3 MLA pages, GLM-5.3 KV and index pages, and DeepSeek V4/V4.1 compressed pages and sliding-window state. V4/V4.1 require paged HiCache and PP=1. Each GLM pipeline stage needs at least one layer with its own index. Only one TP rank per stage writes replicated pages. Budget one slot per retained pool page, sized for the largest page across all pools and stages.
 
+For text requests on Qwen3.5, Qwen3.6 and Qwen3.8 (including Flash-Next), use SGLang
+0.5.23. For Qwen4-35B-A3B, use the pinned SGLang build or 1.0.1. Each PP stage needs
+both full and linear attention layers. Xavier uses 64-token pages and page-first
+HiCache. A prefix can be reused only up to a saved recurrent state with all matching
+KV pages and, for Flash-Next and Qwen4, compressed index pages.
+
 .. _xavier-trt-llm:
 
 TRT-LLM replicas
