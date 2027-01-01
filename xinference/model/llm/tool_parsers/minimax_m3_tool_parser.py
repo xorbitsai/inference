@@ -1,12 +1,11 @@
-import json
 import logging
 import re
 import xml.etree.ElementTree as ET
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 from xml.sax.saxutils import escape
 
 from . import register_tool_parser
-from .abstract_tool_parser import ToolParser
+from .abstract_tool_parser import ToolParser, prompt_opens_reasoning_var
 
 logger = logging.getLogger(__name__)
 
@@ -63,30 +62,97 @@ class MiniMaxM3ToolParser(ToolParser):
             re.DOTALL,
         )
 
-    def _parse_param_value(self, value: str, is_string: bool = False) -> Any:
+    def _parse_param_value(self, value: str, schema: Any, root: Any) -> Any:
+        schema = self._resolve_schema(schema, root)
         # A string value sits inline between the tags, so its whitespace is data.
-        if is_string:
+        if isinstance(schema, dict) and schema.get("type") == "string":
             return value
         value = value.strip()
         if not value:
+            # The template writes an empty list or object as an empty element.
+            types = self._non_null_types(schema)
+            if types == {"array"}:
+                return []
+            if types == {"object"}:
+                return {}
             return value
-        try:
-            return json.loads(value)
-        except Exception:
-            return value
+        return self._decode_value(value, schema, root)
 
-    def _parse_xml_element(self, element: ET.Element) -> Any:
+    def _non_null_types(self, schema: Any) -> Set[str]:
+        return (self._schema_types(schema) or set()) - {"null"}
+
+    @staticmethod
+    def _follow_refs(schema: Any, root: Any) -> Any:
+        """Follow local ``$ref`` pointers."""
+        for _ in range(16):
+            ref = schema.get("$ref") if isinstance(schema, dict) else None
+            if not isinstance(ref, str):
+                return schema
+            if not ref.startswith("#/"):
+                return None
+            schema = root
+            for part in ref[2:].split("/"):
+                part = part.replace("~1", "/").replace("~0", "~")
+                schema = schema.get(part) if isinstance(schema, dict) else None
+        return None
+
+    def _resolve_schema(self, schema: Any, root: Any) -> Any:
+        """
+        Resolve the references of a schema and of the branches of its union, as
+        Pydantic writes nested and ``Optional`` types. The union itself is kept,
+        because it says that null is allowed.
+        """
+        schema = self._follow_refs(schema, root)
+        for key in ("anyOf", "oneOf"):
+            options = schema.get(key) if isinstance(schema, dict) else None
+            if isinstance(options, list):
+                options = [self._follow_refs(option, root) for option in options]
+                schema = {**schema, key: options}
+        return schema
+
+    def _child_schema(self, schema: Any, root: Any, key: Optional[str] = None) -> Any:
+        """Return the schema of an object's ``key``, or of an array's items."""
+        for _ in range(16):
+            schema = self._resolve_schema(schema, root)
+            if not isinstance(schema, dict):
+                return None
+            options = schema.get("anyOf") or schema.get("oneOf")
+            if "type" in schema or not isinstance(options, list):
+                break
+            # A value with children is not null, so it follows the other branch.
+            options = [option for option in options if option != {"type": "null"}]
+            if len(options) != 1:
+                break
+            schema = options[0]
+        if key is None:
+            return schema.get("items")
+        properties = schema.get("properties")
+        if isinstance(properties, dict) and key in properties:
+            return properties[key]
+        return schema.get("additionalProperties")
+
+    def _parse_xml_element(
+        self, element: ET.Element, schema: Any = None, root: Any = None
+    ) -> Any:
         children = list(element)
         if not children:
-            return self._parse_param_value(element.text or "")
+            return self._parse_param_value(element.text or "", schema, root)
 
-        if all(child.tag == "item" for child in children):
-            return [self._parse_xml_element(child) for child in children]
+        # An object can have a property named "item" as well.
+        types = self._non_null_types(self._resolve_schema(schema, root))
+        is_object = types == {"object"}
+        if not is_object and all(child.tag == "item" for child in children):
+            item_schema = self._child_schema(schema, root)
+            return [
+                self._parse_xml_element(child, item_schema, root) for child in children
+            ]
 
         result: Dict[str, Any] = {}
         duplicate_tags = set()
         for child in children:
-            child_value = self._parse_xml_element(child)
+            child_value = self._parse_xml_element(
+                child, self._child_schema(schema, root, child.tag), root
+            )
             if child.tag not in result:
                 result[child.tag] = child_value
             elif child.tag in duplicate_tags:
@@ -121,20 +187,28 @@ class MiniMaxM3ToolParser(ToolParser):
                 next_close = text.find(NAMESPACED_END, next_close + len(NAMESPACED_END))
         return -1
 
-    def _scan_blocks(self, text: str) -> Tuple[List[str], Optional[int]]:
-        """Split text into plain text and blocks, left to right.
+    def _scan_segments(self, text: str) -> Tuple[List[Tuple[str, bool]], Optional[int]]:
+        """Split text into plain text, reasoning, and tool-call segments, left to right.
 
         Each block ends at the end tag of its own format, so a tag of the
-        other format inside an argument is text. Returns the segments and the
-        index where an unclosed block starts, if any.
+        other format inside an argument is text. The boolean marks a reasoning
+        block, whose contents stay text even when they quote tool markup.
+        Returns the segments and the index where an unclosed tool-call block
+        starts, if any.
         """
         pairs = {
             NAMESPACED_START: NAMESPACED_END,
             self.tool_call_start_token: self.tool_call_end_token,
             self.think_start_token: self.think_end_token,
         }
-        segments: List[str] = []
+        segments: List[Tuple[str, bool]] = []
         pos = search = 0
+        if prompt_opens_reasoning_var.get():
+            end = text.find(self.think_end_token)
+            if end == -1:
+                return ([(text, True)] if text else []), None
+            pos = search = end + len(self.think_end_token)
+            segments.append((text[:pos], True))
         while True:
             found = [(text.find(tag, search), tag) for tag in pairs]
             found = [(index, tag) for index, tag in found if index != -1]
@@ -145,19 +219,30 @@ class MiniMaxM3ToolParser(ToolParser):
                 end = self._find_namespaced_block_end(text, index)
             else:
                 end = text.find(pairs[tag], index + len(tag))
-            if end == -1 and tag == self.think_start_token:
-                # An unclosed think block is text; keep looking for tool calls.
-                search = index + len(tag)
-                continue
             if index > pos:
-                segments.append(text[pos:index])
+                segments.append((text[pos:index], False))
             if end == -1:
+                if tag == self.think_start_token:
+                    # An unclosed think block stays text until its closing tag
+                    # or end of output.
+                    segments.append((text[index:], True))
+                    return segments, None
                 return segments, index
             pos = search = end + len(pairs[tag])
-            segments.append(text[index:pos])
+            segments.append((text[index:pos], tag == self.think_start_token))
         if pos < len(text):
-            segments.append(text[pos:])
+            segments.append((text[pos:], False))
         return segments, None
+
+    def _scan_blocks(self, text: str) -> Tuple[List[str], Optional[int]]:
+        """Split text into plain text and blocks, left to right.
+
+        Each block ends at the end tag of its own format, so a tag of the
+        other format inside an argument is text. Returns the segments and the
+        index where an unclosed block starts, if any.
+        """
+        segments, unclosed = self._scan_segments(text)
+        return [segment for segment, _ in segments], unclosed
 
     def _block_format(self, segment: str) -> Optional[str]:
         """The start tag of the first tool-call block in segment, if any."""
@@ -191,6 +276,7 @@ class MiniMaxM3ToolParser(ToolParser):
             "&amp;",
             body,
         )
+        schema = self._parameters_schema(name)
         try:
             root = ET.fromstring(f"<root>{escaped_body}</root>")
         except ET.ParseError:
@@ -198,7 +284,7 @@ class MiniMaxM3ToolParser(ToolParser):
             # the model emits text that is not valid nested XML.
             return {
                 key: self._parse_param_value(
-                    value, self._is_string_parameter(name, key)
+                    value, self._child_schema(schema, schema, key), schema
                 )
                 for key, value in self.param_regex.findall(body)
             }
@@ -210,10 +296,9 @@ class MiniMaxM3ToolParser(ToolParser):
                 key = element.attrib["name"]
             else:
                 key = element.tag
-            if len(element) == 0 and self._is_string_parameter(name, key):
-                value = self._parse_param_value(element.text or "", is_string=True)
-            else:
-                value = self._parse_xml_element(element)
+            value = self._parse_xml_element(
+                element, self._child_schema(schema, schema, key), schema
+            )
             if key not in args:
                 args[key] = value
             elif key in duplicate_keys:
@@ -279,29 +364,32 @@ class MiniMaxM3ToolParser(ToolParser):
             []
         )
         try:
-            function_calls, unclosed = self._scan_blocks(model_output)
+            segments, unclosed = self._scan_segments(model_output)
             unclosed_text = None
             if unclosed is not None:
                 if model_output.startswith(NAMESPACED_START, unclosed):
                     # An unclosed M3 block is an unfinished turn, not a call.
                     unclosed_text = model_output[unclosed:]
                 else:
-                    function_calls.append(model_output[unclosed:])
-            if not function_calls:
+                    segments.append((model_output[unclosed:], False))
+            if not segments:
                 return [(model_output, None, None)]
 
-            for function_call in function_calls:
-                block_format = self._block_format(function_call)
+            for segment, is_think in segments:
+                if is_think:
+                    results.append((segment, None, None))
+                    continue
+                block_format = self._block_format(segment)
                 if block_format is not None:
-                    invokes = self._parse_invoke_calls(function_call, block_format)
+                    invokes = self._parse_invoke_calls(segment, block_format)
                     if not invokes:
-                        results.append((function_call, None, None))
+                        results.append((segment, None, None))
                         continue
                     for name, args in invokes:
                         results.append((None, name, args))
                 else:
-                    if function_call:
-                        results.append((function_call, None, None))
+                    if segment:
+                        results.append((segment, None, None))
             if unclosed_text:
                 results.append((unclosed_text, None, None))
             return results

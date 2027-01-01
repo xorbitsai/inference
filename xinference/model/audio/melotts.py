@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 import logging
-from io import BytesIO
+import math
 from typing import TYPE_CHECKING, Optional
 
 from ...core.exceptions import InvalidModelRequestError
@@ -57,8 +57,11 @@ class MeloTTSModel:
 
         import nltk
 
-        # English language requires download averaged_perceptron_tagger_eng
-        nltk.download("averaged_perceptron_tagger_eng")
+        # Avoid fetching the remote NLTK index when the tagger is installed.
+        try:
+            nltk.data.find("taggers/averaged_perceptron_tagger_eng/")
+        except LookupError:
+            nltk.download("averaged_perceptron_tagger_eng")
 
         # The yaml config loaded from model has hard-coded the import paths. please refer to: load_hyperpyyaml
         sys.path.insert(0, os.path.join(os.path.dirname(__file__), "../../thirdparty"))
@@ -83,12 +86,20 @@ class MeloTTSModel:
         stream: bool = False,
         **kwargs,
     ):
-        import soundfile
+        # MeloTTS stretches the audio by 1 / speed, so zero divides by zero
+        # and a negative speed produces a negative length scale.
+        if (
+            isinstance(speed, bool)
+            or not isinstance(speed, (int, float))
+            or not math.isfinite(speed)
+            or speed <= 0
+        ):
+            raise InvalidModelRequestError("speed must be a positive number")
 
-        from .utils import apply_audio_seed
+        from .utils import apply_audio_seed, encode_soundfile_audio
 
         if stream:
-            raise Exception("MeloTTS does not support stream mode.")
+            raise InvalidModelRequestError("MeloTTS does not support stream mode.")
         apply_audio_seed(kwargs)
         assert self._model is not None
         speaker_ids = self._model.hps.data.spk2id
@@ -103,13 +114,6 @@ class MeloTTSModel:
             text=input, speaker_id=speaker_ids[voice], speed=speed, **kwargs
         )
         # Save the generated audio
-        with BytesIO() as out:
-            with soundfile.SoundFile(
-                out,
-                "w",
-                self._model.hps.data.sampling_rate,
-                1,
-                format=response_format.upper(),
-            ) as f:
-                f.write(audio)
-            return out.getvalue()
+        return encode_soundfile_audio(
+            audio, self._model.hps.data.sampling_rate, response_format
+        )

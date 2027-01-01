@@ -395,22 +395,16 @@ msgstr ""
 "das Hinzufügen von Replikaten beschreibt die verlinkte Anleitung."
 
 #: ../source/user_guide/zero_downtime_upgrade.rst:149
-msgid ""
-"The current engine serves until its replacement is healthy, then existing requests "
-"finish on the old engine. Compatible engine and PyTorch versions can share retained "
-"weights, but each engine needs its own KV cache and CUDA graphs. Reserve extra GPU "
-"memory; incompatible versions also need a separate weight cache. Insufficient memory "
-"rejects the upgrade while the current engine keeps serving. See "
-":ref:`launch_weight_cache_reload` for supported changes and limitations."
-msgstr ""
-"Die aktuelle Engine bedient Anfragen, bis der Ersatz die Zustandsprüfung bestanden "
-"hat. Bestehende Anfragen werden anschließend auf der alten Engine abgeschlossen. "
-"Kompatible Engine- und PyTorch-Versionen können erhaltene Gewichte teilen, benötigen "
-"jedoch jeweils eigene KV-Caches und CUDA-Graphen. Reservieren Sie zusätzlichen GPU-"
-"Speicher; inkompatible Versionen benötigen außerdem einen separaten Gewichtscache. Bei"
-" Speichermangel wird das Upgrade abgelehnt und die aktuelle Engine läuft weiter. "
-"Unterstützte Änderungen und Einschränkungen finden Sie unter "
-":ref:`launch_weight_cache_reload`."
+msgid "vLLM in-place upgrades reuse the retained weights and the shared GPU KV pool. New requests switch to the replacement after its health check. Existing requests finish on the old engine. If the pool is unavailable or memory is insufficient, the upgrade fails and the current engine keeps serving. See :ref:`launch_weight_cache_reload` for requirements."
+msgstr "Bei In-Place-Upgrades von vLLM werden die vorgehaltenen Gewichte und der gemeinsame GPU-KV-Pool wiederverwendet. Nach der Zustandsprüfung übernimmt die neue Engine neue Anfragen. Laufende Anfragen enden auf der bisherigen Engine. Fehlt der Pool oder reicht der Speicher nicht aus, schlägt das Upgrade fehl und die bisherige Engine bedient weiter Anfragen. Die Voraussetzungen stehen unter :ref:`launch_weight_cache_reload`."
+
+#: ../../source/user_guide/zero_downtime_upgrade.rst:268
+msgid "Xinference ignores the retired ``enable_kv_cache_handoff`` setting, even when a saved launch configuration sets it to ``false``. Supported vLLM launches use the shared KV pool automatically. Setting ``enable_weight_cache=False`` at launch disables weight retention, the shared pool and in-place engine replacement."
+msgstr "Xinference ignoriert die frühere Einstellung ``enable_kv_cache_handoff``, auch wenn sie in einer gespeicherten Startkonfiguration auf ``false`` gesetzt ist. Bei unterstützten vLLM-Konfigurationen wird der gemeinsame KV-Pool beim Start automatisch verwendet. Mit ``enable_weight_cache=False`` beim Start deaktivieren Sie die Aufbewahrung der Gewichte, den gemeinsamen Pool und den Austausch der Engine im laufenden Betrieb."
+
+#: ../../source/user_guide/zero_downtime_upgrade.rst:268
+msgid "If the original vLLM engine cannot synchronize all KV ranks during handoff, it shuts down to protect the cache. This interrupts active requests and reload reports ``restored=false``."
+msgstr "Kann die ursprüngliche vLLM-Engine bei der Übergabe nicht alle KV-Ranks synchronisieren, beendet sie sich zum Schutz des Caches. Laufende Anfragen brechen ab und der Status des Neuladens zeigt ``restored=false`` an."
 
 #: ../source/user_guide/zero_downtime_upgrade.rst:151
 msgid ""
@@ -767,9 +761,25 @@ msgid "``restore_worker(..., coordinators=...)`` accepts a list or tuple of ``-r
 msgstr "``restore_worker(..., coordinators=...)`` akzeptiert eine Liste oder ein Tupel von ``-rank0``-UIDs und prüft diese vor Registry-Änderungen. Das asynchrone ``filter_worker_inventory(ref, replicas)`` darf Beobachtungen nur einschränken; Fehler oder ein Zeitlimit von zehn Sekunden verhindern die Veröffentlichung der Registrierung. Worker-Katalogersetzung unterliegt Management-Zulassung und Drain; Anbieter serialisieren Snapshot-Auswahl und Katalogschreibzugriffe. API-Erweiterungen können ein asynchrones ``app.state.system_settings_provider(operation, data)`` für ``get``, ``save`` und ``reset`` setzen. Es übernimmt Persistenz und Token-Maskierung; ``ValueError`` bei ``save`` liefert HTTP 422."
 
 
-msgid "Providers must await ``call()`` directly in the callback task; task-spawning wrappers such as ``asyncio.wait_for`` and ``asyncio.shield`` are unsupported. Local port restore methods require provider-owned ordering while management is paused. Explicit coordinator UIDs are selected by the caller separately from replica filtering, because a Worker may host only a coordinator."
-msgstr "Anbieter müssen ``call()`` direkt im Callback-Task mit await aufrufen; Task-erzeugende Wrapper wie ``asyncio.wait_for`` und ``asyncio.shield`` werden nicht unterstützt. Während Verwaltungsoperationen pausieren, ordnet der Anbieter die lokalen Restore-Methoden. Explizite Coordinator-UIDs wählt der Aufrufer getrennt vom Replikafilter, da ein Worker nur einen Coordinator beherbergen kann."
+#: user_guide/zero_downtime_upgrade.rst:33
+msgid "For Xavier scale-in with LMCache, the replica policy provider must set ``SUPPORTS_XAVIER_SCALE_IN = True``. If a Supervisor authority is configured, it must also set ``supports_model_service_recovery = True`` and be able to restore the shared cache service after failover. The authority must implement ``destroy_model_service(ref)`` and reject stale sessions when destroying the cache."
+msgstr "Für das Verkleinern einer Xavier-Bereitstellung mit LMCache muss der Anbieter der Replikatrichtlinie ``SUPPORTS_XAVIER_SCALE_IN = True`` setzen. Wenn eine Supervisor-Autorität konfiguriert ist, muss diese außerdem ``supports_model_service_recovery = True`` setzen und den gemeinsamen Cache-Dienst nach einem Failover wiederherstellen können. Die Autorität muss ``destroy_model_service(ref)`` implementieren und beim Löschen des Caches veraltete Sitzungen ablehnen."
+
+msgid "Providers must await ``call()`` directly in the callback task. Task-spawning wrappers such as ``asyncio.wait_for`` and ``asyncio.shield`` are unsupported. Call ``restore_worker`` while management is paused. Once admission is active, ``restore_model_routes`` takes the model lock and checks each replica's registration on a single Worker. A busy lock or a changed registration raises ``ControlSessionRejected``. Explicit coordinator UIDs are selected by the caller separately from replica filtering, because a Worker may host only a coordinator."
+msgstr "Anbieter müssen ``call()`` direkt im Callback-Task mit await aufrufen; Task-erzeugende Wrapper wie ``asyncio.wait_for`` und ``asyncio.shield`` werden nicht unterstützt. Rufen Sie ``restore_worker`` bei pausierter Verwaltung auf. Sobald Verwaltungsanfragen wieder zugelassen sind, sperrt ``restore_model_routes`` das Modell und prüft die Registrierung jedes Replikats auf einem einzelnen Worker. Eine belegte Sperre oder eine geänderte Registrierung löst ``ControlSessionRejected`` aus. Explizite Coordinator-UIDs wählt der Aufrufer getrennt vom Replikafilter, da ein Worker nur einen Coordinator beherbergen kann."
+
+#: user_guide/zero_downtime_upgrade.rst:45
+msgid "Pass ``restore_model_routes(model_uid, services, groups)`` a list of ``(worker_ref, incarnation, rows)`` groups. Use current replica rows with their ``registration_id`` from ``controller_inventory(include_services=True)``. Include a service-only Worker with empty ``rows`` to verify its incarnation. Use the current ``worker_ref`` object from the local port’s ``workers()`` list. A raw or recreated reference to the same address is rejected with ``worker_registration_changed``. On a new Supervisor or after Worker replacement, pass the current ``extension_resources`` from ``controller_inventory(include_services=True)`` to ``restore_worker(..., extension_resources=...)`` so admission uses the Worker’s GPU allowlist. Omitting the argument preserves existing resources only for the same Worker incarnation. Passing ``None`` clears them."
+msgstr "Übergeben Sie ``restore_model_routes(model_uid, services, groups)`` eine Liste von Gruppen der Form ``(worker_ref, incarnation, rows)``. Verwenden Sie die aktuellen Replikazeilen mit ihrer ``registration_id`` aus ``controller_inventory(include_services=True)``. Geben Sie für einen Worker, der nur Dienste hostet, leere ``rows`` an, um seine Prozessinstanz zu prüfen. Verwenden Sie das aktuelle ``worker_ref``-Objekt aus der Liste, die ``workers()`` am lokalen Port zurückgibt. Eine direkte oder neu erstellte Referenz auf dieselbe Adresse wird mit ``worker_registration_changed`` abgelehnt. Übergeben Sie bei einem neuen Supervisor oder nach einem Worker-Austausch die aktuellen ``extension_resources`` aus ``controller_inventory(include_services=True)`` an ``restore_worker(..., extension_resources=...)``, damit die Zulassungsprüfung die Liste der erlaubten GPUs des Workers berücksichtigt. Ohne dieses Argument bleiben vorhandene Ressourcen nur bei derselben Worker-Instanz erhalten. Die explizite Übergabe von ``None`` löscht sie."
+
+#: user_guide/zero_downtime_upgrade.rst:47
+msgid "After registration commits, ``worker_inventory_applied(address)`` is a best-effort notification. It does not confirm route restoration. The provider must retry failed restores. The authority can set ``worker_registration_timeout`` to a finite positive number of seconds for the registration hook. The default is 60. Only values above 60 extend the Worker’s registration budget."
+msgstr "Nach Abschluss der Registrierung erfolgt die Benachrichtigung ``worker_inventory_applied(address)`` ohne Zustellgarantie. Sie bestätigt keine Wiederherstellung der Routen. Der Anbieter muss fehlgeschlagene Wiederherstellungen erneut versuchen. Die Autorität kann für den Registrierungs-Hook ``worker_registration_timeout`` auf eine endliche positive Sekundenzahl setzen. Der Standardwert ist 60. Nur Werte über 60 verlängern das Zeitlimit für die Registrierung des Workers."
 
 #: ../source/user_guide/zero_downtime_upgrade.rst:137
 msgid "After API, Supervisor or Worker replacement finishes, the Web UI refreshes cluster resource data. See :ref:`cluster_information` for GPU metrics and navigation."
 msgstr "Nach dem Austausch von API, Supervisor oder Worker aktualisiert die Weboberfläche die Cluster-Ressourcendaten. GPU-Metriken und Navigation sind unter :ref:`cluster_information` beschrieben."
+
+#: ../../user_guide/zero_downtime_upgrade.rst:277
+msgid "Use Python 3.11 or later for the target model environment. Xinference sets ``PYTHONSAFEPATH`` automatically and rejects the switch if the interpreter ignores it."
+msgstr "Verwenden Sie für die Zielumgebung des Modells Python 3.11 oder höher. Xinference setzt ``PYTHONSAFEPATH`` automatisch und lehnt den Wechsel ab, wenn der Interpreter diese Einstellung ignoriert."

@@ -1,3 +1,4 @@
+# CI: linux
 import json
 
 import httpx
@@ -5,6 +6,7 @@ import pytest
 
 from xinference.api import restful_api as module
 
+from .deep_json import too_deeply_nested
 from .test_anthropic_messages import make_app, make_rest_api
 
 
@@ -180,3 +182,45 @@ async def test_count_tokens_preserves_rate_limit_errors(monkeypatch):
             json={"model": "local", "messages": [{"role": "user", "content": "hello"}]},
         )
     assert response.status_code == 429
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "content",
+    [
+        b"{",
+        # Past the JSON decoder's depth limit, which raises RecursionError:
+        # built in the test, as the depth depends on the interpreter.
+        None,
+    ],
+    ids=["invalid", "nested"],
+)
+async def test_count_tokens_rejects_malformed_json_as_client_error(
+    monkeypatch, content
+):
+    if content is None:
+        content = too_deeply_nested(b'{"model": "local", "x": ', b"}")
+    api = make_rest_api()
+
+    async def require_model(*args):
+        pytest.fail("A malformed body must not reach the model")
+
+    monkeypatch.setattr(module, "require_model", require_model)
+    app = make_app(api)
+    app.add_api_route(
+        "/v1/messages/count_tokens", api.count_anthropic_tokens, methods=["POST"]
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        response = await client.post(
+            "/v1/messages/count_tokens",
+            headers={
+                "anthropic-version": "2023-06-01",
+                "content-type": "application/json",
+            },
+            content=content,
+        )
+    assert response.status_code == 400, response.text
+    assert response.json()["type"] == "error"
+    assert response.json()["error"]["type"] == "invalid_request_error"

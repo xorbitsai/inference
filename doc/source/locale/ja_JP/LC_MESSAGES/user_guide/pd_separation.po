@@ -9,6 +9,10 @@ msgstr ""
 "Plural-Forms: nplurals=1; plural=0;\n"
 
 
+#: ../../source/user_guide/pd_separation.rst:180
+msgid "For direct Xavier handoff between vLLM replicas, launch fails if Xinference detects incompatible KV cache data types after the engines initialize. Xavier still checks the cache layout during transfer."
+msgstr "vLLM レプリカ間で Xavier による直接転送を使用する場合、エンジンの初期化後に Xinference が KV キャッシュのデータ型の不一致を検出すると、起動に失敗します。Xavier は転送時にもキャッシュのレイアウトを確認します。"
+
 #: ../../source/user_guide/pd_separation.rst
 msgid ""
 "With ``tensorrt-llm>=1.4.0rc3,<1.5``, ordinary sharing and Xavier P/D "

@@ -26,6 +26,19 @@ class TokenizationWorkerUnavailable(RuntimeError):
     """Raised when the isolated tokenization process pool is unavailable."""
 
 
+async def _wait_for_completion(
+    future: asyncio.Future[Any],
+) -> asyncio.CancelledError | None:
+    """Wait without cancelling the underlying work and return the first cancellation."""
+    cancelled = None
+    while not future.done():
+        try:
+            await asyncio.wait({future})
+        except asyncio.CancelledError as exc:
+            cancelled = cancelled or exc
+    return cancelled
+
+
 class TokenizationService:
     """Run prompt rendering/tokenization in a bounded spawn process pool."""
 
@@ -160,7 +173,6 @@ class TokenizationService:
         await self._publish_gate_snapshot()
         started = time.monotonic()
         outcome = "completed"
-        future: asyncio.Future[TokenBudget] | None = None
         executor = self._executor
         try:
             loop = asyncio.get_running_loop()
@@ -169,19 +181,27 @@ class TokenizationService:
                 estimate_in_worker,
                 payload,
             )
-            # Shield the process future so request cancellation does not make
-            # the slot available while CPU tokenization is still running.
-            return await asyncio.shield(future)
+            # Hold the slot until both the worker and any recovery have finished.
+            cancelled = await _wait_for_completion(future)
+            if cancelled is not None:
+                if not future.cancelled() and isinstance(
+                    future.exception(), BrokenProcessPool
+                ):
+                    # A further cancellation must not interrupt startup probes
+                    # after the replacement executor has been published.
+                    recovery = asyncio.create_task(
+                        self._replace_broken_executor(executor)
+                    )
+                    await _wait_for_completion(recovery)
+                    if not recovery.cancelled():
+                        try:
+                            recovery.result()
+                        except Exception:
+                            logger.exception("Failed to replace tokenization executor")
+                raise cancelled
+            return future.result()
         except asyncio.CancelledError:
             outcome = "cancelled"
-            if future is not None:
-                try:
-                    await asyncio.shield(future)
-                except (Exception, asyncio.CancelledError):
-                    # The worker future can itself be cancelled or propagate
-                    # CancelledError. Either way, keep the outer cancellation
-                    # and let the finally block release the admission slot.
-                    pass
             raise
         except BrokenProcessPool as exc:
             outcome = "worker_unavailable"

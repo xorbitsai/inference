@@ -214,8 +214,8 @@ msgid "Storage backends"
 msgstr "스토리지 백엔드"
 
 #: source/user_guide/vllm_enhancement.rst:34
-msgid "``xavier_cache_backend=\"native\"`` is the default and keeps the existing CPU and GPU cache behavior. The optional ``lmcache`` backend adds external prefix-cache storage for ordinary vLLM V1, SGLang and TRT-LLM replicas. Install ``xinference[xavier-lmcache]`` in the Linux environment hosting storage: each vLLM transfer actor's environment, or the supervisor environment for SGLang and TRT-LLM. Model environments can remain separate. This adapter targets LMCache >= ``0.5.6`` and < ``0.6`` with the native extension for the selected L2 backend, and Python 3.10 through 3.13."
-msgstr "``xavier_cache_backend=\"native\"`` 가 기본값이며 기존 CPU/GPU 캐시 동작을 유지합니다. 선택적인 ``lmcache`` 백엔드는 일반 vLLM V1, SGLang, TRT-LLM 복제본에 외부 접두사 캐시 스토리지을 제공합니다. 저장소를 호스팅하는 Linux 환경에 ``xinference[xavier-lmcache]`` 를 설치하세요. vLLM은 각 전송 actor 환경, SGLang과 TRT-LLM은 supervisor 환경을 사용합니다. 모델 환경은 분리할 수 있습니다. 이 어댑터는 선택한 L2 백엔드의 네이티브 확장이 있는 LMCache >= ``0.5.6`` 및 < ``0.6``, Python 3.10~3.13을 대상으로 합니다."
+msgid "``xavier_cache_backend=\"native\"`` is the default and keeps the existing CPU and GPU cache behavior. The optional ``lmcache`` backend adds external prefix-cache storage for ordinary vLLM V1, SGLang and TRT-LLM replicas. Install ``xinference[xavier-lmcache]`` in the Linux environment hosting storage: each vLLM transfer actor's environment, or the supervisor environment for SGLang and TRT-LLM. Model environments can remain separate. This adapter targets LMCache >= ``0.5.6`` and < ``0.6`` with the native extension for the selected L2 backend, and Python 3.11 through 3.13."
+msgstr "``xavier_cache_backend=\"native\"`` 가 기본값이며 기존 CPU/GPU 캐시 동작을 유지합니다. 선택적인 ``lmcache`` 백엔드는 일반 vLLM V1, SGLang, TRT-LLM 복제본에 외부 접두사 캐시 스토리지을 제공합니다. 저장소를 호스팅하는 Linux 환경에 ``xinference[xavier-lmcache]`` 를 설치하세요. vLLM은 각 전송 actor 환경, SGLang과 TRT-LLM은 supervisor 환경을 사용합니다. 모델 환경은 분리할 수 있습니다. 이 어댑터는 선택한 L2 백엔드의 네이티브 확장이 있는 LMCache >= ``0.5.6`` 및 < ``0.6``, Python 3.11~3.13을 대상으로 합니다."
 
 #: source/user_guide/vllm_enhancement.rst:36
 msgid "Select the backend when launching the model:"
@@ -310,16 +310,29 @@ msgid ""
 "rank stores and loads its own shard of a block; a block is shared once all "
 "of its shards are stored. Blocks that cover image placeholders are keyed by "
 "the image content. Only the cache groups that vLLM itself reuses for prefix "
-"hits are shared; vLLM rebuilds per-request state such as sliding windows. "
-"These cache groups must use one block size, so models that mix block sizes "
-"are rejected with TP>1 or multimodal inputs."
+"hits are shared. Shared groups must use the same block size when TP or PP "
+"exceeds one or inputs are multimodal. On vLLM 0.35 and 0.36, this rule also "
+"applies to single-GPU text models with prefix-cacheable sliding windows."
 msgstr ""
 "CPU 스냅샷을 공유하는 일반 복제본(``xavier_cache_bytes`` 미설정)은 텐서 병렬로 여러 GPU에 걸쳐 실행할 수 있고"
 " 멀티모달 모델을 서빙할 수 있습니다. 모든 복제본에 동일한 ``tensor_parallel_size`` 와 ``n_gpu`` 를 "
 "지정하세요. 각 TP 랭크는 블록의 자기 샤드를 저장하고 로드하며, 모든 샤드가 저장된 뒤에 블록이 공유됩니다. 이미지 자리표시자를 "
-"포함하는 블록은 이미지 내용을 키에 포함합니다. vLLM 자체가 프리픽스 적중에 재사용하는 캐시 그룹만 공유되며, 슬라이딩 윈도우와 같은"
-" 요청별 상태는 vLLM이 다시 만듭니다. 이 캐시 그룹들은 하나의 블록 크기를 사용해야 하므로, 블록 크기가 섞인 모델은 TP>1 또는"
-" 멀티모달 입력에서 거부됩니다."
+"포함하는 블록은 이미지 내용을 키에 포함합니다. vLLM 자체가 프리픽스 적중에 재사용하는 캐시 그룹만 공유됩니다. TP 또는 PP가 "
+"1보다 크거나 입력이 멀티모달인 경우 모든 공유 그룹의 블록 크기가 같아야 합니다. vLLM 0.35와 0.36에서는 접두사 캐싱을 "
+"지원하는 슬라이딩 윈도우가 있는 텍스트 모델을 단일 GPU에서 실행할 때도 이 규칙이 적용됩니다."
+
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid ""
+"On vLLM 0.35 and 0.36, prefix-cacheable sliding windows require Xavier CPU "
+"snapshots on ordinary replicas (``hybrid`` role). Omit "
+"``xavier_gpu_cache_bytes``. You can also set it to ``0`` for a single "
+"replica or when TP or PP exceeds 1. Xavier rejects P/D roles, positive GPU "
+"budgets and ``0`` on multiple unsharded replicas at launch."
+msgstr ""
+"vLLM 0.35와 0.36에서 접두사 캐싱을 지원하는 슬라이딩 윈도우를 사용하려면 일반 복제본(``hybrid`` 역할)에서 "
+"Xavier CPU 스냅샷을 사용해야 합니다. ``xavier_gpu_cache_bytes`` 설정은 생략하세요. 복제본이 하나이거나 "
+"TP 또는 PP가 1보다 크면 ``0`` 으로 설정할 수도 있습니다. Xavier는 시작 시 P/D 역할, 양수인 GPU 예산, 분할되지"
+" 않은 여러 복제본에서의 ``0`` 설정을 거부합니다."
 
 #: ../../source/user_guide/vllm_enhancement.rst
 msgid ""
@@ -455,26 +468,21 @@ msgstr ""
 msgid "Native storage"
 msgstr "네이티브 스토리지"
 
-#: ../../source/user_guide/vllm_enhancement.rst:142
-msgid ""
-"The default ``xavier_cache_backend=\"native\"`` uses each engine's Xavier "
-"cache implementation. ``xavier_cache_bytes`` sets the shared CPU budget for "
-"SGLang, TRT-LLM and MLX; it is not a vLLM setting. vLLM's GPU history uses "
-"``xavier_gpu_cache_bytes``. These budgets exclude weights, engine KV pools "
-"and transfer buffers. Choose the engine above before sizing storage."
-msgstr ""
-"기본 ``xavier_cache_backend=\"native\"`` 는 각 엔진의 Xavier 캐시 구현을 사용합니다. "
-"``xavier_cache_bytes`` 는 SGLang, TRT-LLM, MLX의 공유 CPU 예산이며 vLLM 설정이 아닙니다. "
-"vLLM GPU 기록은 ``xavier_gpu_cache_bytes`` 를 사용합니다. 이 예산은 가중치, 엔진 KV 풀 및 전송 버퍼를"
-" 제외합니다. 스토리지 크기를 정하기 전에 위에서 엔진을 선택하세요."
+#: ../../source/user_guide/vllm_enhancement.rst:226
+msgid "The default ``xavier_cache_backend=\"native\"`` uses each engine's Xavier cache. ``xavier_cache_bytes`` sets the shared CPU budget for vLLM CPU offload, SGLang, TRT-LLM and MLX. For fixed vLLM replicas, ``xavier_gpu_cache_bytes`` controls GPU history. Budget separately for weights, engine KV pools and transfers."
+msgstr "기본값인 ``xavier_cache_backend=\"native\"`` 는 각 엔진의 Xavier 캐시를 사용합니다. ``xavier_cache_bytes`` 는 vLLM CPU 오프로딩, SGLang, TRT-LLM 및 MLX의 공유 CPU 캐시 용량을 설정합니다. 복제본 수가 고정된 vLLM에서는 ``xavier_gpu_cache_bytes`` 로 GPU 기록을 관리합니다. 가중치, 엔진 KV 풀 및 전송 공간은 별도로 확보하세요."
+
+#: ../../source/user_guide/vllm_enhancement.rst:231
+msgid "With a replica policy that supports Xavier handoff, set ``enable_xavier=True`` on vLLM 0.34.x, 0.35.0 or 0.36.0 (0.36.0 for Qwen4). Each replica must use one Worker and the same checkpoint and KV layout. TP and PP are supported. ``xavier_cache_bytes`` defaults to 512 MiB for the shared CPU cache plus the same staging space per replica. Before scale-in, Xavier reserves space for all reusable GPU blocks. If they cannot fit, the replica keeps serving. Surviving and new replicas load the blocks on demand without LMCache."
+msgstr "Xavier 인계를 지원하는 복제본 정책을 사용할 때는 vLLM 0.34.x, 0.35.0 또는 0.36.0 (Qwen4는 0.36.0)에서 ``enable_xavier=True`` 를 설정하세요. 각 복제본은 단일 Worker에서 실행하고 체크포인트와 KV 레이아웃이 같아야 합니다. TP와 PP를 지원합니다. ``xavier_cache_bytes`` 의 기본값은 공유 CPU 캐시용 512 MiB이며 복제본마다 같은 크기의 임시 공간이 추가로 필요합니다. 축소 전에 Xavier는 재사용 가능한 모든 GPU 블록을 위한 공간을 예약합니다. 용량이 부족하면 복제본이 계속 요청을 처리합니다. 남은 복제본과 새 복제본은 LMCache 없이 필요에 따라 블록을 불러옵니다."
 
 #: ../../source/user_guide/vllm_enhancement.rst:149
 msgid "LMCache"
 msgstr "LMCache"
 
-#: ../../source/user_guide/vllm_enhancement.rst:213
-msgid "TRT-LLM does not support ``cache_salt`` through this adapter."
-msgstr "이 어댑터의 TRT-LLM은 ``cache_salt`` 를 지원하지 않습니다."
+#: ../../source/user_guide/vllm_enhancement.rst:362
+msgid "TRT-LLM rejects requests that specify ``cache_salt`` if the runtime lacks this parameter or the replica uses ``kv_connector_config``, Xavier or native P/D."
+msgstr "런타임에서 ``cache_salt`` 를 지원하지 않거나 복제본에서 ``kv_connector_config``, Xavier 또는 기본 P/D를 사용하면 TRT-LLM은 이 매개변수가 포함된 요청을 거부합니다."
 
 
 #: source/user_guide/vllm_enhancement.rst:184
@@ -677,3 +685,59 @@ msgstr "네이티브 CPU 스냅샷 예약은 5초로 제한됩니다. LMCache는
 #: user_guide/vllm_enhancement.rst:270
 msgid "A single non-recurrent vLLM replica with tensor parallelism and ``xavier_gpu_cache_bytes`` unset can restore its own LMCache snapshots. With vLLM >= ``0.34.0``, these replicas also support pipeline parallelism with DP=PCP=DCP=1. A prefix becomes reusable when every TP rank in every pipeline stage has stored its shard."
 msgstr "텐서 병렬을 사용하고 ``xavier_gpu_cache_bytes`` 를 설정하지 않은 단일 비순환 vLLM 복제본은 자체 LMCache 스냅샷을 복원할 수 있습니다. vLLM >= ``0.34.0`` 환경에서는 DP=PCP=DCP=1인 파이프라인 병렬화도 지원합니다. 모든 파이프라인 단계의 모든 TP 랭크가 각자의 샤드를 저장하면 접두사를 재사용할 수 있습니다."
+
+#: ../../source/user_guide/vllm_enhancement.rst:272
+msgid "For an autoscaled vLLM deployment, supply the ``autoscaling`` policy alongside ``enable_xavier=True`` and the LMCache settings above. Use a single Supervisor or a controller that explicitly supports recovering the shared cache service after failover. Manual failover (``HA_MODE=controlled``) cannot recover this service and is unsupported. This mode requires a replica policy provider with Xavier scale-in handoff support, vLLM 0.34.x, 0.35.0 or 0.36.0 (0.36.0 for Qwen4), and one worker per replica with the native vLLM executor. Each replica writes prefix blocks through vLLM offload to the same storage actor, including when the replicas run on different machines. Install LMCache >= ``0.5.9`` and < ``0.6`` on the model-service or supervisor host. The filesystem budget and path belong to that storage host. Replicas must load matching checkpoint assets and use the same KV layout. Their local paths can differ. On each model Worker, allow about ``cpu_bytes`` of ``/dev/shm`` per replica for vLLM staging, in addition to other shared memory use. Include replicas added during scale-out. This budget is separate from LMCache memory on the storage host."
+msgstr "vLLM 자동 확장 및 축소를 사용하려면 ``autoscaling`` 정책과 ``enable_xavier=True``, 위의 LMCache 설정을 함께 지정합니다. 이 모드에는 Xavier 축소 시 인계를 지원하는 복제본 정책 공급자, vLLM 0.34.x, 0.35.0 또는 0.36.0 (Qwen4는 0.36.0)이 필요합니다. 각 복제본은 하나의 Worker에서 vLLM 기본 실행기를 사용합니다. 다른 머신에서 실행되더라도 모든 복제본은 vLLM 오프로딩을 통해 같은 스토리지 Actor에 접두사 블록을 씁니다. 모델 서비스 또는 Supervisor 호스트에 LMCache ``0.5.9`` 이상 ``0.6`` 미만을 설치합니다. 파일 시스템 용량과 경로는 이 호스트를 기준으로 합니다. 각 복제본은 동일한 체크포인트 파일과 KV 레이아웃을 사용해야 합니다. 로컬 경로는 달라도 됩니다. 단일 Supervisor를 사용하거나 장애 조치 후 공유 캐시 서비스 복구를 명시적으로 지원하는 컨트롤러를 사용하세요. 수동 장애 조치 모드(``HA_MODE=controlled``)에서는 이 서비스를 복구할 수 없으므로 이 구성을 지원하지 않습니다. 각 모델 Worker에서 다른 공유 메모리 사용량 외에 vLLM 임시 저장용으로 복제본마다 약 ``cpu_bytes`` 크기의 ``/dev/shm`` 공간을 확보하세요. 확장 시 추가되는 복제본도 포함하세요. 이 공간은 스토리지 호스트의 LMCache 메모리와 별도로 필요합니다."
+
+#: user_guide/vllm_enhancement.rst:274
+msgid "For Xavier scale-in with LMCache, the replica policy provider must set ``SUPPORTS_XAVIER_SCALE_IN = True``. If a Supervisor authority is configured, it must also set ``supports_model_service_recovery = True`` and be able to restore the shared cache service after failover. The authority must implement ``destroy_model_service(ref)`` and reject stale sessions when destroying the cache."
+msgstr "LMCache를 사용해 Xavier의 복제본 수를 줄이려면 복제본 정책 공급자가 ``SUPPORTS_XAVIER_SCALE_IN = True`` 를 설정해야 합니다. Supervisor 제어 권한 공급자를 구성한 경우 해당 공급자는 ``supports_model_service_recovery = True`` 도 설정해야 하며 장애 조치 후 공유 캐시 서비스를 복원할 수 있어야 합니다. 제어 권한 공급자는 ``destroy_model_service(ref)`` 를 구현하고 캐시를 삭제할 때 유효하지 않은 세션을 거부해야 합니다."
+
+#: user_guide/vllm_enhancement.rst:276
+msgid "During a handoff with Supervisor failover enabled, a missing inventory entry or a failed health check does not prove that a sibling replica has exited. The Supervisor waits for the Worker currently registered at that address to confirm that the replica is gone and no recovery is pending. A graceful shutdown notice from that Worker or a healthy replica registering again also ends the wait. While retirement is pending, you cannot delete the entire model, pause the Supervisor or replace it."
+msgstr "Supervisor 장애 조치를 활성화한 경우 인계 중에 목록에서 다른 복제본이 누락되거나 상태 확인이 실패해도 해당 복제본이 종료되었다고 판단할 수 없습니다. Supervisor는 정상 복제본이 다시 등록되거나 같은 주소에 현재 등록된 Worker가 정상 종료를 알리거나 해당 복제본이 없고 복구도 대기 중이 아님을 확인할 때까지 기다립니다. 보류 중에는 모델 전체를 삭제하거나 Supervisor를 일시 중지하거나 교체할 수 없습니다."
+
+#: ../../source/user_guide/vllm_enhancement.rst:274
+msgid "Enable prefix caching and set ``DP=PCP=DCP=1``. Tensor and pipeline parallelism are supported. Leave ``speculative_config``, ``kv_offloading_size``, ``kv_transfer_config`` and ``scheduler_cls`` unset. Xavier manages the scheduler and KV transfer, so speculative decoding and separate KV offloading or transfer configurations are incompatible with this mode. If you override ``tokenizer`` or ``hf_config_path``, point each setting to existing local files or directories on every replica. Each setting supplies one path for all Workers. Mounts or symlinks can resolve it to different local locations. Each directory is fingerprinted recursively, so the relative paths and contents of all non-hidden files must match across replicas, including unused files such as README."
+msgstr "접두사 캐싱을 활성화하고 ``DP=PCP=DCP=1`` 로 설정합니다. 텐서 병렬 처리와 파이프라인 병렬 처리를 지원합니다. ``speculative_config``, ``kv_offloading_size``, ``kv_transfer_config``, ``scheduler_cls`` 는 설정하지 마세요. Xavier가 스케줄러와 KV 전송을 관리하므로 이 모드에서는 추측 디코딩이나 별도의 KV 오프로딩 및 전송 설정을 사용할 수 없습니다. ``tokenizer`` 또는 ``hf_config_path`` 를 직접 설정하는 경우 각 복제본에 존재하는 로컬 파일이나 디렉터리를 지정하세요. 각 설정에는 모든 Worker가 공유하는 경로 하나를 지정합니다. 마운트나 심볼릭 링크에 따라 실제 로컬 위치는 달라질 수 있습니다. 각 디렉터리의 지문을 재귀적으로 계산하므로 README처럼 사용하지 않는 파일도 포함하여 숨김 파일을 제외한 모든 파일의 상대 경로와 내용이 모든 복제본에서 일치해야 합니다."
+
+#: ../../source/user_guide/vllm_enhancement.rst:276
+msgid "Before scale-in, Xavier fills in any reusable GPU prefix blocks missing from shared LMCache. It holds the acknowledged CPU or disk objects until the source replica exits. If storage cannot accept or reserve the complete prefix inventory, the source resumes serving and the controller can retry. Surviving replicas and subsequent scale-outs load from the shared cache on demand. Normal cache eviction applies after the handoff completes."
+msgstr "축소 전에 Xavier는 공유 LMCache에 없는 재사용 가능한 GPU 접두사 블록을 채웁니다. 저장이 확인된 CPU 또는 디스크 객체는 원본 복제본이 종료될 때까지 유지합니다. 스토리지가 모든 접두사 블록을 수용하거나 보존할 수 없으면 원본 복제본이 서비스를 재개하고 컨트롤러가 다시 시도할 수 있습니다. 남은 복제본과 이후 확장 시 추가되는 복제본은 필요에 따라 공유 캐시에서 데이터를 읽습니다. 인계 후에는 일반 캐시 제거 정책이 적용됩니다."
+
+#: ../../source/user_guide/vllm_enhancement.rst:278
+msgid "Autoscaled replicas require the filesystem L2 adapter and a shared prefix-key configuration. Use ``sha256`` or ``sha256_cbor`` and leave ``PYTHONHASHSEED`` unset on all Workers or set it to the same value on each. During retirement, the Worker renews the cache reservation. The reservation expires three minutes after the last renewal if the Worker loses access to the cache. If engine pause, copy, or resume cannot settle, the Worker recovers the source replica before it serves again."
+msgstr "자동으로 확장 및 축소되는 복제본에는 파일 시스템 L2 어댑터와 공통 접두사 키 설정이 필요합니다. ``sha256`` 또는 ``sha256_cbor`` 를 사용하고 모든 Worker에서 ``PYTHONHASHSEED`` 를 설정하지 않거나 동일한 값으로 설정합니다. 복제본을 제거하는 동안 Worker가 캐시 예약을 갱신합니다. Worker가 캐시에 액세스할 수 없게 되면 마지막 갱신으로부터 3분 후에 예약이 만료됩니다. 엔진 일시 중지, 복사 또는 재개의 완료를 확인할 수 없으면 Worker가 먼저 원본 복제본을 복구한 후 요청 처리를 재개합니다."
+
+#: ../../source/user_guide/vllm_enhancement.rst:340
+msgid "Ordinary TRT-LLM replicas also support ``cache_salt`` when the native ``generate_async`` method accepts it."
+msgstr "기본 ``generate_async`` 메서드가 ``cache_salt`` 매개변수를 지원하면 일반 TRT-LLM 복제본에서도 사용할 수 있습니다."
+
+#: ../../user_guide/vllm_enhancement.rst:140
+msgid "With a replica policy that supports Xavier handoff, use SGLang 0.5.23 and full-attention Qwen2, Qwen3 or Llama. Use one Worker per replica and the same weights, TP size and PP layer partition across replicas. For uneven PP splits, budget each shared cache page for the stage with the most layers. Before scale-in, every TP/PP rank reserves all reusable GPU and HiCache pages in shared CPU memory or LMCache (0.5.9 to <0.6, filesystem L2). If any rank fails, the replica stays online. Surviving and new replicas fetch matching prefixes on demand. For automatic HiCache sizing, set ``max_replicas`` in the replica policy. If the policy has no upper limit, set ``hicache_ratio``, ``hicache_size`` or ``hicache_host_memory_fraction`` explicitly."
+msgstr "Xavier 인계를 지원하는 복제본 정책에는 SGLang 0.5.23과 전체 어텐션을 사용하는 Qwen2, Qwen3 또는 Llama를 사용하세요. 복제본당 Worker 하나를 사용하고 모든 복제본에서 가중치, TP 크기, PP 단계별 레이어 분할을 동일하게 설정하세요. 단계별 레이어 수가 다르면 레이어가 가장 많은 단계에 맞춰 공유 캐시의 각 페이지 용량을 계산하세요. 축소 전에 각 TP/PP 랭크는 재사용 가능한 모든 GPU 및 HiCache 페이지를 공유 CPU 메모리 또는 LMCache(0.5.9 이상 0.6 미만, 파일 시스템 L2)에 확보합니다. 한 랭크라도 실패하면 복제본은 계속 실행됩니다. 남은 복제본과 새 복제본은 필요할 때 일치하는 접두사를 가져옵니다. HiCache 크기를 자동으로 결정하려면 복제본 정책에서 ``max_replicas`` 를 설정하세요. 복제본 수에 상한이 없으면 ``hicache_ratio``, ``hicache_size`` 또는 ``hicache_host_memory_fraction`` 을 명시적으로 설정하세요."
+
+#: ../../user_guide/vllm_enhancement.rst:142
+msgid "On SGLang 0.5.23, Xavier also transfers DeepSeek V2/V3 MLA pages, GLM-5.3 KV and index pages, and DeepSeek V4/V4.1 compressed pages and sliding-window state. V4/V4.1 require paged HiCache and PP=1. Each GLM pipeline stage needs at least one layer with its own index. Only one TP rank per stage writes replicated pages. Budget one slot per retained pool page, sized for the largest page across all pools and stages."
+msgstr "SGLang 0.5.23에서 Xavier는 DeepSeek V2/V3의 MLA 페이지, GLM-5.3의 KV 및 인덱스 페이지, DeepSeek V4/V4.1의 압축 페이지와 슬라이딩 윈도우 상태도 인계합니다. V4/V4.1은 페이지 기반 HiCache와 PP=1이 필요합니다. GLM의 각 파이프라인 단계에는 자체 인덱스가 있는 레이어가 하나 이상 필요합니다. 복제된 페이지는 단계별로 하나의 TP 랭크만 기록합니다. 각 풀에서 보존할 페이지마다 모든 풀과 단계에서 가장 큰 페이지 크기의 슬롯 하나를 할당하세요."
+
+#: ../../user_guide/vllm_enhancement.rst:164
+msgid "For replica policies with Xavier handoff, use TRT-LLM 1.4 with identical weights and TP/PP layouts. Each replica uses one Worker and exchanges pages with the shared cache actor over RPC. These transfers use neither the shared page file in ``/dev/shm`` nor the GPU staging buffer. Before scale-in, every rank must reserve all complete prefix pages. Use native CPU storage (``xavier_cache_bytes``) or ``xavier_cache_backend=\"lmcache\"`` with LMCache 0.5.9 to <0.6 and filesystem L2 on the storage host. Set ``cpu_bytes`` large enough to stage at least one page across all ranks. If any rank fails, the replica keeps serving. Surviving and new replicas load matching pages on demand."
+msgstr "Xavier 인계를 지원하는 복제본 정책에서는 TRT-LLM 1.4를 사용하고 가중치와 TP/PP 구성을 동일하게 유지하세요. 각 복제본은 Worker 하나를 사용하며 RPC로 공유 캐시 액터와 페이지를 교환합니다. 이 전송에는 ``/dev/shm`` 의 공유 페이지 파일이나 GPU 스테이징 버퍼를 사용하지 않습니다. 축소 전에 모든 랭크가 완전한 접두사 페이지를 모두 확보해야 합니다. 기본 CPU 캐시(``xavier_cache_bytes``)를 사용하거나 ``xavier_cache_backend=\"lmcache\"`` 를 설정하고 저장소 호스트에서 LMCache 0.5.9 이상 0.6 미만과 파일 시스템 L2를 사용하세요. ``cpu_bytes`` 는 최소 한 페이지의 모든 랭크 샤드를 동시에 담을 수 있어야 합니다. 한 랭크라도 실패하면 복제본은 계속 요청을 처리합니다. 남은 복제본과 새 복제본은 필요에 따라 일치하는 페이지를 불러옵니다."
+
+#: ../../user_guide/vllm_enhancement.rst:227
+msgid "During scale-in, vLLM 0.34.x, 0.35.0 or 0.36.0 uses either backend to preserve DeepSeek-V4.1 Flash and GLM-5.3 prefixes, including indexer data. Each pipeline stage must contain at least one layer whose KV blocks support prefix caching. Xavier reserves complete blocks per group and sizes each CPU staging slot for the widest pipeline stage. vLLM rebuilds temporary state and replays the trailing window when bounded replay is enabled. Other models require one full-attention KV group, equal cache and hash block sizes and equal KV bytes per block across ranks."
+msgstr "축소 시 두 백엔드 모두에서 vLLM 0.34.x, 0.35.0 또는 0.36.0은 인덱서 데이터를 포함하여 DeepSeek-V4.1 Flash와 GLM-5.3의 접두사를 인계합니다. 각 파이프라인 단계에는 KV 접두사 캐싱을 지원하는 레이어가 하나 이상 있어야 합니다. Xavier는 그룹별로 완전한 블록을 예약하고 가장 큰 파이프라인 단계에 맞춰 CPU 임시 슬롯을 할당합니다. vLLM은 임시 상태를 복원하며 제한된 재생을 켜면 마지막 윈도우를 다시 계산합니다. 다른 모델은 전체 어텐션 KV 그룹이 하나여야 하고 캐시와 해시 블록 크기가 같아야 하며 랭크별 블록당 KV 바이트 수도 같아야 합니다."
+
+
+msgid "For scale-in with either backend, use vLLM 0.34.x, 0.35.0 or 0.36.0 for Qwen3.5, Qwen3.6 and Qwen3.8 (including Flash-Next), and vLLM 0.36.0 for Qwen4-35B-A3B. Check the model environment version before launch. Enable hybrid KV cache management and prefix caching. Set ``language_model_only=True`` for multimodal checkpoints. Xavier preserves attention KV and aligned recurrent states, including the convolution state and indexer data where present. A missing state prevents reuse at that boundary."
+msgstr "두 백엔드 모두 스케일 인 시 Qwen3.5, Qwen3.6, Qwen3.8(Flash-Next 포함)에는 vLLM 0.34.x, 0.35.0 또는 0.36.0을, Qwen4-35B-A3B에는 vLLM 0.36.0을 사용하세요. 실행 전에 모델 환경의 버전을 확인하세요. 하이브리드 KV 캐시 관리와 접두사 캐싱을 활성화하세요. 멀티모달 체크포인트에는 ``language_model_only=True`` 를 설정하세요. Xavier는 어텐션 KV와 경계에 맞춘 순환 상태를 보존하며, 합성곱 상태와 인덱서 데이터가 있으면 함께 보존합니다. 상태가 누락된 경계에서는 재사용할 수 없습니다."
+
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid "For MLX replica policies with Xavier handoff, use ``enable_xavier=True`` and native storage. Before removing a replica, Xavier reserves space in the shared CPU cache for all prefixes still in its local prompt cache and copies missing pages. Surviving and new replicas can reuse matching prefixes on demand. If capacity is insufficient or the transfer fails, the replica keeps serving. MLX handoff during scale-in does not support LMCache or P/D."
+msgstr "Xavier 인계를 지원하는 MLX 복제본 정책에서는 ``enable_xavier=True`` 를 설정하고 기본 스토리지를 사용하세요. 복제본을 제거하기 전에 Xavier는 해당 복제본의 로컬 프롬프트 캐시에 남아 있는 모든 접두사를 위한 공간을 공유 CPU 캐시에 확보하고 누락된 페이지를 복사합니다. 기존 복제본과 새 복제본은 일치하는 접두사를 필요할 때 재사용할 수 있습니다. 용량이 부족하거나 전송이 실패하면 원래 복제본이 계속 요청을 처리합니다. MLX의 스케일 인 시 인계는 LMCache와 P/D를 지원하지 않습니다."
+
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid "Size ``xavier_cache_bytes`` for the distinct pages of all resident prompt prefixes on the departing replica and any pages reserved by other handoffs. Each 64-token page costs ``256 * num_layers * num_kv_heads * head_dim`` bytes, even for a partial page. Limit each replica's local cache with ``prompt_cache_size`` (default 2 entries) and ``prompt_cache_bytes`` (no byte limit by default)."
+msgstr "``xavier_cache_bytes`` 를 설정할 때 제거할 복제본의 로컬 캐시에 남은 모든 프롬프트 접두사 페이지와 다른 인계에서 예약한 페이지를 중복 없이 계산하세요. 각 페이지는 64개 토큰을 담으며 일부만 사용해도 ``256 * num_layers * num_kv_heads * head_dim`` 바이트를 차지합니다. 각 복제본의 로컬 캐시는 ``prompt_cache_size`` (기본값 2개 항목)와 ``prompt_cache_bytes`` (기본값은 바이트 제한 없음)로 제한할 수 있습니다."

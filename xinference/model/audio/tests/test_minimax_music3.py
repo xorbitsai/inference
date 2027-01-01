@@ -12,12 +12,15 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+# CI: linux
+
 import io
 import re
 
 import numpy as np
 import pytest
 
+from ....core.exceptions import InvalidModelRequestError
 from ..minimax_music3 import MiniMaxMusic3Model
 
 
@@ -50,7 +53,7 @@ def test_validate_speech_request_normalizes_response_format(response_format, exp
 
 def test_validate_speech_request_rejects_unsupported_response_format():
     with pytest.raises(
-        ValueError,
+        InvalidModelRequestError,
         match=re.escape(
             "MiniMax-Music3 supports these response formats: flac, mp3, ogg, wav."
         ),

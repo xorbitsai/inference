@@ -77,7 +77,9 @@ model requirements and GPU history settings.
 
 .. versionchanged:: v4.3.0
 
-   Ordinary replicas that share CPU snapshots (``xavier_cache_bytes`` unset) can span several GPUs with tensor parallelism and serve multimodal models. Give every replica the same ``tensor_parallel_size`` and ``n_gpu``. Each TP rank stores and loads its own shard of a block; a block is shared once all of its shards are stored. Blocks that cover image placeholders are keyed by the image content. Only the cache groups that vLLM itself reuses for prefix hits are shared; vLLM rebuilds per-request state such as sliding windows. These cache groups must use one block size, so models that mix block sizes are rejected with TP>1 or multimodal inputs.
+   Ordinary replicas that share CPU snapshots (``xavier_cache_bytes`` unset) can span several GPUs with tensor parallelism and serve multimodal models. Give every replica the same ``tensor_parallel_size`` and ``n_gpu``. Each TP rank stores and loads its own shard of a block; a block is shared once all of its shards are stored. Blocks that cover image placeholders are keyed by the image content. Only the cache groups that vLLM itself reuses for prefix hits are shared. Shared groups must use the same block size when TP or PP exceeds one or inputs are multimodal. On vLLM 0.35 and 0.36, this rule also applies to single-GPU text models with prefix-cacheable sliding windows.
+
+   On vLLM 0.35 and 0.36, prefix-cacheable sliding windows require Xavier CPU snapshots on ordinary replicas (``hybrid`` role). Omit ``xavier_gpu_cache_bytes``. You can also set it to ``0`` for a single replica or when TP or PP exceeds 1. Xavier rejects P/D roles, positive GPU budgets and ``0`` on multiple unsharded replicas at launch.
 
    With vLLM >= ``0.34.0``, ordinary TP replicas with PP=1 can load resident peer GPU blocks through NIXL when ``xavier_gpu_cache_bytes`` is omitted, with CPU fallback. A positive ``xavier_gpu_cache_bytes`` retains independent GPU history and supports pipeline parallelism; its budget is divided across TP and PP ranks. NIXL requires Linux, NVIDIA GPUs and ``xoscar[nixl]>=0.11.1`` in worker and model environments. Reserve additional memory for transfer buffers and CUDA contexts.
 
@@ -137,6 +139,10 @@ SGLang sizes each replica's HiCache host pool from free host memory without coun
 
 Ordinary SGLang replicas share CPU HiCache pages. Explicit prefill/decode roles use Xavier GPU-to-GPU transfer instead. For same-engine or cross-engine P/D and per-replica engine settings, see :ref:`user_guide_pd_separation`.
 
+With a replica policy that supports Xavier handoff, use SGLang 0.5.23 and full-attention Qwen2, Qwen3 or Llama. Use one Worker per replica and the same weights, TP size and PP layer partition across replicas. For uneven PP splits, budget each shared cache page for the stage with the most layers. Before scale-in, every TP/PP rank reserves all reusable GPU and HiCache pages in shared CPU memory or LMCache (0.5.9 to <0.6, filesystem L2). If any rank fails, the replica stays online. Surviving and new replicas fetch matching prefixes on demand. For automatic HiCache sizing, set ``max_replicas`` in the replica policy. If the policy has no upper limit, set ``hicache_ratio``, ``hicache_size`` or ``hicache_host_memory_fraction`` explicitly.
+
+On SGLang 0.5.23, Xavier also transfers DeepSeek V2/V3 MLA pages, GLM-5.3 KV and index pages, and DeepSeek V4/V4.1 compressed pages and sliding-window state. V4/V4.1 require paged HiCache and PP=1. Each GLM pipeline stage needs at least one layer with its own index. Only one TP rank per stage writes replicated pages. Budget one slot per retained pool page, sized for the largest page across all pools and stages.
+
 .. _xavier-trt-llm:
 
 TRT-LLM replicas
@@ -159,6 +165,8 @@ see :ref:`user_guide_pd_separation`.
 
    With TRT-LLM 1.4, the cache actor keeps pages in a file under ``/dev/shm`` when that tmpfs can hold ``xavier_cache_bytes``. Ranks on the same host as the actor copy pages directly between GPU memory and this file, and each rank uses up to 512 MiB of GPU memory to stage new pages. Otherwise, pages travel through the actor, with at most 2 GiB per rank being uploaded at a time; restoring them this way can be slower than recomputing them for models with large KV caches. Give containers enough shared memory, for example with ``--shm-size``.
 
+For replica policies with Xavier handoff, use TRT-LLM 1.4 with identical weights and TP/PP layouts. Each replica uses one Worker and exchanges pages with the shared cache actor over RPC. These transfers use neither the shared page file in ``/dev/shm`` nor the GPU staging buffer. Before scale-in, every rank must reserve all complete prefix pages. Use native CPU storage (``xavier_cache_bytes``) or ``xavier_cache_backend="lmcache"`` with LMCache 0.5.9 to <0.6 and filesystem L2 on the storage host. Set ``cpu_bytes`` large enough to stage at least one page across all ranks. If any rank fails, the replica keeps serving. Surviving and new replicas load matching pages on demand.
+
 MLX replicas
 ~~~~~~~~~~~~
 
@@ -167,6 +175,10 @@ MLX replicas
 MLX Xavier requires Apple silicon and ``mlx-lm>=0.31.2``. It supports unquantized, full-attention Qwen2, Qwen3 and Llama text models with one worker per replica. Weights and KV cache use FP16. Quantized weights or KV cache, rotating caches, hybrid attention, multimodal inputs, LoRA and speculative decoding are unsupported.
 
 ``xavier_cache_bytes`` bounds the shared CPU cache (default: 512 MiB). Each replica also owns its model and Metal KV cache. Ordinary replicas compute locally on a miss or unavailable storage; incompatible deployments cannot share pages. Returned usage reports reused tokens in ``prompt_tokens_details.cached_tokens``. Explicit prefill/decode roles enable MLX Xavier P/D automatically. For cross-engine reuse, use :ref:`xavier-cross-engine-sharing`.
+
+For MLX replica policies with Xavier handoff, use ``enable_xavier=True`` and native storage. Before removing a replica, Xavier reserves space in the shared CPU cache for all prefixes still in its local prompt cache and copies missing pages. Surviving and new replicas can reuse matching prefixes on demand. If capacity is insufficient or the transfer fails, the replica keeps serving. MLX handoff during scale-in does not support LMCache or P/D.
+
+Size ``xavier_cache_bytes`` for the distinct pages of all resident prompt prefixes on the departing replica and any pages reserved by other handoffs. Each 64-token page costs ``256 * num_layers * num_kv_heads * head_dim`` bytes, even for a partial page. Limit each replica's local cache with ``prompt_cache_size`` (default 2 entries) and ``prompt_cache_bytes`` (no byte limit by default).
 
 .. _xavier-cross-engine-sharing:
 
@@ -220,14 +232,38 @@ Measure repeated-prefix TTFT against local prefill on the receiving engine. CPU 
 Storage backends
 ----------------
 
+For scale-in with either backend, use vLLM 0.34.x, 0.35.0 or 0.36.0 for Qwen3.5, Qwen3.6 and
+Qwen3.8 (including Flash-Next), and vLLM 0.36.0 for Qwen4-35B-A3B. Check the
+model environment version before launch. Enable hybrid KV cache management
+and prefix caching. Set ``language_model_only=True`` for multimodal checkpoints.
+Xavier preserves attention KV and aligned recurrent states, including the
+convolution state and indexer data where present. A missing state prevents
+reuse at that boundary.
+
+During scale-in, vLLM 0.34.x, 0.35.0 or 0.36.0 uses either backend to preserve DeepSeek-V4.1 Flash
+and GLM-5.3 prefixes, including indexer data. Each pipeline stage must
+contain at least one layer whose KV blocks support prefix caching.
+Xavier reserves complete blocks
+per group and sizes each CPU staging slot for the widest pipeline stage. vLLM
+rebuilds temporary state and replays the trailing window when bounded replay is
+enabled. Other models require one full-attention KV group, equal cache and hash
+block sizes and equal KV bytes per block across ranks.
+
 Native storage
 ~~~~~~~~~~~~~~
 
-The default ``xavier_cache_backend="native"`` uses each engine's Xavier cache
-implementation. ``xavier_cache_bytes`` sets the shared CPU budget for SGLang,
-TRT-LLM and MLX; it is not a vLLM setting. vLLM's GPU history uses
-``xavier_gpu_cache_bytes``. These budgets exclude weights, engine KV pools and
-transfer buffers. Choose the engine above before sizing storage.
+The default ``xavier_cache_backend="native"`` uses each engine's Xavier cache.
+``xavier_cache_bytes`` sets the shared CPU budget for vLLM CPU offload, SGLang,
+TRT-LLM and MLX. For fixed vLLM replicas, ``xavier_gpu_cache_bytes`` controls GPU
+history. Budget separately for weights, engine KV pools and transfers.
+
+With a replica policy that supports Xavier handoff, set ``enable_xavier=True`` on
+vLLM 0.34.x, 0.35.0 or 0.36.0 (0.36.0 for Qwen4). Each replica must use one Worker and the same
+checkpoint and KV layout. TP and PP are supported. ``xavier_cache_bytes`` defaults
+to 512 MiB for the shared CPU cache plus the same staging space per replica.
+Before scale-in, Xavier reserves space for all reusable GPU blocks. If they cannot
+fit, the replica keeps serving. Surviving and new replicas load the blocks on
+demand without LMCache.
 
 LMCache
 ~~~~~~~
@@ -236,7 +272,7 @@ LMCache
 
 LMCache storage for ordinary vLLM V1, SGLang and TRT-LLM replicas.
 
-``xavier_cache_backend="native"`` is the default and keeps the existing CPU and GPU cache behavior. The optional ``lmcache`` backend adds external prefix-cache storage for ordinary vLLM V1, SGLang and TRT-LLM replicas. Install ``xinference[xavier-lmcache]`` in the Linux environment hosting storage: each vLLM transfer actor's environment, or the supervisor environment for SGLang and TRT-LLM. Model environments can remain separate. This adapter targets LMCache >= ``0.5.6`` and < ``0.6`` with the native extension for the selected L2 backend, and Python 3.10 through 3.13.
+``xavier_cache_backend="native"`` is the default and keeps the existing CPU and GPU cache behavior. The optional ``lmcache`` backend adds external prefix-cache storage for ordinary vLLM V1, SGLang and TRT-LLM replicas. Install ``xinference[xavier-lmcache]`` in the Linux environment hosting storage: each vLLM transfer actor's environment, or the supervisor environment for SGLang and TRT-LLM. Model environments can remain separate. This adapter targets LMCache >= ``0.5.6`` and < ``0.6`` with the native extension for the selected L2 backend, and Python 3.11 through 3.13.
 
 Hybrid vLLM offload also requires ``xinference[xavier-lmcache]`` on the shared storage host (model-service/supervisor) when it uses a separate environment from the transfer actors. Install the extra in both environments; the per-transfer-actor requirement above also applies to legacy vLLM.
 
@@ -268,6 +304,18 @@ Select the backend when launching the model:
 Ordinary deployments support one or more replicas of the same engine and retain existing Xavier model, dtype and parallelism limits. MLX requires a Linux supervisor for LMCache storage; Metal model workers remain separate. Hybrid vLLM uses ``xavier_gpu_cache_bytes=0`` and backend ``cpu_bytes`` for its offload tier. Legacy vLLM V0 and mixed-engine ordinary LMCache groups remain unsupported. For P/D history, see :ref:`xavier-pd-lmcache`. Namespaces are deployment-scoped; entries are not recovered after relaunch and graceful shutdown removes the owned directory.
 
 A single non-recurrent vLLM replica with tensor parallelism and ``xavier_gpu_cache_bytes`` unset can restore its own LMCache snapshots. With vLLM >= ``0.34.0``, these replicas also support pipeline parallelism with DP=PCP=DCP=1. A prefix becomes reusable when every TP rank in every pipeline stage has stored its shard.
+
+For an autoscaled vLLM deployment, supply the ``autoscaling`` policy alongside ``enable_xavier=True`` and the LMCache settings above. Use a single Supervisor or a controller that explicitly supports recovering the shared cache service after failover. Manual failover (``HA_MODE=controlled``) cannot recover this service and is unsupported. This mode requires a replica policy provider with Xavier scale-in handoff support, vLLM 0.34.x, 0.35.0 or 0.36.0 (0.36.0 for Qwen4), and one worker per replica with the native vLLM executor. Each replica writes prefix blocks through vLLM offload to the same storage actor, including when the replicas run on different machines. Install LMCache >= ``0.5.9`` and < ``0.6`` on the model-service or supervisor host. The filesystem budget and path belong to that storage host. Replicas must load matching checkpoint assets and use the same KV layout. Their local paths can differ. On each model Worker, allow about ``cpu_bytes`` of ``/dev/shm`` per replica for vLLM staging, in addition to other shared memory use. Include replicas added during scale-out. This budget is separate from LMCache memory on the storage host.
+
+For Xavier scale-in with LMCache, the replica policy provider must set ``SUPPORTS_XAVIER_SCALE_IN = True``. If a Supervisor authority is configured, it must also set ``supports_model_service_recovery = True`` and be able to restore the shared cache service after failover. The authority must implement ``destroy_model_service(ref)`` and reject stale sessions when destroying the cache.
+
+During a handoff with Supervisor failover enabled, a missing inventory entry or a failed health check does not prove that a sibling replica has exited. The Supervisor waits for the Worker currently registered at that address to confirm that the replica is gone and no recovery is pending. A graceful shutdown notice from that Worker or a healthy replica registering again also ends the wait. While retirement is pending, you cannot delete the entire model, pause the Supervisor or replace it.
+
+Enable prefix caching and set ``DP=PCP=DCP=1``. Tensor and pipeline parallelism are supported. Leave ``speculative_config``, ``kv_offloading_size``, ``kv_transfer_config`` and ``scheduler_cls`` unset. Xavier manages the scheduler and KV transfer, so speculative decoding and separate KV offloading or transfer configurations are incompatible with this mode. If you override ``tokenizer`` or ``hf_config_path``, point each setting to existing local files or directories on every replica. Each setting supplies one path for all Workers. Mounts or symlinks can resolve it to different local locations. Each directory is fingerprinted recursively, so the relative paths and contents of all non-hidden files must match across replicas, including unused files such as README.
+
+Before scale-in, Xavier fills in any reusable GPU prefix blocks missing from shared LMCache. It holds the acknowledged CPU or disk objects until the source replica exits. If storage cannot accept or reserve the complete prefix inventory, the source resumes serving and the controller can retry. Surviving replicas and subsequent scale-outs load from the shared cache on demand. Normal cache eviction applies after the handoff completes.
+
+Autoscaled replicas require the filesystem L2 adapter and a shared prefix-key configuration. Use ``sha256`` or ``sha256_cbor`` and leave ``PYTHONHASHSEED`` unset on all Workers or set it to the same value on each. During retirement, the Worker renews the cache reservation. The reservation expires three minutes after the last renewal if the Worker loses access to the cache. If engine pause, copy, or resume cannot settle, the Worker recovers the source replica before it serves again.
 
 Ordinary tensor-parallel TRT-LLM replicas require ``tensorrt-llm>=1.4.0rc3,<1.5``. With LMCache, Xavier reuses the longest leading sequence of pages it can stage in CPU memory with the shards from every TP rank. TRT-LLM recomputes the remaining suffix.
 
@@ -329,6 +377,8 @@ Request-scoped cache isolation
 
 Pass ``cache_salt`` with each inference request to isolate prefix-cache reuse. Requests with the same salt can reuse compatible caches across replicas; different salts cannot reuse each other's cached prefixes. This covers the local engine cache, Xavier shared caches and retained history, and same-engine or cross-engine P/D for vLLM, SGLang and MLX. Both P/D roles receive the same salt; incompatible cache scopes are rejected before importing KV.
 
+Ordinary TRT-LLM replicas also support ``cache_salt`` when the native ``generate_async`` method accepts it.
+
 With the Xinference Python client, include ``cache_salt`` in ``generate_config``. With the OpenAI client, use ``extra_body``:
 
 .. code-block:: python
@@ -349,4 +399,4 @@ Distribution wrappers can supply an authoritative salt through the optional sync
 
 Cache salting limits prefix-cache timing inference across sharing boundaries. It does not provide separate model processes, memory quotas or complete timing-side-channel isolation. Changing a salt starts a new cache scope; existing entries remain subject to normal eviction.
 
-TRT-LLM does not support ``cache_salt`` through this adapter.
+TRT-LLM rejects requests that specify ``cache_salt`` if the runtime lacks this parameter or the replica uses ``kv_connector_config``, Xavier or native P/D.

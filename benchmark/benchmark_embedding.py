@@ -27,6 +27,38 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 
+def _validate_embedding_response(body: object, inputs: object) -> None:
+    if not isinstance(body, dict):
+        raise ValueError("Expected an embedding response object")
+    if body.get("error"):
+        error = body["error"]
+        if isinstance(error, dict):
+            error = error.get("message") or "Unknown error"
+        raise ValueError(f"Embedding API error: {str(error)[:1000]}")
+
+    rows = body.get("data")
+    if not isinstance(rows, list):
+        raise ValueError("Expected a list of embeddings in 'data'")
+    # A flat list of token IDs represents one input, not a batch.
+    expected = 1
+    if isinstance(inputs, list):
+        if not inputs:
+            raise ValueError("Empty embedding input batch")
+        if not all(type(token) is int for token in inputs):
+            expected = len(inputs)
+    if len(rows) != expected:
+        raise ValueError(f"Expected {expected} embedding results, got {len(rows)}")
+
+    # Check the envelope without walking the dimensions of every vector.
+    # An all-zero sparse embedding can be an empty dictionary.
+    for index, row in enumerate(rows):
+        value = row.get("embedding") if isinstance(row, dict) else None
+        if isinstance(value, dict):
+            continue
+        if not isinstance(value, (list, str)) or not value:
+            raise ValueError(f"Invalid embedding at data[{index}]")
+
+
 class EmbeddingBenchmarkRunner(ConcurrentBenchmarkRunner):
     def __init__(
         self,
@@ -100,11 +132,16 @@ class EmbeddingBenchmarkRunner(ConcurrentBenchmarkRunner):
         start_time = time.perf_counter()
         try:
             async with self._session.post(self.api_url, json=payload) as response:
+                output.http_status = response.status
                 if response.status == 200:
-                    await response.json()
+                    _validate_embedding_response(
+                        await response.json(), payload["input"]
+                    )
                     output.success = True
                 else:
-                    output.error = f"HTTP {response.status}: {await response.text()}"
+                    output.error = (
+                        f"HTTP {response.status}: {(await response.text())[:1000]}"
+                    )
         except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as exc:
             output.error = str(exc)
         output.latency = time.perf_counter() - start_time
@@ -128,8 +165,6 @@ class EmbeddingBenchmarkRunner(ConcurrentBenchmarkRunner):
 
 def main(args: argparse.Namespace):
     from datasets import load_dataset
-
-    print(args)
 
     random.seed(args.seed)
     np.random.seed(args.seed)

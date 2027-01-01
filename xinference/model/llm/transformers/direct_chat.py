@@ -23,7 +23,12 @@ from ....types import (
 )
 from ..core import chat_context_var
 from ..media import validate_messages_media
-from ..utils import ChatModelMixin, generate_completion, generate_completion_chunk
+from ..utils import (
+    ChatModelMixin,
+    generate_completion,
+    generate_completion_chunk,
+    normalize_stop_sequences,
+)
 
 
 class PytorchDirectChatMixin(ChatModelMixin):
@@ -74,7 +79,7 @@ class PytorchDirectChatMixin(ChatModelMixin):
 
     def check_conditions(self, new_text: str) -> Tuple[str, bool]:
         for stop_str in self.get_stop_strs():
-            if new_text.endswith(stop_str):
+            if stop_str and new_text.endswith(stop_str):
                 new_text = new_text[: -len(stop_str)]
                 break
         return new_text, False
@@ -89,9 +94,12 @@ class PytorchDirectChatMixin(ChatModelMixin):
             return fallback
 
     def _iter_text(
-        self, streamer: Iterator, stop: Optional[Union[str, List[str]]]
+        self,
+        streamer: Iterator,
+        stop: Optional[Union[str, List[str]]],
+        finish: Dict[str, str],
     ) -> Iterator[str]:
-        stops = [stop] if isinstance(stop, str) else stop or []
+        stops = normalize_stop_sequences(stop)
         pending = ""
         for new_text in streamer:
             new_text, should_stop = self.check_conditions(new_text)
@@ -118,6 +126,9 @@ class PytorchDirectChatMixin(ChatModelMixin):
             ready = len(pending) - held
             yield pending[:ready]
             pending = pending[ready:]
+        else:
+            # No stop string ended the output, so the backend knows why it did.
+            finish["reason"] = getattr(streamer, "finish_reason", "stop")
         if pending:
             yield pending
 
@@ -130,9 +141,10 @@ class PytorchDirectChatMixin(ChatModelMixin):
         tools = config.get("tools")
         streamer, prompt_tokens = self.build_streaming_iter(messages, config)
         completion_tokens, total_tokens = 0, prompt_tokens
+        finish = {"reason": "stop"}
         response = ""
         for chunk_count, new_text in enumerate(
-            self._iter_text(streamer, config.get("stop")), start=1
+            self._iter_text(streamer, config.get("stop"), finish), start=1
         ):
             response += new_text
             completion_tokens = self.count_completion_tokens(response, chunk_count)
@@ -143,6 +155,7 @@ class PytorchDirectChatMixin(ChatModelMixin):
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens if prompt_tokens != -1 else -1,
             total_tokens=total_tokens if prompt_tokens != -1 else -1,
+            finish_reason=finish["reason"],
         )
         if tools and self.tool_parser:
             return self._post_process_completion(
@@ -185,9 +198,10 @@ class PytorchDirectChatMixin(ChatModelMixin):
         previous_tools_texts = [""]
         tool_call_state = {"seen": False}
         is_first_chunk = True
+        finish = {"reason": "stop"}
         response = ""
         for chunk_count, new_text in enumerate(
-            self._iter_text(streamer, config.get("stop")), start=1
+            self._iter_text(streamer, config.get("stop"), finish), start=1
         ):
             response += new_text
             completion_tokens = self.count_completion_tokens(response, chunk_count)
@@ -216,15 +230,14 @@ class PytorchDirectChatMixin(ChatModelMixin):
                 if reasoning_chunk is not None:
                     yield cast(CompletionChunk, reasoning_chunk)
                 if tool_chunk is not None:
-                    processed_chunk = self._post_process_completion_chunk(
+                    for processed_chunk in self._post_process_completion_chunks(
                         self.model_family,
                         self.model_uid,
                         tool_chunk,
                         previous_texts=previous_tools_texts,
                         tool_call_state=tool_call_state,
                         tools=tools,
-                    )
-                    if processed_chunk:
+                    ):
                         yield cast(CompletionChunk, processed_chunk)
             else:
                 yield completion_chunk
@@ -232,7 +245,7 @@ class PytorchDirectChatMixin(ChatModelMixin):
 
         completion_chunk = generate_completion_chunk(
             chunk_text=None,
-            finish_reason="stop",
+            finish_reason=finish["reason"],
             chunk_id=completion_id,
             model_uid=self.model_uid,
             prompt_tokens=prompt_tokens,
@@ -248,15 +261,14 @@ class PytorchDirectChatMixin(ChatModelMixin):
                 previous_texts,
                 ensure_role=is_first_chunk,
             )
-            processed_chunk = self._post_process_completion_chunk(
+            for processed_chunk in self._post_process_completion_chunks(
                 self.model_family,
                 self.model_uid,
                 chat_chunk,
                 previous_texts=previous_tools_texts,
                 tool_call_state=tool_call_state,
                 tools=tools,
-            )
-            if processed_chunk:
+            ):
                 yield cast(CompletionChunk, processed_chunk)
         else:
             yield completion_chunk
@@ -280,15 +292,14 @@ class PytorchDirectChatMixin(ChatModelMixin):
                     previous_texts,
                     ensure_role=is_first_chunk,
                 )
-                processed_chunk = self._post_process_completion_chunk(
+                for processed_chunk in self._post_process_completion_chunks(
                     self.model_family,
                     self.model_uid,
                     chat_chunk,
                     previous_texts=previous_tools_texts,
                     tool_call_state=tool_call_state,
                     tools=tools,
-                )
-                if processed_chunk:
+                ):
                     yield cast(CompletionChunk, processed_chunk)
             else:
                 yield usage_chunk

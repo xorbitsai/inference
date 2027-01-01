@@ -21,7 +21,8 @@ from jose import jwt
 from xinference.api.oauth2.advanced.auth_service import AdvancedAuthService
 from xinference.api.restful_api import RESTfulAPI, _request_credential
 from xinference.api.routers import benchmarks
-from xinference.benchmark.adapter import StageRunner
+from xinference.benchmark import service as service_module
+from xinference.benchmark.adapter import StageRunner, read_events
 from xinference.benchmark.service import BenchmarkConfig, BenchmarkService
 from xinference.core.model_runtime import get_model_runtime_info
 
@@ -274,6 +275,58 @@ async def test_subprocess_job_persistence_progress_and_no_saved_credentials(
     reopened.delete(job["id"])
     assert reopened.list() == []
     await reopened.close()
+
+
+@pytest.mark.asyncio
+async def test_stage_larger_than_subprocess_line_limit(server, tmp_path, monkeypatch):
+    endpoint, _, _, _ = server
+    # Exercise the real child process without generating 16 MiB of token timings.
+    limit = 2048
+    spawn = asyncio.create_subprocess_exec
+
+    async def small_buffer(*args, **kwargs):
+        kwargs["limit"] = limit
+        return await spawn(*args, **kwargs)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", small_buffer)
+    config = BenchmarkConfig(
+        model_uid="model",
+        input_tokens=32,
+        output_tokens=4,
+        concurrency=[4, 8],
+        requests=12,
+        warmup=0,
+    )
+    service = BenchmarkService(tmp_path)
+    job_id = service.create(config, {}, endpoint, None)["id"]
+    try:
+        await asyncio.wait_for(service.tasks[job_id], 30)
+        job = service.get(job_id)
+        assert job["state"] == "completed", job["error"]
+        assert all("raw_requests" not in stage for stage in job["results"])
+    finally:
+        await service.close()
+
+    reopened = BenchmarkService(tmp_path)
+    stages = reopened.get(job_id, raw=True)["results"]
+    assert [stage["concurrency"] for stage in stages] == [4, 8]
+    for stage in stages:
+        assert len(json.dumps(stage["raw_requests"])) > limit
+        assert stage["successful"] == len(stage["raw_requests"]) == config.requests
+        assert all(len(row["itl"]) == 1 for row in stage["raw_requests"])
+    await reopened.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("missing_summary", [True, False])
+async def test_incomplete_stage_is_not_published(missing_summary):
+    stream = asyncio.StreamReader()
+    stream.feed_data(b'{"type":"stage_request","request":{"itl":[0.1]}}\n')
+    if not missing_summary:
+        stream.feed_data(b'{"type":"stage","raw_request_count":2,"result":{}}\n')
+    stream.feed_eof()
+    with pytest.raises(RuntimeError, match="Incomplete benchmark stage"):
+        await anext(read_events(stream))
 
 
 @pytest.mark.asyncio
@@ -556,6 +609,22 @@ async def test_stop_running_and_queued_jobs_releases_process(server, tmp_path):
     assert (await service.stop(queued["id"]))["state"] == "stopped"
     assert (await asyncio.wait_for(service.stop(first["id"]), 5))["state"] == "stopped"
     assert not service.tasks
+    await service.close()
+
+
+@pytest.mark.asyncio
+async def test_timed_out_job_reports_the_timeout(server, tmp_path, monkeypatch):
+    endpoint, _, entered, _ = server
+    monkeypatch.setattr(service_module, "BENCHMARK_TIMEOUT_SECONDS", 0.5)
+    service = BenchmarkService(tmp_path)
+    config = BenchmarkConfig(
+        model_uid="hang", input_tokens=32, concurrency=[1], requests=1, warmup=0
+    )
+    job = service.create(config, {}, endpoint, "")
+    await asyncio.wait_for(service.tasks[job["id"]], 30)
+    result = service.get(job["id"])
+    assert result["state"] == "failed"
+    assert "timed out" in result["error"]
     await service.close()
 
 

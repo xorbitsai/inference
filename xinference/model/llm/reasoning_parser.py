@@ -11,6 +11,7 @@ from typing import (
     Sequence,
     Tuple,
     Union,
+    cast,
 )
 
 from ...types import (
@@ -19,6 +20,7 @@ from ...types import (
     CompletionChoice,
     CompletionChunk,
 )
+from . import muse_logprobs
 
 logger = logging.getLogger(__name__)
 
@@ -67,6 +69,14 @@ class ReasoningParser:
         self._end_token_ids = tuple(
             tokenizer.encode(self.reasoning_end_tag, add_special_tokens=False)
         )
+        if self.reasoning_start_tag == "<think:opensource>":
+            # Match prompt_opens_reasoning without decoding a long Hy4 prompt.
+            self._hy4_turn_ids = tuple(
+                tokenizer.encode("<｜hy_start:opensource｜>", add_special_tokens=False)
+            )
+            self._hy4_end_ids = tuple(
+                tokenizer.encode("<｜hy_end:opensource｜>", add_special_tokens=False)
+            )
         unknown = getattr(tokenizer, "unk_token_id", None)
         if (
             not self._start_token_ids
@@ -80,8 +90,10 @@ class ReasoningParser:
             )
 
     @staticmethod
-    def _last_token_marker(ids: Sequence[int], marker: Tuple[int, ...]) -> int:
-        for index in range(len(ids) - len(marker), -1, -1):
+    def _last_token_marker(
+        ids: Sequence[int], marker: Tuple[int, ...], *, after: int = -1
+    ) -> int:
+        for index in range(len(ids) - len(marker), after, -1):
             if all(ids[index + offset] == token for offset, token in enumerate(marker)):
                 return index
         return -1
@@ -89,6 +101,19 @@ class ReasoningParser:
     def is_reasoning_end(self, input_ids: Sequence[int]) -> bool:
         """Inspect the latest marker, including the generation prompt prefix."""
         start = self._last_token_marker(input_ids, self._start_token_ids)
+        if self.reasoning_start_tag == "<think:opensource>":
+            # A raw assistant prefill need not contain either thinking marker.
+            # Only boundaries after the last opening can close this block.
+            if start < 0:
+                return len(input_ids) > 0
+            return any(
+                self._last_token_marker(input_ids, marker, after=start) >= 0
+                for marker in (
+                    self._end_token_ids,
+                    self._hy4_turn_ids,
+                    self._hy4_end_ids,
+                )
+            )
         end = self._last_token_marker(input_ids, self._end_token_ids)
         return end >= 0 and end > start
 
@@ -119,10 +144,18 @@ class ReasoningParser:
                     break
         return text[:-overlap] if overlap else text
 
-    def extract_reasoning_content_for_tool_stream(
-        self, previous_texts: List[str], text: str, *, finished: bool, keep_tags: bool
+    def extract_reasoning_content_for_stream(
+        self,
+        previous_texts: List[str],
+        text: str,
+        *,
+        finished: bool,
+        keep_tags: bool = False,
     ) -> ChatCompletionChunkDelta:
-        """Split reasoning before tool parsing, holding any unfinished tag."""
+        """Split reasoning on complete markers, releasing unfinished text at the end."""
+        # A request can turn thinking on for a model without reasoning tags.
+        if not self.reasoning_end_tag:
+            return ChatCompletionChunkDelta(content=text)
         previous_text = previous_texts[-1]
         current_text = previous_texts[-1] = previous_text + text
         if self.reasoning_end_tag not in previous_text:
@@ -143,6 +176,8 @@ class ReasoningParser:
                 : len(text) - len(delta.get("content") or "")
             ]
         return delta
+
+    extract_reasoning_content_for_tool_stream = extract_reasoning_content_for_stream
 
     def extract_reasoning_content_streaming(
         self,
@@ -190,29 +225,11 @@ class ReasoningParser:
                 delta["content"] = None
                 return self._log_streaming_result(previous_text, delta_text, delta)
         elif self.reasoning_start_tag in delta_text:
-            start_idx = delta_text.find(self.reasoning_start_tag)
-            if self.reasoning_end_tag in delta_text:
-                # <think> in delta, </think> in delta, extract reasoning content
-                end_idx = delta_text.find(self.reasoning_end_tag)
-                reasoning_content = delta_text[
-                    start_idx + len(self.reasoning_start_tag) : end_idx
-                ]
-                content = delta_text[end_idx + len(self.reasoning_end_tag) :]
-                delta["reasoning_content"] = reasoning_content
-                if content:
-                    delta["content"] = content
-                else:
-                    delta["content"] = None
-                return self._log_streaming_result(previous_text, delta_text, delta)
-            else:
-                # <think> in delta, no </think> in delta,
-                # reasoning content continues
-                reasoning_content = delta_text[
-                    start_idx + len(self.reasoning_start_tag) :
-                ]
-                delta["reasoning_content"] = reasoning_content
-                delta["content"] = None
-                return self._log_streaming_result(previous_text, delta_text, delta)
+            # A start tag quoted after the end tag belongs to the answer.
+            prefix, _, content = delta_text.partition(self.reasoning_end_tag)
+            delta["reasoning_content"] = prefix.split(self.reasoning_start_tag, 1)[-1]
+            delta["content"] = content or None
+            return self._log_streaming_result(previous_text, delta_text, delta)
         elif self.reasoning_start_tag in previous_text + delta_text:
             # <|channel>thought\n in previous and delta, but not in the same chunk, reasoning content continues
             combined_text = previous_text + delta_text
@@ -289,6 +306,8 @@ class ReasoningParser:
         """
         if not isinstance(model_output, str):
             model_output = model_output["text"]
+        if not self.reasoning_end_tag:
+            return None, model_output
         # DeepSeek R1 doesn't generate <think> now.
         # Thus we assume the reasoning content is always at the start.
         # Ref https://huggingface.co/deepseek-ai/DeepSeek-R1/commit/8a58a132790c9935686eb97f042afa8013451c9f
@@ -326,6 +345,10 @@ class ReasoningParser:
             )
             return reasoning_content, final_output
 
+    def for_request(self, tools=None) -> "ReasoningParser":
+        """Select the parser for this request without mutating shared state."""
+        return self
+
     def check_content_parser(self) -> bool:
         """Check if the parser should extract reasoning content.
 
@@ -343,13 +366,18 @@ class ReasoningParser:
     def should_insert_start_tag(self) -> bool:
         from .core import chat_context_var
 
+        if self.reasoning_start_tag == "<think:opensource>":
+            return self.auto_insert_start_tag and self.check_content_parser()
         return self.auto_insert_start_tag or (
             self.reasoning_start_tag == "<think>"
             and chat_context_var.get({}).get("reasoning_content", False)
         )
 
     def _create_chat_completion_chunk(
-        self, chunk: Union[Dict[str, Any], CompletionChunk], content: str
+        self,
+        chunk: Union[Dict[str, Any], CompletionChunk],
+        content: str,
+        index: int = 0,
     ) -> ChatCompletionChunk:
         """Helper method to create a ChatCompletionChunk with specified content.
 
@@ -367,7 +395,7 @@ class ReasoningParser:
             object="chat.completion.chunk",
             choices=[
                 {
-                    "index": 0,
+                    "index": index,
                     "delta": {
                         "content": content,
                     },
@@ -383,7 +411,10 @@ class ReasoningParser:
         return result
 
     def _create_completion_chunk(
-        self, chunk: Union[Dict[str, Any], CompletionChunk], text: str
+        self,
+        chunk: Union[Dict[str, Any], CompletionChunk],
+        text: str,
+        index: int = 0,
     ) -> CompletionChunk:
         """Helper method to create a CompletionChunk with specified text.
 
@@ -401,7 +432,7 @@ class ReasoningParser:
             object="text_completion",
             choices=[
                 {
-                    "index": 0,
+                    "index": index,
                     "text": text,
                     "logprobs": None,
                     "finish_reason": None,
@@ -451,79 +482,12 @@ class ReasoningParser:
         if not chunks:
             return
 
-        is_first_chunk = True
-        leading_space = ""
+        states: Dict[int, Dict[str, Any]] = {}
         async for chunk in chunks:
-            if is_first_chunk:
-                choices = chunk.get("choices")
-                if not choices or not choices[0]:
-                    yield chunk
-                    continue
-                if (
-                    chunk.get("object") == "chat.completion.chunk"
-                    and "delta" in choices[0]
-                ):
-                    # For chat completion chunks with delta format
-                    delta = choices[0].get("delta")
-                    if delta is None:
-                        yield chunk
-                        continue
-                    assert isinstance(delta, dict)
-                    text = delta.get("content")
-                    if not text:
-                        logger.debug(
-                            "[ReasoningParser] first delta chunk missing content, waiting for next chunk"
-                        )
-                        yield chunk
-                        continue
-                    if text.isspace():
-                        # Whitespace can come before the start tag, so hold it
-                        # back until a chunk shows whether the tag follows.
-                        leading_space += text
-                        delta["content"] = ""
-                        yield chunk
-                        continue
-                    # If the first chunk doesn't contain the reasoning_start_tag
-                    if self.reasoning_start_tag not in text:
-                        logger.debug(
-                            "[ReasoningParser] inserting start tag chunk, first delta content: %r",
-                            text,
-                        )
-                        # Create and yield chunks with reasoning_start_tag and newline
-                        yield self._create_chat_completion_chunk(
-                            chunk, f"{self.reasoning_start_tag}\n{leading_space}"
-                        )
-                else:
-                    # For standard completion chunks
-                    text = choices[0].get("text")
-                    if not text:
-                        logger.debug(
-                            "[ReasoningParser] first chunk text is empty, waiting for next chunk"
-                        )
-                        yield chunk
-                        continue
-                    if text.isspace():
-                        # Whitespace can come before the start tag, so hold it
-                        # back until a chunk shows whether the tag follows.
-                        leading_space += text
-                        choices[0]["text"] = ""
-                        yield chunk
-                        continue
-                    # If the first chunk doesn't contain the reasoning_start_tag
-                    if self.reasoning_start_tag not in text:
-                        logger.debug(
-                            "[ReasoningParser] inserting start tag chunk, first text content: %r",
-                            text,
-                        )
-                        # Create and yield chunks with reasoning_start_tag and newline
-                        yield self._create_completion_chunk(
-                            chunk, f"{self.reasoning_start_tag}\n{leading_space}"
-                        )
-                is_first_chunk = False
-                yield chunk
-            else:
-                # For non-first chunks, yield directly
-                yield chunk
+            for prepared in self._insert_start_tag(chunk, states):
+                yield prepared
+        for pending in self._flush_partial_starts(states):
+            yield pending
 
     def prepare_reasoning_content_sync(self, chunks: Iterator[CompletionChunk]):
         """Process the chunks from model output, check if the first chunk contains reasoning_start_tag,
@@ -547,79 +511,128 @@ class ReasoningParser:
                 yield chunk
             return
 
-        is_first_chunk = True
-        leading_space = ""
+        states: Dict[int, Dict[str, Any]] = {}
         for chunk in chunks:
-            if is_first_chunk:
-                choices = chunk.get("choices")
-                if not choices or not choices[0]:
+            # The sync converter treats top-level content as choice zero.
+            # Only fold it into the parser when a prefix is waiting for it.
+            content = cast(Optional[str], chunk.get("content"))
+            if not chunk.get("choices") and content is not None:
+                finish_reason = cast(Optional[str], chunk.get("finish_reason"))
+                if content and "pending" in states.get(0, {}):
+                    chunk = chunk.copy()
+                    chunk["choices"] = [
+                        CompletionChoice(
+                            index=0,
+                            text=content,
+                            logprobs=None,
+                            finish_reason=finish_reason,
+                        )
+                    ]
+                elif finish_reason is None:
                     yield chunk
                     continue
-                if (
-                    chunk.get("object") == "chat.completion.chunk"
-                    and "delta" in choices[0]
-                ):
-                    # For chat completion chunks with delta format
-                    delta = choices[0].get("delta")
-                    if delta is None:
-                        yield chunk
-                        continue
-                    assert isinstance(delta, dict)
-                    text = delta.get("content")
-                    if not text:
-                        logger.debug(
-                            "[ReasoningParser] first delta chunk missing content, waiting for next chunk"
-                        )
-                        yield chunk
-                        continue
-                    if text.isspace():
-                        # Whitespace can come before the start tag, so hold it
-                        # back until a chunk shows whether the tag follows.
-                        leading_space += text
-                        delta["content"] = ""
-                        yield chunk
-                        continue
-                    # If the first chunk doesn't contain the reasoning_start_tag
-                    if self.reasoning_start_tag not in text:
-                        logger.debug(
-                            "[ReasoningParser] inserting start tag chunk, first delta content: %r",
-                            text,
-                        )
-                        # Create and yield chunks with reasoning_start_tag and newline
-                        yield self._create_chat_completion_chunk(
-                            chunk, f"{self.reasoning_start_tag}\n{leading_space}"
-                        )
-                else:
-                    # For standard completion chunks
-                    text = choices[0].get("text")
-                    if not text:
-                        logger.debug(
-                            "[ReasoningParser] first chunk text is empty, waiting for next chunk"
-                        )
-                        yield chunk
-                        continue
-                    if text.isspace():
-                        # Whitespace can come before the start tag, so hold it
-                        # back until a chunk shows whether the tag follows.
-                        leading_space += text
-                        choices[0]["text"] = ""
-                        yield chunk
-                        continue
-                    # If the first chunk doesn't contain the reasoning_start_tag
-                    if self.reasoning_start_tag not in text:
-                        logger.debug(
-                            "[ReasoningParser] inserting start tag chunk, first text content: %r",
-                            text,
-                        )
-                        # Create and yield chunks with reasoning_start_tag and newline
-                        yield self._create_completion_chunk(
-                            chunk, f"{self.reasoning_start_tag}\n{leading_space}"
-                        )
-                is_first_chunk = False
-                yield chunk
+            yield from self._insert_start_tag(chunk, states)
+        yield from self._flush_partial_starts(states)
+
+    @staticmethod
+    def _flush_partial_starts(states: Dict[int, Dict[str, Any]]) -> Iterator[Any]:
+        """An incomplete opening tag at the end of a stream is ordinary text."""
+        for state in states.values():
+            if "pending" in state:
+                state["started"] = True
+                yield state.pop("pending")
+
+    def _has_reasoning_start_tag(self, text: str) -> bool:
+        # A literal tag in the answer or a tool argument does not count.
+        if self.reasoning_end_tag:
+            text = text.split(self.reasoning_end_tag, 1)[0]
+        return self.reasoning_start_tag in text
+
+    def _insert_start_tag(
+        self,
+        chunk: Union[Dict[str, Any], CompletionChunk],
+        states: Dict[int, Dict[str, Any]],
+    ) -> List[Any]:
+        """The chunks to send for ``chunk``: a start-tag chunk for every choice
+        whose first content has no start tag, then ``chunk`` itself. With
+        n > 1 every sample starts its own message, and an engine can merge
+        several samples into one chunk, so ``states`` keeps, per choice index,
+        whether that choice has started, leading whitespace and any incomplete
+        opening tag."""
+        # A lazy Hy4 processor only knows the rendered prompt after the
+        # first next() call. Do not synthesize a tag for a closed prompt.
+        if (
+            self.reasoning_start_tag == "<think:opensource>"
+            and not self.should_insert_start_tag()
+        ):
+            return [chunk]
+        prepared: List[Any] = []
+        choices = cast(List[Dict[str, Any]], chunk.get("choices") or [])
+        if not choices:
+            prepared.extend(self._flush_partial_starts(states))
+        for choice in choices:
+            if not choice:
+                continue
+            index = choice.get("index", 0)
+            state = states.setdefault(index, {"started": False, "leading_space": ""})
+            if state["started"]:
+                continue
+            is_delta = (
+                chunk.get("object") == "chat.completion.chunk" and "delta" in choice
+            )
+            # Chat completion chunks carry the text in delta["content"],
+            # standard completion chunks in choice["text"].
+            target: Dict[str, Any]
+            if is_delta:
+                delta = choice.get("delta") or {}
+                assert isinstance(delta, dict)
+                target, key = delta, "content"
             else:
-                # For non-first chunks, yield directly
-                yield chunk
+                target, key = choice, "text"
+            text = target.get(key)
+            finished = choice.get("finish_reason") is not None
+            if not text:
+                if finished and "pending" in state:
+                    prepared.append(state.pop("pending"))
+                    state["started"] = True
+                    continue
+                logger.debug(
+                    "[ReasoningParser] first chunk of choice %d has no content, waiting for next chunk",
+                    index,
+                )
+                continue
+            if "pending" in state:
+                state.pop("pending")
+                text = target[key] = state.pop("prefix") + text
+            if text.isspace():
+                # Whitespace can come before the start tag, so hold it
+                # back until a chunk shows whether the tag follows.
+                state["leading_space"] += text
+                target[key] = ""
+                continue
+            if not self._has_reasoning_start_tag(text):
+                tag = f"{self.reasoning_start_tag}\n{state['leading_space']}"
+                create_chunk = (
+                    self._create_chat_completion_chunk
+                    if is_delta
+                    else self._create_completion_chunk
+                )
+                # The engine may emit the opening marker over several chunks.
+                # Hold only a possible prefix, keeping a fallback for EOF.
+                if not finished and self.reasoning_start_tag.startswith(text.lstrip()):
+                    state["prefix"] = text
+                    state["pending"] = create_chunk(chunk, tag + text, index)
+                    target[key] = ""
+                    continue
+                logger.debug(
+                    "[ReasoningParser] inserting start tag chunk for choice %d, first content: %r",
+                    index,
+                    text,
+                )
+                prepared.append(create_chunk(chunk, tag, index))
+            state["started"] = True
+        prepared.append(chunk)
+        return prepared
 
     def prepare_reasoning_content(self, completion):
         """Ensures that the model output string starts with the reasoning_start_tag.
@@ -639,27 +652,23 @@ class ReasoningParser:
         ):
             return completion
 
-        if completion.get("object") == "chat.completion" and completion.get("choices"):
-            text = completion["choices"][0]["message"]["content"]
+        # With n > 1 every choice is a separate sample that starts its own
+        # reasoning, as in the streaming path.
+        is_chat = completion.get("object") == "chat.completion"
+        for choice in completion.get("choices") or []:
+            target, key = (
+                (choice["message"], "content") if is_chat else (choice, "text")
+            )
+            text = target.get(key)
             if not isinstance(text, str) or not text:
-                return completion
-            if self.reasoning_start_tag not in text:
+                continue
+            if not self._has_reasoning_start_tag(text):
                 logger.debug(
-                    "[ReasoningParser] prepending start tag to chat completion, first message: %r",
+                    "[ReasoningParser] prepending start tag to choice %s, text: %r",
+                    choice.get("index"),
                     text,
                 )
-                text = f"{self.reasoning_start_tag}\n{text}"
-            completion["choices"][0]["message"]["content"] = text
-            return completion
-
-        text = completion["choices"][0]["text"]
-        if self.reasoning_start_tag not in text:
-            logger.debug(
-                "[ReasoningParser] prepending start tag to completion text, first text: %r",
-                text,
-            )
-            text = f"{self.reasoning_start_tag}\n{text}"
-        completion["choices"][0]["text"] = text
+                target[key] = f"{self.reasoning_start_tag}\n{text}"
         return completion
 
     def prepare_first_reasoning_content_chunk(
@@ -860,3 +869,218 @@ class KimiK3ReasoningParser(ReasoningParser):
             delta["content"] = None
 
         return delta
+
+
+class MuseReasoningParser(ReasoningParser):
+    def __init__(
+        self, reasoning_content: bool = False, *, preserve_tools: bool = True, **kwargs
+    ):
+        self._preserve_tools = preserve_tools
+        super().__init__(
+            reasoning_content=reasoning_content,
+            reasoning_start_tag=" to=self<|message|>",
+            reasoning_end_tag="<|eom|>",
+            enable_thinking=True,
+            auto_insert_start_tag=False,
+        )
+
+    def for_request(self, tools=None) -> "MuseReasoningParser":
+        if bool(tools) == self._preserve_tools:
+            return self
+        return MuseReasoningParser(self.reasoning_content, preserve_tools=bool(tools))
+
+    def check_content_parser(self) -> bool:
+        return True
+
+    def visible_logprobs(
+        self, logprobs, raw: str, visible, history: str = "", *, source=None
+    ):
+        return muse_logprobs.visible_logprobs(
+            logprobs,
+            raw,
+            visible,
+            history,
+            preserve_tools=self._preserve_tools,
+            source=source,
+        )
+
+    distribute_logprobs = staticmethod(muse_logprobs.distribute_logprobs)
+
+    def _split(self, text: str, streaming: bool = False):
+        from .core import chat_context_var
+        from .tool_parsers.muse_tool_parser import _EOM, _START, _channels
+
+        visible = chat_context_var.get({}).get(
+            "reasoning_content", self.reasoning_content
+        )
+        reasoning, content = [], []
+        for recipient, body, closed in _channels(text, streaming):
+            if recipient == "self":
+                if visible:
+                    reasoning.append(body)
+                continue
+            if recipient in {"user", "commentary"}:
+                if not self._preserve_tools:
+                    content.append(body)
+                    continue
+                # Only the first plain text channel can omit its header.
+                # Joining bodies before tool parsing can synthesize an EOM.
+                if not content and not body.startswith("<"):
+                    if body:
+                        content.append(body)
+                    continue
+            elif not self._preserve_tools:
+                continue
+            if content and content[-1] != _EOM:
+                content.append(_EOM)
+            content.append(f"{_START} to={recipient}<|message|>{body}")
+            if closed and recipient not in {"user", "commentary"}:
+                content.append(_EOM)
+        return "".join(reasoning), "".join(content)
+
+    def extract_reasoning_content(self, model_output):
+        if not isinstance(model_output, str):
+            model_output = model_output["text"]
+        reasoning, content = self._split(model_output)
+        return reasoning or None, content
+
+    def _stream_window(self, text: str) -> str:
+        """Keep the active channel, undecided suffix and preceding channel kind."""
+        # Amortize compaction over ordinary tokens.
+        if len(text) <= 128:
+            return text
+        from .tool_parsers.abstract_tool_parser import ToolParser
+        from .tool_parsers.muse_tool_parser import (
+            _BOUNDARIES,
+            _EOM,
+            _START,
+            _channels,
+            _pending_tool_header,
+        )
+
+        # The base parser independently holds a partial reasoning marker.
+        # Keep it outside the compacted portion, including its leading space.
+        original = text
+        if _EOM not in text:
+            text = self._hold_partial_marker(
+                text, (self.reasoning_start_tag, self.reasoning_end_tag)
+            )
+        prefix = _EOM if _EOM in text else ""
+        for recipient, body, closed in _channels(text, True):
+            if not closed:
+                # Only a leading '<' changes framing. Never end the compact
+                # body with '<' alone: it would become a held boundary.
+                if not body:
+                    return original
+                held = ToolParser._partial_marker_length(text, _BOUNDARIES)
+                if recipient == "self":
+                    held += _pending_tool_header(text[: len(text) - held])
+                tail = original[len(text) - held :]
+                lead = "<x" if body.startswith("<") else "x"
+                return f"{prefix}{_START} to={recipient}<|message|>{lead}{tail}"
+            if recipient in {"user", "commentary"}:
+                if body or prefix not in ("", _EOM):
+                    prefix = f"{_START} to=user<|message|>x{_EOM}"
+            elif recipient != "self":
+                prefix = f"{_START} to=tool<|message|>{_EOM}"
+        if text.endswith(_EOM):
+            return prefix or _EOM
+        return original
+
+    def extract_reasoning_content_for_stream(
+        self,
+        previous_texts: List[str],
+        text: str,
+        *,
+        finished: bool,
+        keep_tags: bool = False,
+    ) -> ChatCompletionChunkDelta:
+        # The converter reads the last entry for logprob alignment. Keep
+        # the parsing window beside it in the same per-choice history.
+        raw = previous_texts[-1]
+        window = [previous_texts[0]]
+        delta = super().extract_reasoning_content_for_stream(
+            window, text, finished=finished, keep_tags=keep_tags
+        )
+        previous_texts[:] = [self._stream_window(window[0]), raw + text]
+        return delta
+
+    extract_reasoning_content_for_tool_stream = extract_reasoning_content_for_stream
+
+    def extract_reasoning_content_streaming(
+        self, previous_text: str, current_text: str, delta_text: str
+    ) -> ChatCompletionChunkDelta:
+        before, old = self._split(previous_text, True)
+        after, new = self._split(current_text, True)
+        delta = ChatCompletionChunkDelta()
+        if len(after) > len(before):
+            delta["reasoning_content"] = after[len(before) :]
+        if len(new) > len(old):
+            delta["content"] = new[len(old) :]
+        return delta
+
+    def flush_streaming_content(
+        self, chunk: CompletionChunk, history: List[str]
+    ) -> Iterator[CompletionChunk]:
+        """Only inject a non-terminal chunk if the final boundary releases text."""
+        choices = chunk.get("choices")
+        if not choices or len(choices) != 1:
+            yield chunk
+            return
+
+        choice: Dict[str, Any] = dict(choices[0])
+        tail = (
+            choice["delta"].get("content") if "delta" in choice else choice.get("text")
+        ) or ""
+        if choice.get("finish_reason") is None:
+            if tail:
+                history.append(tail)
+            yield chunk
+            return
+
+        previous = "".join(history)
+        history.clear()
+        from .tool_parsers.muse_tool_parser import _channels
+
+        # A synthetic EOT may flush pending visible text, but must never
+        # certify that an unfinished tool parameter really ended.
+        boundary = tail + "<|eot|>"
+        if self._preserve_tools:
+            for recipient, _, closed in _channels(previous + tail, False):
+                if not closed and recipient not in {"user", "self", "commentary"}:
+                    boundary = tail
+        # The shared converter only parses non-terminal chunks. Check the
+        # actual channel delta so hidden reasoning and bare EOT emit nothing.
+        release = self.extract_reasoning_content_streaming(
+            previous, previous + boundary, boundary
+        )
+        pending: Dict[str, Any] = {
+            "index": choice.get("index", 0),
+            "finish_reason": None,
+            "logprobs": None,
+        }
+        if "delta" in choice:
+            delta = dict(choice["delta"])
+            delta.pop("content", None)
+            choice["delta"] = delta
+            pending["delta"] = {"content": boundary}
+        else:
+            choice["text"] = ""
+            pending["text"] = boundary
+
+        if release:
+            yield cast(CompletionChunk, {**chunk, "choices": [pending], "usage": None})
+        yield cast(CompletionChunk, {**chunk, "choices": [choice]})
+
+    def prepare_reasoning_content_sync(self, chunks: Iterator[CompletionChunk]):
+        history: List[str] = []
+        for chunk in chunks:
+            yield from self.flush_streaming_content(chunk, history)
+
+    async def prepare_reasoning_content_streaming(
+        self, chunks: AsyncGenerator[CompletionChunk, None]
+    ):
+        history: List[str] = []
+        async for chunk in chunks:
+            for part in self.flush_streaming_content(chunk, history):
+                yield part

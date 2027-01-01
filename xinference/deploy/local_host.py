@@ -258,13 +258,13 @@ class LocalHost(APIHost):
         await child.send("activate")
         await child.wait(child.serving)
 
-    def check(self) -> None:
+    async def check(self) -> None:
         from .upgrade import active_command_pids
 
-        super().check()
+        await super().check()
         now = time.monotonic()
         if now - self.last_process_scan >= 1:
-            self.owner.remember()
+            await self.owner.remember_async()
             self.last_process_scan = now
         watched = {child.process.pid for child in self.children.values()}
         watched.update(active_command_pids)

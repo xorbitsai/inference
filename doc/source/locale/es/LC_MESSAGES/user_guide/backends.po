@@ -207,6 +207,10 @@ msgstr ""
 "Transformers es compatible con la gran mayoría de los modelos más "
 "recientes. Es el motor predeterminado para modelos en formato Pytorch."
 
+#: ../../source/user_guide/backends.rst:113
+msgid "The Transformers engine does not support the ``seed``, ``presence_penalty``, ``frequency_penalty``, ``logprobs``, ``response_format`` and ``guided_*`` request parameters. It ignores them and logs a warning the first time each one is used."
+msgstr "El motor Transformers no admite los parámetros de solicitud ``seed``, ``presence_penalty``, ``frequency_penalty``, ``logprobs``, ``response_format`` y ``guided_*``. Los ignora y registra una advertencia la primera vez que se usa cada uno."
+
 #: ../../source/user_guide/backends.rst:120
 msgid "vLLM"
 msgstr "vLLM"
@@ -606,6 +610,10 @@ msgstr ""
 "M2, GPT-OSS, Hunyuan, EXAONE, Nemotron, SeedOSS, Starcoder2. Los modelos "
 "ajustados y personalizados usan la misma selección por arquitectura."
 
+#: ../../source/user_guide/backends.rst:340
+msgid "On ordinary TRT-LLM 1.2.1 replicas, Xinference uses CUDA graph padding for decode batches of 33 to 128 requests with the default attention and sampling backends. This can increase throughput at the cost of extra GPU memory during warmup. Set ``cuda_graph_config={}`` to use TRT's defaults or ``cuda_graph_config=None`` to disable graphs. Explicit graph settings, speculative decoding, KV connectors, and separate prefill and decode replicas keep their existing behavior."
+msgstr "En las réplicas normales de TRT-LLM 1.2.1 con los motores de atención y muestreo predeterminados, Xinference rellena los lotes de decodificación de 33 a 128 solicitudes para usar grafos CUDA. Esto puede mejorar el rendimiento a costa de usar más memoria de GPU durante el calentamiento. Use ``cuda_graph_config={}`` para conservar los valores predeterminados de TRT o ``cuda_graph_config=None`` para desactivar los grafos. Los ajustes explícitos de grafos, la decodificación especulativa, los conectores KV y las réplicas separadas de prellenado y decodificación mantienen su comportamiento habitual."
+
 #: ../../source/user_guide/backends.rst:344
 msgid ""
 "The example launches two independent replicas with a shared 512 MiB "
@@ -826,12 +834,16 @@ msgstr ""
 msgid ""
 "Keep ``pp_size=1`` with SGLang 0.5.23 and LMCache 0.5.6 or 0.5.8. With "
 "two pipeline stages, generation can stall while the connector waits for a"
-" pipeline collective. Xavier shared caching also requires ``pp_size=1``."
+" pipeline collective. On SGLang 0.5.23, Xavier shared caching supports "
+"``pp_size>1``. For KV handoff, use the same weights, TP size and PP layer "
+"partition on every replica."
 msgstr ""
 "Mantenga ``pp_size=1`` con SGLang 0.5.23 y LMCache 0.5.6 o 0.5.8. Con dos"
 " etapas de pipeline, la generación puede quedar bloqueada mientras el "
-"conector espera una operación colectiva del pipeline. La caché compartida"
-" de Xavier también requiere ``pp_size=1``."
+"conector espera una operación colectiva del pipeline. Con SGLang 0.5.23, "
+"la caché compartida de Xavier admite ``pp_size>1``. Para transferir la "
+"caché KV, use los mismos pesos, el mismo tamaño de TP y la misma "
+"distribución de capas entre las etapas de PP en todas las réplicas."
 
 #: ../../source/user_guide/backends.rst:321
 msgid ""

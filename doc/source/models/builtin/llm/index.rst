@@ -16,6 +16,11 @@ The following is a list of built-in LLM in Xinference:
      - DESCRIPTION
 
 
+   * - :ref:`amphionlive-1.0 <models_llm_amphionlive-1.0>`
+     - full_duplex, audio
+     - 40960
+     - Full-duplex voice interaction with typed input and asynchronous tool calls in delegation mode.
+
    * - :ref:`baichuan-2 <models_llm_baichuan-2>`
      - generate
      - 4096
@@ -186,6 +191,11 @@ The following is a list of built-in LLM in Xinference:
      - 1048576
      - We introduce DeepSeek-V4.1-Flash-1017, a multimodal Mixture-of-Experts (MoE) model with 552B backbone parameters and support for contexts of up to one million tokens. The model natively processes images and text, and generates text autoregressively.
 
+   * - :ref:`deepseek-v4.1-flash-1214 <models_llm_deepseek-v4.1-flash-1214>`
+     - chat, vision, reasoning, hybrid, tools
+     - 1048576
+     - DeepSeek-V4.1-Flash-1214 is a 552B multimodal mixture-of-experts model. It accepts text and images and supports parallel tool calls and configurable reasoning effort.
+
    * - :ref:`deepseek-vl2 <models_llm_deepseek-vl2>`
      - chat, vision
      - 4096
@@ -276,6 +286,11 @@ The following is a list of built-in LLM in Xinference:
      - 1048576
      - GLM-5.3 is a reasoning model for coding and long-horizon agentic tasks.
 
+   * - :ref:`glm-5.4 <models_llm_glm-5.4>`
+     - chat, vision, tools, reasoning
+     - 1048576
+     - GLM-5.4 is a multimodal Loop Transformer for reasoning, coding and agentic tasks.
+
    * - :ref:`glm-edge-chat <models_llm_glm-edge-chat>`
      - chat
      - 8192
@@ -346,6 +361,11 @@ The following is a list of built-in LLM in Xinference:
      - 8192
      - Hy-MT3-7B is a dense multilingual translation model from Tencent Hunyuan. It supports 102 languages and follows translation instructions.
 
+   * - :ref:`hy4 <models_llm_hy4>`
+     - chat, vision, tools, reasoning, hybrid
+     - 1048576
+     - Tencent Hy4 is a multimodal mixture-of-experts model with 774B total and 49B active parameters.
+
    * - :ref:`internlm3-instruct <models_llm_internlm3-instruct>`
      - chat, tools
      - 32768
@@ -370,6 +390,11 @@ The following is a list of built-in LLM in Xinference:
      - chat, vision
      - 1048576
      - Kimi K3 is an open-weight, native multimodal agentic model and our most capable model to date.
+
+   * - :ref:`kimi-k3.1-pro <models_llm_kimi-k3.1-pro>`
+     - chat, vision, reasoning, tools
+     - 1048576
+     - Kimi K3.1 Pro is a multimodal mixture-of-experts model post-trained from Kimi K3 with a one-million-token context window.
 
    * - :ref:`ling-3.0-flash <models_llm_ling-3.0-flash>`
      - chat, tools, reasoning, hybrid
@@ -461,6 +486,11 @@ The following is a list of built-in LLM in Xinference:
      - 4096
      - MiniCPM is an End-Size LLM developed by ModelBest Inc. and TsinghuaNLP, with only 2.4B parameters excluding embeddings.
 
+   * - :ref:`minicpm-o-4.5 <models_llm_minicpm-o-4.5>`
+     - full_duplex, audio, vision, omni
+     - 40960
+     - Full-duplex speech and visual interaction on a continuous audio clock. Use the realtime WebSocket endpoint.
+
    * - :ref:`minicpm-v-2.6 <models_llm_minicpm-v-2.6>`
      - chat, vision
      - 32768
@@ -517,7 +547,7 @@ The following is a list of built-in LLM in Xinference:
      - MiniMax-M2.5, a Mini model built for Max coding & agentic workflows.
 
    * - :ref:`minimax-m2.7 <models_llm_minimax-m2.7>`
-     - chat, tools, reasoning, hybrid
+     - chat, tools, reasoning
      - 204800
      - MiniMax-M2.7 is our first model deeply participating in its own evolution. M2.7 is capable of building complex agent harnesses and completing highly elaborate productivity tasks, leveraging Agent Teams, complex Skills, and dynamic tool search
 
@@ -575,6 +605,11 @@ The following is a list of built-in LLM in Xinference:
      - chat
      - 8192
      - Kimi Muon is Scalable for LLM Training
+
+   * - :ref:`muse-spark-open <models_llm_muse-spark-open>`
+     - chat, vision, reasoning, hybrid, tools
+     - 1048576
+     - Meta Muse Spark Open is a multimodal mixture-of-experts model with 816B total and 42B active parameters.
 
    * - :ref:`nex-n2 <models_llm_nex-n2>`
      - chat, vision, tools, reasoning, hybrid
@@ -896,6 +931,8 @@ The following is a list of built-in LLM in Xinference:
    :maxdepth: 3
 
   
+   amphionlive-1.0
+
    baichuan-2
   
    baichuan-2-chat
@@ -964,6 +1001,8 @@ The following is a list of built-in LLM in Xinference:
 
    deepseek-v4.1-flash-1017
 
+   deepseek-v4.1-flash-1214
+
    deepseek-vl2
   
    dianjin-r1
@@ -1000,6 +1039,8 @@ The following is a list of built-in LLM in Xinference:
   
    glm-5.3
 
+   glm-5.4
+
    glm-edge-chat
   
    glm4-0414
@@ -1028,6 +1069,8 @@ The following is a list of built-in LLM in Xinference:
 
    hy-mt3-7b
 
+   hy4
+
    internlm3-instruct
   
    internvl3
@@ -1037,6 +1080,8 @@ The following is a list of built-in LLM in Xinference:
    kimi-k2.5
   
    kimi-k3
+
+   kimi-k3.1-pro
   
    ling-3.0-flash
   
@@ -1074,6 +1119,8 @@ The following is a list of built-in LLM in Xinference:
   
    minicpm-2b-sft-fp32
   
+   minicpm-o-4.5
+
    minicpm-v-2.6
   
    minicpm-v-4.5
@@ -1120,6 +1167,8 @@ The following is a list of built-in LLM in Xinference:
   
    moonlight-16b-a3b-instruct
   
+   muse-spark-open
+
    nex-n2
   
    openhermes-2.5

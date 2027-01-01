@@ -38,10 +38,12 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import torch
 from transformers.cache_utils import DynamicCache
+from transformers.generation.logits_process import TopPLogitsWarper
 
 from ....device_utils import empty_cache
 from ....types import max_tokens_field
 from ...scheduler.request import InferenceRequest
+from . import prefill_sdpa as sdpa
 from .kv_cache import (
     CacheTraits,
     KVCachePool,
@@ -62,7 +64,11 @@ from .utils import (
     _find_stop_sequence,
     _get_completion,
     _get_token_from_logits,
+    _hold_stop_prefix,
+    _use_repetition_penalty,
+    _widen_fp16_scores,
     get_max_src_len,
+    prepare_logits_processor,
 )
 
 logger = logging.getLogger(__name__)
@@ -72,6 +78,13 @@ DEFAULT_PREFILL_CHUNK_SIZE = 4096
 DEFAULT_MAX_PADDING_RATIO = 3.0
 DEFAULT_MAX_BATCH_CACHE_BYTES = 1 << 30
 _PROBE_TOKENS = 8
+# Limit full-vocabulary tensors for both processing and pending random draws.
+_MAX_SAMPLING_ELEMENTS = 1 << 20
+# Batch short histories together. Above this size, keep repetition-penalty
+# histories within a factor of two instead of padding to an outlier.
+_MIN_HISTORY_BUCKET = 4096
+_SamplingParams = Tuple[float, float, float, int]
+_SamplingGroup = Tuple[_SamplingParams, int]
 
 
 def _positive_int(value, default: int) -> int:
@@ -90,6 +103,21 @@ def _pad_token_id(tokenizer) -> int:
         return int(pad) if pad is not None else 0
     except (TypeError, ValueError):
         return 0
+
+
+def _batched_top_p(scores: torch.Tensor, top_p: float) -> torch.Tensor:
+    """Match TopPLogitsWarper with min_tokens_to_keep=1 for each request."""
+    # Reuse one row of sort workspace. A matrix-wide CUDA cumsum can also
+    # round differently at the nucleus boundary in low precision.
+    values = torch.empty_like(scores[0])
+    indices = torch.empty_like(values, dtype=torch.long)
+    remove = torch.zeros_like(scores, dtype=torch.bool)
+    for row, mask in zip(scores, remove):
+        torch.sort(row, out=(values, indices))
+        below = values.softmax(dim=-1).cumsum(dim=-1) <= 1 - top_p
+        # Leave the highest-scoring token unmasked, even at a rounded cutoff.
+        mask.scatter_(0, indices[:-1], below[:-1])
+    return scores.masked_fill(remove, -math.inf)
 
 
 def build_batch_inputs(
@@ -176,6 +204,8 @@ class ChunkedPrefillEngine:
         self._pad_token_id: int = 0
         self._peak_cache_bytes = 0
         self._decode_cache_enabled = False
+        self._direct_prefill = False
+        self._continuation_mask: Optional[sdpa.MaskFactory] = None
         self._decode_groups: Dict[Tuple[int, ...], _DecodeGroup] = {}
         self._prefix_cache: Optional[PrefixCache] = None
         self._decode_cache_hits = 0
@@ -223,6 +253,9 @@ class ChunkedPrefillEngine:
             "kv_cache_block_size": block_size,
             "max_batch_cache_bytes": max_batch_cache_bytes,
             "enable_decode_cache": bool(model_config.get("enable_decode_cache", True)),
+            "enable_direct_prefill": bool(
+                model_config.get("enable_direct_prefill", True)
+            ),
             "enable_prefix_cache": bool(model_config.get("enable_prefix_cache", False)),
             "enable_lpm_scheduling": bool(
                 model_config.get("enable_lpm_scheduling", True)
@@ -293,6 +326,7 @@ class ChunkedPrefillEngine:
             "max_batch_cache_bytes": self._config["max_batch_cache_bytes"],
             "kv_bytes_per_token": self.kv_bytes_per_token(),
             "uniform_prefill_chunks": self._traits.uniform_chunk_required,
+            "min_sliding_window": self._traits.min_sliding_window,
             "decode_cache": self._decode_cache_enabled,
             "prefix_cache": self._prefix_cache is not None,
             "lpm_scheduling": (
@@ -381,11 +415,15 @@ class ChunkedPrefillEngine:
             self._pad_token_id = _pad_token_id(self._tokenizer)
             probe_ids = self._probe_token_ids()
             template_cache = self._probe_cache(probe_ids)
-            traits = analyse_cache(template_cache)
+            traits = analyse_cache(
+                template_cache, self._model_obj.get_runtime_context_length()
+            )
             self._traits = traits
             self._pool = KVCachePool(
                 traits, block_size=self._config["kv_cache_block_size"]
             )
+            self._direct_prefill = False
+            self._continuation_mask = None
             self._self_test(probe_ids)
             # The persistent decode cache cannot be rebuilt from a trimmed
             # sliding-window dense cache without extra work, so keep the simple
@@ -397,6 +435,9 @@ class ChunkedPrefillEngine:
             if (
                 bool(self._config.get("enable_prefix_cache", False))
                 and not self._traits.has_sliding
+                # Cached prefixes are looked up by token ids only, but their
+                # key/value states depend on the LoRA that computed them.
+                and len(getattr(self._model_obj, "_peft_model", None) or []) < 2
             ):
                 assert self._pool is not None
                 self._prefix_cache = PrefixCache(
@@ -411,6 +452,8 @@ class ChunkedPrefillEngine:
             logger.info("Chunked prefill disabled for %s: %s", self._model_uid, exc)
             return False
         except Exception as exc:  # pragma: no cover - defensive
+            if sdpa.is_device_error(exc):
+                raise
             self._disabled_reason = f"probe failed: {exc.__class__.__name__}: {exc}"
             logger.warning(
                 "Chunked prefill probe failed for %s: %s",
@@ -433,7 +476,9 @@ class ChunkedPrefillEngine:
         try:
             embed = self._model.get_input_embeddings()
             return embed.weight.device
-        except Exception:  # pragma: no cover - defensive
+        except Exception as exc:  # pragma: no cover - defensive
+            if sdpa.is_device_error(exc):
+                raise
             device = getattr(self._model_obj, "_device", "cpu")
             if isinstance(device, str) and device != "auto":
                 return torch.device(device)
@@ -472,7 +517,9 @@ class ChunkedPrefillEngine:
         if vocab is None:
             try:
                 vocab = self._model.config.get_text_config().vocab_size
-            except Exception:
+            except Exception as exc:
+                if sdpa.is_device_error(exc):
+                    raise
                 vocab = None
         ids = [base] * _PROBE_TOKENS
         # Mix in a few ordinary ids when they are inside the vocabulary, so the
@@ -596,6 +643,68 @@ class ChunkedPrefillEngine:
                 "solo-chunk-b",
             ):
                 self._pool.free(name)
+
+        self._direct_prefill, self._continuation_mask = self._probe_continuation(
+            probe_ids, reference
+        )
+
+    def _probe_continuation(
+        self, ids: List[int], reference: torch.Tensor
+    ) -> Tuple[bool, Optional[sdpa.MaskFactory]]:
+        """Opt in independently. A rejected optimization must not disable batching."""
+        traits = self._traits
+        assert traits is not None
+        if traits.has_sliding or not sdpa.standard_decoder(self._model):
+            return False, None
+
+        prefix = RequestKVCache(traits)
+        prefix_ids, chunk = ids[:3], ids[3:]
+
+        direct = self._config["enable_direct_prefill"]
+
+        def check(factory: Optional[sdpa.MaskFactory]) -> None:
+            # Copy the prefix for each attempt. Never retry on a cache that
+            # may already have consumed part of the chunk.
+            trial = RequestKVCache(traits)
+            trial.reserve(len(ids))
+            trial.copy_from(prefix, prefix.length)
+            pending = self._launch_arrays_once(
+                [trial], [chunk], direct=direct, mask_factory=factory, probing=True
+            )
+            result = self._finish_arrays(pending)
+            self._assert_close("continuation", result[0], reference[0])
+            if direct:
+                for layer in traits.layers:
+                    if not layer.attention:
+                        continue
+                    before = prefix.attention_state(layer.idx)
+                    after = trial.attention_state(layer.idx)
+                    if (
+                        before is None
+                        or after is None
+                        or any(
+                            not torch.equal(old, new[:, :, : prefix.length])
+                            for old, new in zip(before, after)
+                        )
+                    ):
+                        raise KVStorageError("Direct append modified the cached prefix")
+
+        try:
+            self._forward_arrays([prefix], [prefix_ids])
+            if direct:
+                check(None)
+        except Exception as exc:
+            if sdpa.is_device_error(exc):
+                raise
+            logger.debug("Direct KV append unavailable", exc_info=True)
+            direct = False
+
+        if prefix.length != len(prefix_ids) or self._input_device is None:
+            return False, None
+        factory = sdpa.probe_mask(
+            self._model, traits, self._input_device, prefix.length, len(chunk), check
+        )
+        return direct, factory
 
     def _tolerance(self) -> float:
         # Continuing a sequence in a new chunk is not bit-exact against a full
@@ -931,27 +1040,29 @@ class ChunkedPrefillEngine:
         group = pending["group"]
         caches = pending["caches"]
         chunks = pending["chunks"]
-        touched: List[InferenceRequest] = []
-        for row, (req, _token_count) in enumerate(group):
+        reqs = [req for req, _ in group]
+        sample_rows = []
+        for row, req in enumerate(reqs):
             cache = caches[row]
             if req.is_prefill:
                 consumed = len(chunks[row])
                 computed = int(req.extra_kwargs.get("chunk_prefill_computed", 0))
                 req.extra_kwargs["chunk_prefill_computed"] = computed + consumed
                 self._step_stats["prefill_tokens"] += consumed
-                if req.extra_kwargs["chunk_prefill_computed"] >= len(req.prompt_tokens):
-                    self._maybe_cache_prefix(req, cache)
-                    token = self._sample_token(req, row, logits)
-                    req.is_prefill = False
-                    self._handle_generated_token(req, token)
-                    touched.append(req)
+                if req.extra_kwargs["chunk_prefill_computed"] < len(req.prompt_tokens):
+                    continue
+                self._maybe_cache_prefix(req, cache)
+                req.is_prefill = False
             else:
-                token = self._sample_token(req, row, logits)
                 self._step_stats["decode_tokens"] += 1
-                self._handle_generated_token(req, token)
-                touched.append(req)
-        if touched:
-            self._model_obj.handle_batch_inference_results(touched)
+            sample_rows.append(row)
+        if not sample_rows:
+            return []
+        tokens = self._sample_tokens(reqs, logits, sample_rows)
+        touched = [reqs[row] for row in sample_rows]
+        for req, token in zip(touched, tokens):
+            self._handle_generated_token(req, token)
+        self._model_obj.handle_batch_inference_results(touched)
         return touched
 
     # ------------------------------------------------------------------
@@ -1018,9 +1129,7 @@ class ChunkedPrefillEngine:
         key = pending["key"]
         tokens = self._greedy_token_ids(reqs, logits)
         if tokens is None:
-            tokens = [
-                self._sample_token(req, row, logits) for row, req in enumerate(reqs)
-            ]
+            tokens = self._sample_tokens(reqs, logits)
         touched: List[InferenceRequest] = []
         for row, req in enumerate(reqs):
             self._handle_generated_token(req, tokens[row])
@@ -1161,15 +1270,10 @@ class ChunkedPrefillEngine:
     ) -> Optional[List[int]]:
         """Return next tokens with a single GPU sync when every row is greedy.
 
-        For greedy rows ``_get_token_from_logits`` reduces to ``argmax`` (the
-        temperature / top-p warpers are monotonic and top-k keeps the argmax),
-        so all rows can be reduced at once.  Repetition penalty needs each
-        request's token history and falls back to the per-row path.
+        Preserve the existing argmax tie break only for all-greedy decode
+        batches without a repetition penalty. Other batches use topk or sample.
         """
-        if logits.dim() == 2:
-            token_logits = logits
-        else:
-            token_logits = logits[:, -1, :]
+        token_logits = self._last_logits(logits)
         eos_token_id = self._tokenizer.eos_token_id
         stop_token_ids = self._model_obj.get_builtin_stop_token_ids()
         for req in reqs:
@@ -1179,32 +1283,118 @@ class ChunkedPrefillEngine:
             top_p = configs[7]
             if not (temperature < 1e-5 or top_p < 1e-8):
                 return None
-            if repetition_penalty > 1.0:
+            if _use_repetition_penalty(repetition_penalty):
                 return None
         return [int(token) for token in token_logits.argmax(dim=-1).tolist()]
 
-    def _sample_token(
-        self, req: InferenceRequest, row: int, logits: torch.Tensor
-    ) -> int:
-        (
-            _max_new_tokens,
-            _stream_interval,
-            _include_usage,
-            _stop_str,
-            _stop_token_ids,
-            temperature,
-            repetition_penalty,
-            top_p,
-            top_k,
-        ) = req.get_generate_configs(
-            self._tokenizer.eos_token_id,
-            self._model_obj.get_builtin_stop_token_ids(),
-        )
-        if logits.dim() == 2:
-            logits = logits.unsqueeze(1)
-        return _get_token_from_logits(
-            req, row, logits, temperature, repetition_penalty, top_p, top_k
-        )
+    def _sample_tokens(
+        self,
+        reqs: Sequence[InferenceRequest],
+        logits: torch.Tensor,
+        sample_rows: Optional[Sequence[int]] = None,
+    ) -> List[int]:
+        """Sample selected source rows in order without gathering all logits."""
+        logits = self._last_logits(logits)
+        eos = self._tokenizer.eos_token_id
+        stops = self._model_obj.get_builtin_stop_token_ids()
+        if sample_rows is None:
+            sample_rows = range(len(reqs))
+        if len(sample_rows) == 1:
+            row = sample_rows[0]
+            params = reqs[row].get_generate_configs(eos, stops)[5:]
+            return [
+                _get_token_from_logits(reqs[row], row, logits.unsqueeze(1), *params)
+            ]
+
+        max_rows = max(1, _MAX_SAMPLING_ELEMENTS // logits.size(-1))
+        greedy: Dict[_SamplingGroup, List[int]] = {}
+        draws: List[Tuple[int, _SamplingGroup]] = []
+        for row in sample_rows:
+            req = reqs[row]
+            params = req.get_generate_configs(eos, stops)[5:]
+            temperature, penalty, top_p, _ = params
+            bucket = 0
+            if _use_repetition_penalty(penalty):
+                length = len(req.prompt_tokens) + len(req.new_tokens)
+                bucket = (length // _MIN_HISTORY_BUCKET).bit_length()
+            key = (params, bucket)
+            if temperature < 1e-5 or top_p < 1e-8:
+                greedy.setdefault(key, []).append(row)
+            else:
+                draws.append((row, key))
+
+        tokens: Dict[int, torch.Tensor] = {}
+        for (params, _), rows in greedy.items():
+            num_batches = math.ceil(len(rows) / max_rows)
+            size = math.ceil(len(rows) / num_batches)
+            for start in range(0, len(rows), size):
+                batch = rows[start : start + size]
+                # Preserve the scalar path's topk tie break, including on prefill.
+                indices = torch.topk(
+                    self._process_scores(reqs, logits, batch, params), 2, dim=-1
+                ).indices[:, 0]
+                tokens.update(zip(batch, indices.unbind()))
+
+        # Group only within a window of consecutive random draws. A row view
+        # keeps the entire score tensor alive until its window has been sampled.
+        for start in range(0, len(draws), max_rows):
+            window = draws[start : start + max_rows]
+            tokens.update(self._sample_window(reqs, logits, window))
+        return torch.stack([tokens[i] for i in sample_rows]).tolist()
+
+    def _sample_window(
+        self,
+        reqs: Sequence[InferenceRequest],
+        logits: torch.Tensor,
+        window: List[Tuple[int, _SamplingGroup]],
+    ) -> Dict[int, torch.Tensor]:
+        groups: Dict[_SamplingGroup, List[int]] = {}
+        for row, key in window:
+            groups.setdefault(key, []).append(row)
+        scores: Dict[int, torch.Tensor] = {}
+        for (params, _), rows in groups.items():
+            batch = self._process_scores(reqs, logits, rows, params)
+            scores.update(zip(rows, batch.unbind()))
+        # One draw per request, in the original order, preserves the RNG stream.
+        return {
+            row: torch.multinomial(scores[row].softmax(dim=-1), num_samples=2)[0]
+            for row, _ in window
+        }
+
+    def _process_scores(
+        self,
+        reqs: Sequence[InferenceRequest],
+        logits: torch.Tensor,
+        rows: List[int],
+        params: _SamplingParams,
+    ) -> torch.Tensor:
+        _, penalty, top_p, _ = params
+        processors = prepare_logits_processor(*params)
+        apply_top_p = bool(processors) and isinstance(processors[-1], TopPLogitsWarper)
+        if apply_top_p:
+            processors.pop()
+        if rows[-1] - rows[0] + 1 == len(rows):
+            scores = logits[rows[0] : rows[-1] + 1]
+        else:
+            scores = torch.stack([logits[i] for i in rows])
+        history = None
+        if _use_repetition_penalty(penalty):
+            history = self._penalty_history(reqs, rows, logits.device)
+        scores = processors(history, _widen_fp16_scores(scores))
+        return _batched_top_p(scores, top_p) if apply_top_p else scores
+
+    @staticmethod
+    def _penalty_history(
+        reqs: Sequence[InferenceRequest], rows: List[int], device: torch.device
+    ) -> torch.Tensor:
+        histories = [reqs[i].prompt_tokens + reqs[i].new_tokens for i in rows]
+        width = max(map(len, histories))
+        # The penalty applies once per distinct token. Repeating a real token
+        # keeps padding from penalising an unseen token (including token 0).
+        for ids in histories:
+            if len(ids) < width:
+                ids.extend([ids[0]] * (width - len(ids)))
+        return torch.as_tensor(histories, device=device)
 
     def _forward_arrays(
         self,
@@ -1220,7 +1410,30 @@ class ChunkedPrefillEngine:
         caches: Sequence[RequestKVCache],
         chunks: Sequence[Sequence[int]],
     ):
-        """Launch the forward of one gathered batch; returns a pending handle."""
+        """Retry unsupported masks once with fresh KV, local to this batch."""
+        try:
+            return self._launch_arrays_once(
+                caches,
+                chunks,
+                direct=self._direct_prefill,
+                mask_factory=self._continuation_mask,
+            )
+        except sdpa.ContinuationUnavailable:
+            logger.debug("Using native continuation attention", exc_info=True)
+        # Release failed forward tensors before gathering the uncommitted prefix.
+        return self._launch_arrays_once(
+            caches, chunks, direct=self._direct_prefill, mask_factory=None
+        )
+
+    def _launch_arrays_once(
+        self,
+        caches: Sequence[RequestKVCache],
+        chunks: Sequence[Sequence[int]],
+        *,
+        direct: bool,
+        mask_factory: Optional[sdpa.MaskFactory],
+        probing: bool = False,
+    ):
         assert self._traits is not None and self._pool is not None
         chunk_len = max(len(chunk) for chunk in chunks)
         device = self._input_device
@@ -1233,10 +1446,49 @@ class ChunkedPrefillEngine:
             caches, chunks, self._input_device
         )
 
+        # Reject padded/small batches before walking the module tree. A single
+        # row may still append directly even if it needs the native mask.
+        continuation = padded_cache_len > 0 and chunk_len > 1
+        direct = (
+            continuation
+            and direct
+            and len(caches) == 1
+            and sdpa.can_share_kv(self._model)
+        )
+        assert device is not None
+        gather_args = (self._traits, caches, self._model.config, device)
         cache_obj, cache_len = gather_batch_cache(
-            self._traits, caches, self._model.config, device  # type: ignore[arg-type]
+            *gather_args, prefill_width=chunk_len if direct else 0
         )
         assert cache_len == padded_cache_len
+        bias = None
+        if (
+            continuation
+            and mask_factory is not None
+            and (
+                probing
+                or chunk_len * (cache_len + chunk_len)
+                >= sdpa.MIN_SDPA_PREFILL_TOKENS**2
+            )
+            and all(c.length == cache_len for c in caches)
+            and all(len(chunk) == chunk_len for chunk in chunks)
+            and sdpa.supports_continuation_bias(
+                self._model, self._traits, self._input_device
+            )
+        ):
+            bias = sdpa.continuation_bias(
+                mask_factory, chunk_len, cache_len + chunk_len, probing=probing
+            )
+
+        # Gather and mask construction can release the GIL. Validate the
+        # decoder again before exposing the request's storage to attention.
+        if direct or bias is not None:
+            if sdpa.standard_decoder(self._model):
+                if bias is not None:
+                    attention_mask = bias
+            elif direct:
+                del cache_obj
+                cache_obj, _ = gather_batch_cache(*gather_args)
         kwargs: Dict[str, Any] = {
             "input_ids": input_ids,
             "attention_mask": attention_mask,
@@ -1246,7 +1498,17 @@ class ChunkedPrefillEngine:
         }
         if self._logits_to_keep_supported:
             kwargs["logits_to_keep"] = 1
-        with torch.inference_mode():
+        with (
+            torch.inference_mode(),
+            sdpa.prefill_context(
+                self._model,
+                self._traits,
+                self._input_device,
+                chunks,
+                chunk_len,
+                cache_len,
+            ),
+        ):
             out = self._model(**kwargs)
         logits = self._last_logits(out.logits)
         out_cache = self._get_output_cache(out)
@@ -1329,7 +1591,13 @@ class ChunkedPrefillEngine:
         output: Optional[str] = None
         matched_stop: Optional[str] = None
         if needs_output:
-            output = _decode_visible_tokens(req, tokenizer)
+            # A stop token ends the output without being part of it, as in
+            # the non-streaming result.
+            output = _decode_visible_tokens(
+                req,
+                tokenizer,
+                req.visible_new_tokens_count - 1 if stop_token_hit else None,
+            )
         if check_stop_string and output is not None:
             stops = [stop_str] if isinstance(stop_str, str) else list(stop_str)
             matched_stop = _find_stop_sequence(output, stops)
@@ -1363,10 +1631,13 @@ class ChunkedPrefillEngine:
                 if stop_output is not None:
                     output = stop_output
                 assert output is not None
-                if req.last_output_length == 0:
+                if not req.stream_started:
+                    req.stream_started = True
                     req.completion.append("<bos_stream>")
-                output = output.strip("\ufffd")
-                output = output[req.last_output_length :]
+                visible_output = output.strip("\ufffd")
+                if stop_str and not req.stopped:
+                    visible_output = _hold_stop_prefix(visible_output, stop_str)
+                output = visible_output[req.last_output_length :]
                 req.last_output_length += len(output)
                 req.outputs.append(output)
                 req.completion.append(
@@ -1497,6 +1768,7 @@ def extract_engine_config(model_config: Dict[str, Any]) -> Dict[str, Any]:
         ),
         "kv_cache_block_size": model_config.get("kv_cache_block_size", 64),
         "enable_decode_cache": model_config.get("enable_decode_cache", True),
+        "enable_direct_prefill": model_config.get("enable_direct_prefill", True),
         "enable_prefix_cache": model_config.get("enable_prefix_cache", False),
         "enable_lpm_scheduling": model_config.get("enable_lpm_scheduling", True),
         "enable_overlap_scheduling": model_config.get(

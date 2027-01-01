@@ -1,3 +1,5 @@
+# CI: linux
+
 import base64
 import sys
 from io import BytesIO
@@ -8,6 +10,7 @@ import pytest
 import torch
 from PIL import Image
 
+from ....core.exceptions import InvalidModelRequestError
 from .. import load_model_family_from_json
 from ..core import create_image_model_instance
 from ..engine import DiffusersImageModel, TransformersIrisImageModel
@@ -169,7 +172,7 @@ def test_iris_turbo_preserves_checkpoint_schedule(monkeypatch, loaded_model):
 def test_iris_turbo_rejects_conflicting_parameters(loaded_model, options):
     loaded_model._model_spec = _spec(True)
     loaded_model._sigmas = [1.0, 0.938, 0.833, 0.625]
-    with pytest.raises(ValueError, match="Iris-3B Turbo"):
+    with pytest.raises(InvalidModelRequestError, match="Iris-3B Turbo"):
         loaded_model.text_to_image("a cat", **options)
 
 
@@ -178,16 +181,30 @@ def test_iris_turbo_rejects_conflicting_parameters(loaded_model, options):
     [
         {"n": 0},
         {"n": True},
-        {"seed": -2},
-        {"seed": True},
         {"size": "1000*1024"},
         {"size": "0x16"},
         {"size": "garbage"},
+        {"size": None},
         {"width": 15},
         {"height": -16},
     ],
 )
 def test_iris_rejects_invalid_requests(loaded_model, options):
+    # /v1/images/generations answers 400 only for InvalidModelRequestError;
+    # a plain ValueError becomes a 500.
+    with pytest.raises(InvalidModelRequestError):
+        loaded_model.text_to_image("a cat", **options)
+
+
+def test_iris_rejects_non_string_prompts(loaded_model):
+    with pytest.raises(InvalidModelRequestError, match="string prompt"):
+        loaded_model.text_to_image(["a cat"])
+    with pytest.raises(InvalidModelRequestError, match="negative_prompt"):
+        loaded_model.text_to_image("a cat", negative_prompt=["blurry"])
+
+
+@pytest.mark.parametrize("options", [{"seed": -2}, {"seed": True}])
+def test_iris_rejects_invalid_seeds(loaded_model, options):
     with pytest.raises(ValueError):
         loaded_model.text_to_image("a cat", **options)
 

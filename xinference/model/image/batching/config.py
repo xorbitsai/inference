@@ -17,6 +17,8 @@
 from __future__ import annotations
 
 import dataclasses
+import math
+import threading
 from typing import Any, Dict
 
 _TRUE_VALUES = {"1", "true", "yes", "on"}
@@ -32,6 +34,9 @@ _EMBED_CACHE_KEY = "batching_embedding_cache_size"
 _COALESCE_TEXT_KEY = "batching_coalesce_text_encoder"
 _TEXT_FUSION_WINDOW_MS_KEY = "batching_text_fusion_window_ms"
 _VAE_OVERLAP_KEY = "batching_vae_decode_overlap"
+
+# The scheduler and coalescer use Condition.wait(), whose limit is in seconds.
+_MAX_WAIT_MS = threading.TIMEOUT_MAX * 1000.0
 
 
 def _parse_bool(name: str, value: Any) -> bool:
@@ -65,10 +70,16 @@ def _parse_float(name: str, value: Any, minimum: float) -> float:
         raise ValueError(f"{name} must be a number, got {value!r}")
     try:
         parsed = float(value)
+    except OverflowError:
+        raise ValueError(f"{name} is out of range") from None
     except (TypeError, ValueError):
         raise ValueError(f"{name} must be a number, got {value!r}") from None
+    if not math.isfinite(parsed):
+        raise ValueError(f"{name} must be a finite number, got {parsed}")
     if parsed < minimum:
         raise ValueError(f"{name} must be >= {minimum}, got {parsed}")
+    if parsed > _MAX_WAIT_MS:
+        raise ValueError(f"{name} must be <= {_MAX_WAIT_MS}, got {parsed}")
     return parsed
 
 

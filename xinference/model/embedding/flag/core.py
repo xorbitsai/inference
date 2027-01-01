@@ -30,12 +30,33 @@ try:
 except ImportError:
     flag_installed = False
 
+from ....core.exceptions import InvalidModelRequestError
 from ....device_utils import get_available_device
 from ....types import Embedding, EmbeddingData, EmbeddingUsage
 from ....utils import dependency_import_guard
 from ...batch import BatchMixin
 from ...utils import check_dependency_available
-from ..core import EmbeddingModel, EmbeddingModelFamilyV2, EmbeddingSpecV1
+from ..core import (
+    EmbeddingModel,
+    EmbeddingModelFamilyV2,
+    EmbeddingSpecV1,
+    _get_sentence_batch_ranges,
+    validate_native_dimensions,
+)
+
+
+def _validate_batch_size(batch_size: Any) -> None:
+    # Checked per request: a TypeError from range() would fail the whole
+    # batch round, while InvalidModelRequestError fails only this caller.
+    if (
+        isinstance(batch_size, bool)
+        or not isinstance(batch_size, int)
+        or batch_size <= 0
+    ):
+        raise InvalidModelRequestError(
+            f"batch_size must be a positive integer, got {batch_size!r}"
+        )
+
 
 FLAG_EMBEDDER_MODEL_LIST = support_native_bge_model_list() if flag_installed else []
 from ...utils import allow_trust_remote_code
@@ -133,8 +154,12 @@ class FlagEmbeddingModel(EmbeddingModel, BatchMixin):
                 )
                 torch_dtype = torch.float16
 
-        if torch_dtype and torch_dtype == torch.float16:
+        if torch_dtype == torch.float16:
             model_kwargs = {"use_fp16": True}
+        elif torch_dtype == torch.float32:
+            # BGEM3FlagModel defaults to use_fp16=True, so an explicit float32
+            # request has to turn it off.
+            model_kwargs = {"use_fp16": False}
         else:
             model_kwargs = {}
         with _transformers_dtype_compat():
@@ -143,9 +168,21 @@ class FlagEmbeddingModel(EmbeddingModel, BatchMixin):
                 device=self._device,
                 trust_remote_code=allow_trust_remote_code(self.model_family),
                 return_sparse=self._return_sparse,
+                # BGEM3FlagModel.encode() truncates at passage_max_length,
+                # which defaults to 512 tokens. Use the model's own limit so
+                # long-context models such as bge-m3 see the whole input.
+                passage_max_length=self.model_family.max_tokens,
                 **model_kwargs,
             )
         self._tokenizer = self._model.tokenizer
+
+    def _prepare_batch_inputs(self, sentences: List[Any], **kwargs) -> List[Any]:
+        if "batch_size" in kwargs:
+            _validate_batch_size(kwargs["batch_size"])
+        validate_native_dimensions(
+            kwargs.get("dimensions"), self.model_family.dimensions, "FlagEmbedding"
+        )
+        return super()._prepare_batch_inputs(sentences, **kwargs)
 
     def _create_embedding(
         self,
@@ -157,6 +194,10 @@ class FlagEmbeddingModel(EmbeddingModel, BatchMixin):
         # flag embed dose not have this param
         # kwargs.setdefault("normalize_embeddings", True)
         model_uid = kwargs.pop("model_uid", None)
+        if "batch_size" in kwargs:
+            _validate_batch_size(kwargs["batch_size"])
+        # Validated per request in _prepare_batch_inputs; not an encode option.
+        kwargs.pop("dimensions", None)
 
         @no_type_check
         def encode(
@@ -189,7 +230,7 @@ class FlagEmbeddingModel(EmbeddingModel, BatchMixin):
                By default, a list of tensors is returned. If convert_to_tensor, a stacked tensor is returned. If convert_to_numpy, a numpy matrix is returned.
             """
             import torch
-            from tqdm.autonotebook import trange
+            from tqdm.autonotebook import tqdm
 
             if show_progress_bar is None:
                 show_progress_bar = (
@@ -222,16 +263,14 @@ class FlagEmbeddingModel(EmbeddingModel, BatchMixin):
             )
             sentences_sorted = [sentences[idx] for idx in length_sorted_idx]
 
-            for start_index in trange(
-                0,
-                len(sentences),
-                batch_size,
+            for start_index, end_index in tqdm(
+                _get_sentence_batch_ranges(
+                    sentences_sorted, batch_size, split_by_length=False
+                ),
                 desc="Batches",
                 disable=not show_progress_bar,
             ):
-                sentences_batch = sentences_sorted[
-                    start_index : start_index + batch_size
-                ]
+                sentences_batch = sentences_sorted[start_index:end_index]
 
                 with torch.no_grad():
                     out_features = model.encode(sentences_batch, **kwargs)

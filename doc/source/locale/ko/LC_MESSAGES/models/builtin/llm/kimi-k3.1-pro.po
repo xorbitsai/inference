@@ -1,0 +1,89 @@
+# ko translations for the Xinference model catalog.
+# Copyright (C) 2026 Xinference Holdings Pte. Ltd
+# This file is distributed under the same license as the Xinference package.
+msgid ""
+msgstr ""
+"Project-Id-Version: Xinference\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-12-16 15:43+0800\n"
+"PO-Revision-Date: 2026-12-16 15:43+0800\n"
+"Last-Translator: Xinference contributors\n"
+"Language-Team: ko\n"
+"Language: ko\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=1; plural=0;\n"
+
+#: models/builtin/llm/kimi-k3.1-pro.rst:5
+msgid "Kimi-K3.1-Pro"
+msgstr "Kimi-K3.1-Pro"
+
+#: models/builtin/llm/kimi-k3.1-pro.rst:7
+msgid "**Context Length:** 1048576"
+msgstr "**컨텍스트 길이:** 1048576"
+
+#: models/builtin/llm/kimi-k3.1-pro.rst:8
+msgid "**Model Name:** Kimi-K3.1-Pro"
+msgstr "**모델 이름:** Kimi-K3.1-Pro"
+
+#: models/builtin/llm/kimi-k3.1-pro.rst:9
+msgid "**Languages:** en, zh"
+msgstr "**언어:** 영어, 중국어"
+
+#: models/builtin/llm/kimi-k3.1-pro.rst:10
+msgid "**Abilities:** chat, vision, reasoning, tools"
+msgstr "**기능:** 채팅, 시각, 추론, 도구 호출"
+
+#: models/builtin/llm/kimi-k3.1-pro.rst:11
+msgid ""
+"**Description:** Kimi K3.1 Pro is a multimodal mixture-of-experts model post-"
+"trained from Kimi K3 with a one-million-token context window."
+msgstr ""
+"**설명:** Kimi K3.1 Pro는 Kimi K3를 기반으로 후속 학습을 진행한 멀티모달 전문가 혼합 모델로, 100만 토큰의 "
+"컨텍스트 창을 지원합니다."
+
+#: models/builtin/llm/kimi-k3.1-pro.rst:15
+msgid "Specifications"
+msgstr "사양"
+
+#: models/builtin/llm/kimi-k3.1-pro.rst:19
+msgid "Model Spec 1 (pytorch, 2779_93 Billion)"
+msgstr "모델 사양 1(pytorch, 매개변수 27,799.3억 개)"
+
+#: models/builtin/llm/kimi-k3.1-pro.rst:21
+msgid "**Model Format:** pytorch"
+msgstr "**모델 형식:** pytorch"
+
+#: models/builtin/llm/kimi-k3.1-pro.rst:22
+msgid "**Model Size (in billions):** 2779_93"
+msgstr "**모델 크기(10억 매개변수 단위):** 2779_93"
+
+#: models/builtin/llm/kimi-k3.1-pro.rst:23
+msgid "**Quantizations:** none"
+msgstr "**양자화 방식:** none"
+
+#: models/builtin/llm/kimi-k3.1-pro.rst:24
+msgid "**Engines**: vLLM, SGLang"
+msgstr "**추론 엔진**: vLLM, SGLang"
+
+#: models/builtin/llm/kimi-k3.1-pro.rst:25
+msgid "**Model ID:** moonshotai/Kimi-K3.1-Pro"
+msgstr "**모델 ID:** moonshotai/Kimi-K3.1-Pro"
+
+#: models/builtin/llm/kimi-k3.1-pro.rst:26
+msgid ""
+"**Model Hubs**:  `Hugging Face "
+"<https://huggingface.co/moonshotai/Kimi-K3.1-Pro>`__, `ModelScope "
+"<https://modelscope.cn/models/moonshotai/Kimi-K3.1-Pro>`__"
+msgstr ""
+"**모델 저장소**:  `Hugging Face "
+"<https://huggingface.co/moonshotai/Kimi-K3.1-Pro>`__, `ModelScope "
+"<https://modelscope.cn/models/moonshotai/Kimi-K3.1-Pro>`__"
+
+#: models/builtin/llm/kimi-k3.1-pro.rst:28
+msgid ""
+"Execute the following command to launch the model, remember to replace "
+"``${quantization}`` with your chosen quantization method from the options "
+"listed above::"
+msgstr "다음 명령으로 모델을 실행하세요. ``${quantization}`` 을 위에 나열된 양자화 방식 중 하나로 바꾸세요:"

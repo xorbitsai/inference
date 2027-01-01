@@ -24,9 +24,11 @@ from ..vllm import core as vllm_core
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("backend", ["vllm", "sglang"])
-async def test_real_model_class_reloads_on_same_instance(
-    monkeypatch, tmp_path, backend
+@pytest.mark.parametrize(
+    "backend,multimodal", [("vllm", False), ("vllm", True), ("sglang", False)]
+)
+async def test_same_instance_reload_requires_no_shared_kv(
+    monkeypatch, tmp_path, backend, multimodal
 ):
     family = match_llm("qwen3", "pytorch", "0_6", "none", "huggingface")
     engines = []
@@ -49,8 +51,18 @@ async def test_real_model_class_reloads_on_same_instance(
         return construct(**args.config)
 
     class EngineArgs:
-        def __init__(self, **config):
-            self.config = config
+        def __init__(
+            self,
+            *,
+            long_prefill_token_threshold=None,
+            long_prefill_token_threshold_adaptive=False,
+            **config,
+        ):
+            self.config = dict(
+                config,
+                long_prefill_token_threshold=long_prefill_token_threshold,
+                long_prefill_token_threshold_adaptive=long_prefill_token_threshold_adaptive,
+            )
             self.disable_log_stats = config.get("disable_log_stats", False)
 
         def create_engine_config(self):
@@ -86,7 +98,8 @@ async def test_real_model_class_reloads_on_same_instance(
         )
         monkeypatch.setattr(vllm_core, "_init_guided_decoding_classes", lambda: None)
         monkeypatch.setattr(vllm_core, "_update_vllm_supported_lists", lambda: None)
-        model = vllm_core.VLLMChatModel(
+        cls = vllm_core.VLLMMultiModel if multimodal else vllm_core.VLLMChatModel
+        model = cls(
             "test",
             family,
             "/models/test",
@@ -144,6 +157,12 @@ async def test_real_model_class_reloads_on_same_instance(
         await asyncio.to_thread(model.wait_for_load)
         await asyncio.sleep(0)
         if backend == "vllm":
+            assert constructors[0]["long_prefill_token_threshold_adaptive"] is (
+                not multimodal
+            )
+            assert constructors[0]["long_prefill_token_threshold"] == (
+                None if multimodal else 2048
+            )
             # vLLM v1: one scheduler stat logger per engine core.
             (factory,) = seen_stat_loggers[0]
             factory(None, 0).record(
@@ -154,9 +173,20 @@ async def test_real_model_class_reloads_on_same_instance(
         old_thread = model._loading_thread
         health = getattr(model, "_check_health_task", None)
         model._loading_error = (RuntimeError, RuntimeError("stale error"), None)
-        await asyncio.to_thread(
-            model.reload, {field: 32, "reasoning_content": True}, lambda stage: None
-        )
+        patch = {field: 32, "reasoning_content": True}
+        if backend == "vllm":
+            with pytest.raises(ValueError, match="shared GPU KV pool"):
+                await asyncio.to_thread(model.reload, patch, lambda stage: None)
+            assert model._engine is engines[0]
+            engines[0].shutdown.assert_not_called()
+            # A separate stop/start still needs a fresh logger and health task.
+            await asyncio.to_thread(model._stop_engine)
+            model._model_config = {**model._reload_config, **patch}
+            model._loading_error = None
+            await asyncio.to_thread(model.load)
+            await asyncio.to_thread(model.wait_for_load)
+        else:
+            await asyncio.to_thread(model.reload, patch, lambda stage: None)
         await asyncio.sleep(0)
         assert model._weight_cache is cache
         assert model._engine is engines[1]
@@ -164,7 +194,8 @@ async def test_real_model_class_reloads_on_same_instance(
         cache.stop.assert_not_called()
         assert model._loading_error is None
         assert constructors[1][field] == 32
-        assert model.get_reload_config()["model_config"][field] == 32
+        if backend == "sglang":
+            assert model.get_reload_config()["model_config"][field] == 32
         assert model.reasoning_parser.reasoning_content is True
         if backend == "vllm":
             # The replacement engine registers its own logger and starts with

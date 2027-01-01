@@ -29,7 +29,10 @@ def family(name):
         ("max", 100),
     ],
 )
-@pytest.mark.parametrize("name", ["DeepSeek-V4.1-Flash", "DeepSeek-V4.1-Flash-1017"])
+@pytest.mark.parametrize(
+    "name",
+    ["DeepSeek-V4.1-Flash", "DeepSeek-V4.1-Flash-1017", "DeepSeek-V4.1-Flash-1214"],
+)
 def test_deepseek_native_effort(name, value, expected):
     capability = family(name).get_reasoning_effort()
     config = normalize_reasoning_controls({"reasoning_effort": value}, capability)

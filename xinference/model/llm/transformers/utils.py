@@ -16,7 +16,7 @@
 import logging
 import os
 import time
-from typing import TYPE_CHECKING, Dict, List, Optional, Set, Tuple
+from typing import TYPE_CHECKING, Dict, List, Optional, Set, Tuple, Union
 
 import torch
 from transformers.cache_utils import DynamicCache
@@ -37,7 +37,7 @@ from ....types import (
     max_tokens_field,
 )
 from ...scheduler.request import InferenceRequest
-from ..utils import get_context_length_from_config
+from ..utils import get_context_length_from_config, normalize_stop_sequences
 
 if TYPE_CHECKING:
     from ...llm.transformers.core import PytorchModel
@@ -50,6 +50,11 @@ def get_context_length(config) -> int:
     return get_context_length_from_config(config)
 
 
+def _use_repetition_penalty(penalty: float) -> bool:
+    # Zero stays a no-op. Transformers rewards repeated tokens for 0 < penalty < 1.
+    return penalty > 0.0 and penalty != 1.0
+
+
 def prepare_logits_processor(
     temperature: float, repetition_penalty: float, top_p: float, top_k: int
 ) -> LogitsProcessorList:
@@ -58,7 +63,7 @@ def prepare_logits_processor(
     # distribution that top-k left, so nucleus mass is taken over the top-k
     # tokens rather than over the whole vocabulary.
     processor_list = LogitsProcessorList()
-    if repetition_penalty > 1.0:
+    if _use_repetition_penalty(repetition_penalty):
         processor_list.append(RepetitionPenaltyLogitsProcessor(repetition_penalty))
     # TemperatureLogitsWarper doesn't accept 0.0, 1.0 makes it a no-op so we skip two cases.
     if temperature >= 1e-5 and temperature != 1.0:
@@ -70,6 +75,13 @@ def prepare_logits_processor(
     return processor_list
 
 
+def _widen_fp16_scores(scores: torch.Tensor) -> torch.Tensor:
+    # Dividing fp16 scores by a small temperature can pass the fp16 maximum
+    # (65504). The inf turns the softmax into nan. bf16 and fp32 have the range
+    # for it and are left alone.
+    return scores.float() if scores.dtype == torch.float16 else scores
+
+
 def _get_token_from_logits(
     req: InferenceRequest, i: int, logits, temperature, repetition_penalty, top_p, top_k
 ):
@@ -77,18 +89,16 @@ def _get_token_from_logits(
         temperature, repetition_penalty, top_p, top_k
     )
 
+    last_token_logits = _widen_fp16_scores(logits[i : i + 1, -1, :])
     if logits_processor:
-        if repetition_penalty > 1.0:
+        if _use_repetition_penalty(repetition_penalty):
             tmp_output_ids = torch.as_tensor(
                 [req.prompt_tokens + req.new_tokens], device=logits.device
             )
         else:
             tmp_output_ids = None
-        last_token_logits = logits_processor(tmp_output_ids, logits[i : i + 1, -1, :])[
-            0
-        ]
-    else:
-        last_token_logits = logits[i, -1, :]
+        last_token_logits = logits_processor(tmp_output_ids, last_token_logits)
+    last_token_logits = last_token_logits[0]
 
     if temperature < 1e-5 or top_p < 1e-8:  # greedy
         _, indices = torch.topk(last_token_logits, 2)
@@ -177,8 +187,41 @@ def _get_completion(
 
 def _find_stop_sequence(text: str, stop_strings: List[str]) -> Optional[str]:
     """Return the earliest stop string present in decoded output."""
-    matches = [(text.find(stop), stop) for stop in stop_strings if text.find(stop) >= 0]
+    matches = [
+        (text.find(stop), stop)
+        for stop in normalize_stop_sequences(stop_strings)
+        if text.find(stop) >= 0
+    ]
     return min(matches)[1] if matches else None
+
+
+def _hold_stop_prefix(text: str, stop_strings: Union[str, List[str]]) -> str:
+    """Drop the end of streamed text that could still grow into a stop string.
+
+    The held characters are sent with a later chunk once the next tokens show
+    they are not a stop string, or dropped with the stop string itself.
+
+    Tokenization space cleanup can still rewrite the end of the text when the
+    next token arrives. It can remove a space among the last four characters
+    (" n '" becomes "n't" with a " t") or bring back the one before a final
+    apostrophe (" ' " is cleaned to "'", but " ' !" to " '!"). The text before
+    the first space or apostrophe among those characters no longer changes,
+    so a stop string can only start in it if the rest of it is a prefix of
+    that stop string.
+    """
+    stops = normalize_stop_sequences(stop_strings)
+    stable = len(text)
+    for index in range(max(0, len(text) - 4), len(text)):
+        if text[index] in " '":
+            stable = index
+            break
+    keep = stable
+    for stop in stops:
+        for size in range(min(len(stop), stable), 0, -1):
+            if text.endswith(stop[:size], 0, stable):
+                keep = min(keep, stable - size)
+                break
+    return text[:keep]
 
 
 class _IncrementalDecoder:
@@ -424,6 +467,39 @@ def _batch_inference_one_step_internal(
             max_new_tokens = r.effective_max_new_tokens
         generate_config_mapping[r] = (max_new_tokens,) + generate_config[1:]
 
+    stop_token_mapping: Dict[InferenceRequest, int] = {}
+    stop_sequence_mapping: Dict[InferenceRequest, str] = {}
+    output_mapping: Dict[InferenceRequest, str] = {}
+
+    def check_stop(r: InferenceRequest, decode_step: int) -> Optional[str]:
+        max_new_tokens, _, _, stop_str, stop_token_ids, *_ = generate_config_mapping[r]
+        r.visible_new_tokens_count = min(len(r.new_tokens), max_new_tokens)
+        visible_tokens = r.new_tokens[: r.visible_new_tokens_count]
+        stop_token_hit = bool(visible_tokens) and visible_tokens[-1] in stop_token_ids
+        output = None
+        matched_stop = None
+
+        # Like chunked prefill, a first-token stop ID has no text to match.
+        if stop_str and (decode_step > 0 or not stop_token_hit):
+            output = _decode_visible_tokens(r, tokenizer)
+            stops = [stop_str] if isinstance(stop_str, str) else stop_str
+            matched_stop = _find_stop_sequence(output, stops)
+            if matched_stop is not None:
+                output = output[: output.find(matched_stop)]
+                output_mapping[r] = output
+                stop_sequence_mapping[r] = matched_stop
+
+        if stop_token_hit or matched_stop is not None:
+            r.finish_reason = "stop"
+        elif len(r.new_tokens) >= max_new_tokens:
+            r.finish_reason = "length"
+        else:
+            r.finish_reason = None
+        r.stopped = r.finish_reason is not None
+        if r.stopped:
+            stop_token_mapping[r] = decode_step
+        return output
+
     if prefill_kws is not None:  # prefill first
         out = model(**prefill_kws, use_cache=True)
 
@@ -432,11 +508,7 @@ def _batch_inference_one_step_internal(
 
         for i, r in enumerate(prefill_reqs):
             (
-                max_new_tokens,
-                stream_interval,
-                include_usage,
-                stop_str,
-                stop_token_ids,
+                *_,
                 temperature,
                 repetition_penalty,
                 top_p,
@@ -448,7 +520,7 @@ def _batch_inference_one_step_internal(
             )
             r.is_prefill = False
             r.append_new_token(token)
-            r.visible_new_tokens_count = min(len(r.new_tokens), max_new_tokens)
+            check_stop(r, 0)
 
         if decode_reqs:
             # Ensure all decode requests have the same kv_cache reference
@@ -465,9 +537,6 @@ def _batch_inference_one_step_internal(
                 r.kv_cache = past_key_values
 
     past_key_values = valid_req_list[0].kv_cache
-    stop_token_mapping: Dict[InferenceRequest, int] = {}
-    stop_sequence_mapping: Dict[InferenceRequest, str] = {}
-    output_mapping: Dict[InferenceRequest, str] = {}
     # here, only decode phase, just run some rounds
     for _i in range(decode_round):
         batch_size, seq_len = get_batch_size_and_seq_len_from_kv_cache(
@@ -483,11 +552,11 @@ def _batch_inference_one_step_internal(
 
         for i, r in enumerate(valid_req_list):
             (
-                max_new_tokens,
+                _,
                 stream_interval,
                 include_usage,
                 stop_str,
-                stop_token_ids,
+                _,
                 temperature,
                 repetition_penalty,
                 top_p,
@@ -500,41 +569,11 @@ def _batch_inference_one_step_internal(
             r.kv_cache = past_key_values
             r.append_new_token(token)
 
-            output = None
             was_stopped = r.stopped
-            if not was_stopped:
-                r.visible_new_tokens_count = min(len(r.new_tokens), max_new_tokens)
-                visible_tokens = r.new_tokens[: r.visible_new_tokens_count]
-                stopped = bool(visible_tokens) and visible_tokens[-1] in stop_token_ids
-
-                if stopped:
-                    finish_reason = "stop"
-                elif len(r.new_tokens) >= max_new_tokens:
-                    finish_reason = "length"
-                    stopped = True
-                else:
-                    finish_reason = None
-
-                # Stop strings must only inspect user-visible tokens. The
-                # physical batch may continue decoding to keep its cache aligned.
-                if stop_str and r not in output_mapping:
-                    output = _decode_visible_tokens(r, tokenizer)
-                    if isinstance(stop_str, str):
-                        stop_str = [stop_str]
-                    matched_stop = _find_stop_sequence(output, stop_str)
-                    if matched_stop is not None:
-                        stop_pos = output.find(matched_stop)
-                        output = output[:stop_pos]
-                        output_mapping[r] = output
-                        stop_sequence_mapping[r] = matched_stop
-                        stopped = True
-                        finish_reason = "stop"
-
-                r.stopped = stopped
-                r.finish_reason = finish_reason
-
-            if r.stopped and r not in stop_token_mapping:
-                stop_token_mapping[r] = _i + 1
+            output = output_mapping.get(r) if was_stopped else check_stop(r, _i + 1)
+            # Deliver a prefill stop on the first decode round only. Its row
+            # still advances the cache with the rest of the physical batch.
+            stopped_in_prefill = _i == 0 and stop_token_mapping.get(r) == 0
 
             if r.stream:
                 """
@@ -545,17 +584,26 @@ def _batch_inference_one_step_internal(
                 each time, and then take the slice. _IncrementalDecoder keeps the text of earlier steps,
                 so a step does not decode the whole output again.
                 """
-                if not was_stopped and (
+                if (not was_stopped or stopped_in_prefill) and (
                     r.stopped or r.visible_new_tokens_count % stream_interval == 0
                 ):
-                    if output is None:
+                    if r.finish_reason == "stop" and r not in output_mapping:
+                        # A stop token ends the output without being part
+                        # of it, as in the non-streaming result.
+                        output = _decode_visible_tokens(
+                            r, tokenizer, r.visible_new_tokens_count - 1
+                        )
+                    elif output is None:
                         output = _decode_visible_tokens(r, tokenizer)
 
-                    if r.last_output_length == 0:
+                    if not r.stream_started:
+                        r.stream_started = True
                         r.completion.append(bos_flag)
 
                     # this special character is mainly for qwen
                     output = output.strip("�")
+                    if stop_str and not r.stopped:
+                        output = _hold_stop_prefix(output, stop_str)
                     output = output[r.last_output_length :]
                     r.last_output_length += len(output)
                     r.outputs.append(output)

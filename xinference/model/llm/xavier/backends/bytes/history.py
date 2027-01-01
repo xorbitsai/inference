@@ -9,22 +9,18 @@ import torch
 
 from ...contract import KVCacheContract
 from ..torch.backend import SnapshotBackend, create_snapshot_backend
-from ..torch.storage import XavierCacheActor
+from ..torch.replica import LMCacheReplicaActor
 from .fragments import CanonicalFragments
 
 
-class XavierHistoryCacheActor(XavierCacheActor, CanonicalFragments):
+class XavierHistoryCacheActor(LMCacheReplicaActor, CanonicalFragments):
     """Expose owned canonical bytes while LMCache manages CPU and L2 storage."""
 
     _store: Optional[SnapshotBackend]
     _namespace: Optional[str]
     _page_elements: int
 
-    def __init__(self, cache_backend: dict):
-        if cache_backend.get("name") != "lmcache":
-            raise ValueError("Xavier history requires the LMCache backend")
-        super().__init__(cache_backend["config"]["cpu_bytes"], cache_backend)
-        self._wire_namespace: Optional[str] = None
+    _wire_namespace: Optional[str] = None
 
     # The bytes RPC returns capabilities rather than the native Torch namespace.
     def configure(self, contract: dict) -> dict:  # type: ignore[override]
@@ -77,6 +73,7 @@ class XavierHistoryCacheActor(XavierCacheActor, CanonicalFragments):
                 self._backend_options,
                 namespace=f"{self._deployment}-{namespace[:16]}",
                 schema={"page": ((self._page_elements,), torch.float16)},
+                protect_scale_in=self._protect_scale_in,
             )
             self._namespace = self._wire_namespace = namespace
         assert self._store is not None
@@ -140,26 +137,29 @@ class XavierHistoryCacheActor(XavierCacheActor, CanonicalFragments):
         ready = set(self._store.ready_keys(storage_keys))
         return [key in ready for key in storage_keys]
 
-    async def verified_prefix(self, namespace: str, keys: list[str]) -> int:
-        # The LMCache directory is optimistic. Only the background writer needs
-        # to confirm residency before skipping publication; reuse the bounded
-        # read path to reconcile L2 eviction without transferring payloads by RPC.
-        self._keys(namespace, keys)
-        candidates = len(keys)
-        if not candidates:
-            return 0
+    async def verified_pages(self, namespace: str, keys: list[str]) -> list[bool]:
+        storage_keys = self._keys(namespace, keys)
+        if not keys:
+            return []
         assert self._store is not None
-        first_missing = candidates
+        if self._protect_scale_in:
+            from ..lmcache import LMCacheSnapshotBackend
+
+            assert isinstance(self._store, LMCacheSnapshotBackend)
+            return await self._store.scale_in_presence(storage_keys)
         # Reconcile the entire candidate suffix as well: a later missing page
         # must not retain an optimistic directory entry that skips its rewrite.
-        for start in range(0, candidates, self._store.capacity):
+        present: list[bool] = []
+        for start in range(0, len(keys), self._store.capacity):
             pages = await super().get(
-                namespace, keys[start : min(candidates, start + self._store.capacity)]
+                namespace, keys[start : start + self._store.capacity]
             )
-            for index, page in enumerate(pages):
-                if page is None:
-                    first_missing = min(first_missing, start + index)
-        return first_missing
+            present.extend(page is not None for page in pages)
+        return present
+
+    async def verified_prefix(self, namespace: str, keys: list[str]) -> int:
+        present = await self.verified_pages(namespace, keys)
+        return next((i for i, found in enumerate(present) if not found), len(present))
 
     def get_stats(self):
         return {**super().get_stats(), "namespace": self._wire_namespace}

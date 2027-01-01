@@ -23,6 +23,156 @@ HTML, and pure LaTeX.
 import re
 from typing import Any, Dict, Union
 
+_ALIGN_ENV_RE = re.compile(
+    r"\\begin\{align(\*?)\}(.*?)\\end\{align\1\}",
+    flags=re.DOTALL,
+)
+_MARKDOWN_ALIGN_TOKEN_RE = re.compile(
+    r"(?P<fence>(?:^|(?<=\n))[ \t]*(?:(?P<bfence>`{3,})[^\n`]*|(?P<tfence>~{3,})[^\n]*))"
+    r"|(?P<ticks>`+)"
+    r"|(?P<escaped>\\\\|\\\$|\\`)"
+    r"|(?P<display>\$\$)"
+    r"|(?P<align>\\begin\{align(?P<star>\*?)\})"
+)
+_SYMBOL_SPACE_RE = re.compile(
+    r"\\(alpha|beta|gamma|delta|epsilon|theta|lambda|mu|pi|sigma|phi|omega"
+    r"|Delta|Sigma|Pi|infty|pm|times|div|neq|leq|geq|approx|in|subset|supset"
+    r"|int|sum|prod|partial|nabla|sqrt)[^\S\n]"
+)
+# An odd run before a bracket is made of row breaks and a delimiter, so it is kept.
+_EXCESSIVE_BACKSLASHES_RE = re.compile(r"(?<!\\)(?!(?:\\\\)*\\[\[\]()])\\{4,}")
+# An even run of backslashes before a bracket is made of row breaks, as in
+# "\\[4pt]" and "a \\) b". Only an odd run ends with a delimiter.
+_BLOCK_FORMULA_RE = re.compile(
+    r"(?<!\\)((?:\\\\)*)\\\[(.*?(?<!\\)(?:\\\\)*)\\\]", flags=re.DOTALL
+)
+_INLINE_FORMULA_RE = re.compile(
+    r"(?<!\\)((?:\\\\)*)\\\((.*?(?<!\\)(?:\\\\)*)\\\)", flags=re.DOTALL
+)
+
+
+def _format_aligned_body(body: str) -> str:
+    stripped = body.strip()
+    return f"\\begin{{aligned}}\n{stripped}\n\\end{{aligned}}" if stripped else ""
+
+
+def _find_closing_double_dollar(text: str, start: int) -> int:
+    pos = start
+    while True:
+        idx = text.find("$$", pos)
+        if idx == -1:
+            return -1
+        backslashes = 0
+        j = idx - 1
+        while j >= start and text[j] == "\\":
+            backslashes += 1
+            j -= 1
+        if backslashes % 2 == 0:
+            return idx
+        pos = idx + 1
+
+
+def _find_closing_fence_end(
+    text: str, start: int, fence_char: str, fence_len: int
+) -> int:
+    n = len(text)
+    if start >= n or text[start] != "\n":
+        return n
+    line_start = start + 1
+    while line_start < n:
+        nl = text.find("\n", line_start)
+        line_end = n if nl == -1 else nl
+        stripped = text[line_start:line_end].strip(" \t\r")
+        if len(stripped) >= fence_len and all(ch == fence_char for ch in stripped):
+            return line_end
+        if nl == -1:
+            break
+        line_start = nl + 1
+    return n
+
+
+def _find_closing_inline_code_end(text: str, start: int, tick_len: int) -> int:
+    line_end = text.find("\n", start)
+    limit = len(text) if line_end == -1 else line_end
+    pos = start
+    while pos < limit:
+        idx = text.find("`", pos, limit)
+        if idx == -1:
+            return -1
+        run_end = idx + 1
+        while run_end < limit and text[run_end] == "`":
+            run_end += 1
+        if run_end - idx == tick_len:
+            return run_end
+        pos = run_end
+    return -1
+
+
+def _convert_markdown_align_environments(text: str) -> str:
+    """Convert align/align* environments for Markdown in a single linear pass."""
+    if r"\begin{align" not in text:
+        return text
+
+    out = []
+    pos = 0
+    n = len(text)
+    while pos < n:
+        match = _MARKDOWN_ALIGN_TOKEN_RE.search(text, pos)
+        if match is None:
+            out.append(text[pos:])
+            break
+        if match.start() > pos:
+            out.append(text[pos : match.start()])
+
+        if match.group("fence") is not None:
+            fmarker = match.group("bfence") or match.group("tfence")
+            assert fmarker is not None
+            end = _find_closing_fence_end(text, match.end(), fmarker[0], len(fmarker))
+            out.append(text[match.start() : end])
+            pos = end
+        elif match.group("ticks") is not None:
+            close_end = _find_closing_inline_code_end(
+                text, match.end(), len(match.group("ticks"))
+            )
+            if close_end != -1:
+                out.append(text[match.start() : close_end])
+                pos = close_end
+            else:
+                out.append(match.group(0))
+                pos = match.end()
+        elif match.group("escaped") is not None:
+            out.append(match.group(0))
+            pos = match.end()
+        elif match.group("display") is not None:
+            close_idx = _find_closing_double_dollar(text, match.end())
+            if close_idx == -1:
+                out.append(match.group(0))
+                pos = match.end()
+            else:
+                math = text[match.end() : close_idx]
+                if r"\begin{align" in math:
+                    math = _ALIGN_ENV_RE.sub(
+                        lambda m: _format_aligned_body(m.group(2)), math
+                    )
+                out.append(f"$${math}$$")
+                pos = close_idx + 2
+        else:
+            star = match.group("star")
+            end_tag = f"\\end{{align{star}}}"
+            end_idx = text.find(end_tag, match.end())
+            if end_idx == -1:
+                out.append(match.group(0))
+                pos = match.end()
+            else:
+                aligned = _format_aligned_body(text[match.end() : end_idx])
+                if not aligned:
+                    out.append("\n$$\n\n$$\n")
+                else:
+                    out.append(f"\n$$\n{aligned}\n$$\n")
+                pos = end_idx + len(end_tag)
+
+    return "".join(out)
+
 
 def process_latex_formulas(text: str, output_format: str = "markdown") -> str:
     """
@@ -42,19 +192,15 @@ def process_latex_formulas(text: str, output_format: str = "markdown") -> str:
 
     if output_format == "markdown":
         # Convert \[ ... \] to $$ ... $$ for block math in Markdown
-        processed_text = re.sub(
-            r"\\\[\s*(.*?)\s*\\\]",
-            lambda m: f"\n$$\n{m.group(1).strip()}\n$$\n",
+        processed_text = _BLOCK_FORMULA_RE.sub(
+            lambda m: f"{m.group(1)}\n$$\n{m.group(2).strip()}\n$$\n",
             processed_text,
-            flags=re.DOTALL,
         )
 
         # Convert \( ... \) to $ ... $ for inline math in Markdown
-        processed_text = re.sub(
-            r"\\\((.*?)\\\)",
-            lambda m: f"${m.group(1).strip()}$",
+        processed_text = _INLINE_FORMULA_RE.sub(
+            lambda m: f"{m.group(1)}${m.group(2).strip()}$",
             processed_text,
-            flags=re.DOTALL,
         )
 
         # Handle common LaTeX math environments
@@ -66,13 +212,9 @@ def process_latex_formulas(text: str, output_format: str = "markdown") -> str:
             flags=re.DOTALL,
         )
 
-        # Convert \begin{align} ... \end{align} to $$ ... $$
-        processed_text = re.sub(
-            r"\\begin\{align\*?\}(.*?)\\end\{align\*?\}",
-            lambda m: f"\n$$\n{m.group(1).strip()}\n$$\n",
-            processed_text,
-            flags=re.DOTALL,
-        )
+        # Convert \begin{align} ... \end{align} (and align*) to valid Markdown
+        # display math by preserving the alignment environment as aligned.
+        processed_text = _convert_markdown_align_environments(processed_text)
 
         # Convert \begin{gather} ... \end{gather} to $$ ... $$
         processed_text = re.sub(
@@ -84,35 +226,33 @@ def process_latex_formulas(text: str, output_format: str = "markdown") -> str:
 
     elif output_format == "html":
         # Convert \[ ... \] to <div>...</div> with proper formatting
-        processed_text = re.sub(
-            r"\\\[(.*?)\\\]",
-            lambda m: f'<div class="math-display">\\[{m.group(1).strip()}\\]</div>',
+        processed_text = _BLOCK_FORMULA_RE.sub(
+            lambda m: (
+                f'{m.group(1)}<div class="math-display">'
+                f"\\[{m.group(2).strip()}\\]</div>"
+            ),
             processed_text,
-            flags=re.DOTALL,
         )
 
         # Convert \( ... \) to <span>...</span> for inline math
-        processed_text = re.sub(
-            r"\\\((.*?)\\\)",
-            lambda m: f'<span class="math-inline">\\({m.group(1).strip()}\\)</span>',
+        processed_text = _INLINE_FORMULA_RE.sub(
+            lambda m: (
+                f'{m.group(1)}<span class="math-inline">'
+                f"\\({m.group(2).strip()}\\)</span>"
+            ),
             processed_text,
-            flags=re.DOTALL,
         )
 
     elif output_format == "latex":
         # Keep original LaTeX format, just clean up spacing
-        processed_text = re.sub(
-            r"\\\[(.*?)\\\]",
-            lambda m: f"\\[\n{m.group(1).strip()}\n\\]",
+        processed_text = _BLOCK_FORMULA_RE.sub(
+            lambda m: f"{m.group(1)}\\[\n{m.group(2).strip()}\n\\]",
             processed_text,
-            flags=re.DOTALL,
         )
 
-        processed_text = re.sub(
-            r"\\\((.*?)\\\)",
-            lambda m: f"\\({m.group(1).strip()}\\)",
+        processed_text = _INLINE_FORMULA_RE.sub(
+            lambda m: f"{m.group(1)}\\({m.group(2).strip()}\\)",
             processed_text,
-            flags=re.DOTALL,
         )
 
     return processed_text
@@ -134,12 +274,9 @@ def clean_latex_syntax(text: str) -> str:
     # Fix common OCR errors in LaTeX
     cleaned = text
 
-    # Fix spacing around operators
-    cleaned = re.sub(r"(\w)([+\-=*/])(\w)", r"\1 \2 \3", cleaned)
-
     # Fix double backslashes that might be mangled, but preserve LaTeX delimiters
     # Only fix excessive backslashes (3+), not double backslashes which are valid LaTeX
-    cleaned = re.sub(r"\\\\{3,}", r"\\\\", cleaned)
+    cleaned = _EXCESSIVE_BACKSLASHES_RE.sub(r"\\\\", cleaned)
 
     # Fix fractions that might be incorrectly spaced
     cleaned = re.sub(
@@ -150,46 +287,9 @@ def clean_latex_syntax(text: str) -> str:
     cleaned = re.sub(r"\^\s*\{\s*(\w+)\s*\}", r"^{\1}", cleaned)
     cleaned = re.sub(r"_\s*\{\s*(\w+)\s*\}", r"_{\1}", cleaned)
 
-    # Fix common misrecognized Greek letters
-    greek_corrections = {
-        r"\\alpha\s": r"\\alpha ",
-        r"\\beta\s": r"\\beta ",
-        r"\\gamma\s": r"\\gamma ",
-        r"\\delta\s": r"\\delta ",
-        r"\\epsilon\s": r"\\epsilon ",
-        r"\\theta\s": r"\\theta ",
-        r"\\lambda\s": r"\\lambda ",
-        r"\\mu\s": r"\\mu ",
-        r"\\pi\s": r"\\pi ",
-        r"\\sigma\s": r"\\sigma ",
-        r"\\phi\s": r"\\phi ",
-        r"\\omega\s": r"\\omega ",
-        r"\\Delta\s": r"\\Delta ",
-        r"\\Sigma\s": r"\\Sigma ",
-        r"\\Pi\s": r"\\Pi ",
-        r"\\infty\s": r"\\infty ",
-        r"\\pm\s": r"\\pm ",
-        r"\\times\s": r"\\times ",
-        r"\\div\s": r"\\div ",
-        r"\\neq\s": r"\\neq ",
-        r"\\leq\s": r"\\leq ",
-        r"\\geq\s": r"\\geq ",
-        r"\\approx\s": r"\\approx ",
-        r"\\in\s": r"\\in ",
-        r"\\subset\s": r"\\subset ",
-        r"\\supset\s": r"\\supset ",
-        r"\\int\s": r"\\int ",
-        r"\\sum\s": r"\\sum ",
-        r"\\prod\s": r"\\prod ",
-        r"\\partial\s": r"\\partial ",
-        r"\\nabla\s": r"\\nabla ",
-        r"\\sqrt\s": r"\\sqrt ",
-        r"^\{2\}": r"²",
-        r"^\{3\}": r"³",
-    }
-
-    for latex, unicode in greek_corrections.items():
-        cleaned = re.sub(latex, unicode, cleaned)
+    # Use a plain space after these symbols. A newline has to stay, or a closing
+    # "$$" moves to the line of the formula and no longer ends it.
+    cleaned = _SYMBOL_SPACE_RE.sub(r"\\\1 ", cleaned)
 
     return cleaned
 

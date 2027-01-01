@@ -1327,7 +1327,7 @@
       },
       "targets": [
         {
-          "expr": "xinference:model_unexpected_termination",
+          "expr": "xinference:model_unexpected_termination{cluster=~\"$cluster\"}",
           "legendFormat": "{{model_name}}",
           "refId": "A"
         }

@@ -110,6 +110,48 @@ async def test_load_autostart_entries_reads_sqlite_store_and_normalizes():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "model_type,model_name,engine,placement",
+    [
+        ("embedding", "bge-small-en-v1.5", "sentence_transformers", {"n_gpu": None}),
+        ("LLM", "qwen3.5", "llama.cpp", {"n_gpu": None}),
+        ("LLM", "qwen3.5", "transformers", {"n_gpu": None}),
+        ("LLM", "qwen3.5", "transformers", {}),
+        ("LLM", "qwen3.5", "transformers", {"n_gpu": "auto"}),
+        ("LLM", "qwen3.5", "transformers", {"n_gpu": 2}),
+    ],
+)
+async def test_autostart_replays_gpu_placement(
+    tmp_path, monkeypatch, model_type, model_name, engine, placement
+):
+    for db in ("LAUNCH_HISTORY", "DOWNLOAD_TASK", "TOKEN_ROUTER"):
+        monkeypatch.setattr(
+            f"xinference.core.supervisor.XINFERENCE_{db}_DB_PATH",
+            str(tmp_path / f"{db}.db"),
+        )
+    launch = {
+        "model_name": model_name,
+        "model_uid": "uid-1",
+        "model_type": model_type,
+        "model_engine": engine,
+        **placement,
+    }
+    supervisor = SupervisorActor(standby=True)
+    supervisor._status_guard_ref = AsyncMock()
+    supervisor._status_guard_ref.get_instance_info.return_value = []
+    await supervisor.upsert_autostart_model({"launch": {**launch, "gpu_idx": None}})
+
+    restarted = SupervisorActor(standby=True)
+    (entry,) = await restarted._load_autostart_entries(for_launch=True)
+    restarted._launch_builtin_model = AsyncMock()
+    await restarted._launch_autostart_model(entry["launch"])
+
+    call = restarted._launch_builtin_model.await_args
+    assert call.kwargs["n_gpu"] == placement.get("n_gpu", "auto")
+    assert entry["launch"] == launch
+
+
+@pytest.mark.asyncio
 async def test_replacing_assistant_autostart_waits_for_new_launch_config():
     old = {"launch": {"model_name": "llama", "model_uid": "assistant", "n_ctx": 32768}}
     other = {"launch": {"model_name": "llama", "model_uid": "other"}}
@@ -1097,3 +1139,56 @@ async def test_hung_handoff_status_update_does_not_stop_other_worker_checks(
     owner._status_guard_ref.update_instance_info = AsyncMock()
     await owner._check_abandoned_worker_handoffs()
     assert not worker_registry.WorkerOwnership(registry.path).pending
+
+
+@pytest.mark.parametrize(
+    "worker_ip",
+    ["10.0.0.2", "10.0.0.2:30001", "fd00::2", "[fd00::2]:30002"],
+)
+def test_autostart_finds_worker_by_host_or_full_address(worker_ip):
+    owner = MagicMock()
+    owner._worker_ownership = None
+    owner.is_local_deployment.return_value = False
+    owner._worker_address_to_worker = {
+        "10.0.0.2:30001": object(),
+        "[fd00::2]:30002": object(),
+    }
+
+    launch = {"model_uid": "uid-1", "worker_ip": worker_ip}
+    assert not SupervisorActor._autostart_waiting_for_worker(owner, launch)
+
+    launch["worker_ip"] = "10.0.0.3:30001"
+    assert SupervisorActor._autostart_waiting_for_worker(owner, launch)
+
+
+@pytest.mark.asyncio
+async def test_autostart_waits_for_every_configured_worker():
+    owner = SupervisorActor()
+    owner._status_guard_ref = None
+    owner._worker_address_to_worker["10.0.0.2:30001"] = object()
+    resolved = []
+
+    async def launch(launch):
+        resolved.append(owner._resolve_worker_addresses(launch["worker_ip"]))
+        return launch["model_uid"]
+
+    owner._launch_autostart_model = launch
+    entry = {
+        "max_retries": 1,
+        "retry_interval_seconds": 30,
+        "launch": {
+            "model_uid": "uid-1",
+            "worker_ip": "10.0.0.2:30001,10.0.0.3:30002",
+        },
+    }
+
+    assert await owner._autostart_one_model(entry) is None
+    state = owner._autostart_model_states["uid-1"]
+    assert state["status"] == "waiting_worker"
+    assert state["attempts"] == 0
+    assert resolved == []
+
+    owner._worker_address_to_worker["10.0.0.3:30002"] = object()
+    assert await owner._autostart_one_model(entry) is None
+    assert state["status"] == "active"
+    assert resolved == [["10.0.0.2:30001", "10.0.0.3:30002"]]

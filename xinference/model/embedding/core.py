@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import abc
+import codecs
 import gc
 import inspect
 import logging
@@ -73,8 +74,14 @@ def _get_sentence_batch_ranges(
     Short inputs stay together even when their relative lengths differ widely.
     Structured inputs and non-sentence outputs retain fixed-size batches.
     """
+    # batch_size can come straight from the request body, so reject non-int
+    # values here instead of letting range() raise a TypeError (HTTP 500).
+    if isinstance(batch_size, bool) or not isinstance(batch_size, int):
+        raise InvalidModelRequestError(
+            f"batch_size must be an integer, got {batch_size!r}"
+        )
     if batch_size <= 0:
-        raise ValueError("batch_size must be greater than 0")
+        raise InvalidModelRequestError("batch_size must be greater than 0")
     if not split_by_length or not all(isinstance(s, str) for s in sentences):
         return [
             (start, min(start + batch_size, len(sentences)))
@@ -97,15 +104,46 @@ def _get_sentence_batch_ranges(
     return batches
 
 
+def validate_native_dimensions(
+    dimensions: Any, native_dimensions: int, engine: str
+) -> None:
+    """Reject a request ``dimensions`` that an engine cannot honor.
+
+    Engines without truncation support would otherwise return full-size
+    vectors. The native dimension itself is accepted.
+    """
+    if dimensions is not None and (
+        isinstance(dimensions, bool)
+        or not isinstance(dimensions, int)
+        or dimensions != native_dimensions
+    ):
+        raise InvalidModelRequestError(
+            f"The {engine} embedding engine does not support the `dimensions` "
+            f"argument; only the native dimension {native_dimensions} is accepted."
+        )
+
+
 def _is_token_array(item) -> bool:
     return isinstance(item, list) and len(item) > 0 and isinstance(item[0], int)
 
 
 def _decode_token_array(enc, line) -> str:
     # Decode each token into bytes, join them, then read them as UTF-8.
-    return b"".join(enc.decode_single_token_bytes(token) for token in line).decode(
-        "utf-8"
-    )
+    data = b"".join(enc.decode_single_token_bytes(token) for token in line)
+    # Clients split long texts at token boundaries, and ``truncate_prompt_tokens``
+    # cuts there too. Such a cut can fall inside a multi-byte character: drop the
+    # partial character at either end. Invalid bytes elsewhere still raise.
+    start = 0
+    while start < min(3, len(data)) and data[start] & 0xC0 == 0x80:
+        start += 1
+    decoder = codecs.getincrementaldecoder("utf-8")()
+    text = decoder.decode(data[start:])
+    partial = decoder.getstate()[0]
+    if partial[:1] == b"\xed" and partial[1:2] >= b"\xa0":
+        # ED A0 to ED BF would start a surrogate, which UTF-8 does not allow, but
+        # the incremental decoder holds it back like any other partial character.
+        partial.decode("utf-8")
+    return text
 
 
 # Used for check whether the model is cached.
@@ -511,8 +549,13 @@ class EmbeddingModel(abc.ABC):
                 results_with_index.append((i, BatchRequestError(exc)))
                 continue
 
-            # Keep 256 and 256.0 separate for engines that require integer dimensions.
-            key = (type(extra_kwargs.get("dimensions")), make_hashable(extra_kwargs))
+            # Options that compare equal can differ in type (1, True, 1.0) and
+            # engines such as Mistral accept only an exact int, so group by name,
+            # type and value. This also keeps 256 and 256.0 apart.
+            key = tuple(
+                (name, type(value), make_hashable(value))
+                for name, value in sorted(extra_kwargs.items())
+            )
             group = grouped[key]
             group["kwargs"] = extra_kwargs
 
@@ -549,6 +592,13 @@ class EmbeddingModel(abc.ABC):
                         }
                         for (offset, count), index in zip(offsets, indices)
                     )
+                continue
+            except Exception as exc:
+                # Requests with other options are encoded in their own group;
+                # do not fail them with this group's error.
+                results_with_index.extend(
+                    (index, BatchRequestError(exc)) for index in indices
+                )
                 continue
             usage = embedding_list.get("usage", {})
             token_counts = (
@@ -745,6 +795,11 @@ class EmbeddingModel(abc.ABC):
                     truncation=True,
                     max_length=n_tokens,
                 ).input_ids
+                if len(ids) > n_tokens:
+                    # Hugging Face tokenizers ignore max_length=0 and leave the
+                    # text whole when the limit cannot hold the special tokens
+                    # (e.g. 1 for [CLS] ... [SEP]). Nothing of the text fits.
+                    return ""
                 return tokenizer.decode(ids, skip_special_tokens=True)
             except Exception:
                 logger.debug(
@@ -839,9 +894,16 @@ def create_embedding_model_instance(
     model_family = match_embedding(model_name, model_format, quantization, download_hub)
 
     spec = model_family.model_specs[0]
+    if model_format:
+        # Use the registered spelling for the case-insensitively matched format.
+        model_format = spec.model_format
     is_wemm_omni = is_wemm_omni_model(model_name)
     if is_wemm_omni:
         model_format = spec.model_format
+        quantization = spec.quantization
+    elif quantization or spec.model_format == "ggufv2":
+        # ``match_embedding`` matches quantization case-insensitively; use the
+        # spelling from the matched spec for engine lookup and file names.
         quantization = spec.quantization
 
     if model_engine is None:

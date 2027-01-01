@@ -83,7 +83,8 @@ def test_reasoning_update_keeps_engine_and_parser_snapshot(engine, cached):
         "<think>analysis</think>answer"
     ) == ("analysis", "answer")
     metadata = model.get_reload_config()
-    assert metadata["enabled"] is cached
+    # The vLLM fixture retains weights but has no shared KV pool.
+    assert metadata["enabled"] is (cached and engine is SGLANGChatModel)
     assert metadata["hot_parameters"] == ["reasoning_content"]
     assert metadata["model_config"]["reasoning_content"] is True
     assert "limit_mm_per_prompt" not in metadata["parameters"]
@@ -272,12 +273,12 @@ def vision_model(monkeypatch):
     return make_vision_model(monkeypatch)
 
 
-def test_mixed_reasoning_and_engine_patch_requires_weight_cache():
+def test_mixed_reasoning_and_engine_patch_requires_shared_kv():
     family = match_llm("qwen2.5-instruct", "pytorch", "0_5", "none")
     model = VLLMChatModel("test", family, "/models/test", {})
     model.reasoning_parser = ReasoningParser(False, "<think>", "</think>")
     model._stop_engine = MagicMock()
-    with pytest.raises(ValueError, match="enable_weight_cache=true"):
+    with pytest.raises(ValueError, match="shared GPU KV pool"):
         model.reload({"reasoning_content": True, "max_num_seqs": 8}, lambda stage: None)
     model._stop_engine.assert_not_called()
     assert not model.reasoning_parser.reasoning_content

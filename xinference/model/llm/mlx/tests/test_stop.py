@@ -26,6 +26,7 @@ from .. import core
 def make_model(monkeypatch, parts, engine, max_tokens=100, family_stop=None):
     family = SimpleNamespace(
         model_specs=[SimpleNamespace(model_revision="test", quantization="4bit")],
+        has_architecture=lambda *_: False,
         model_name="stop-test",
         model_family="stop-test",
         model_ability=["chat"],
@@ -137,8 +138,9 @@ def make_model(monkeypatch, parts, engine, max_tokens=100, family_stop=None):
         (["Hello E", "NX", "END unread"], "END", "Hello ENX", 3, 100, True),
         (["Hello END"], None, "Hello END", 1, 100, False),
         (["Hello END"], [], "Hello END", 1, 100, False),
-        (["Hello", "unread"], "", "", 1, 100, True),
-        (["Hello", "unread"], [""], "", 1, 100, True),
+        (["Hello", "unread"], "", "Hellounread", 2, 100, False),
+        (["Hello", "unread"], [""], "Hellounread", 2, 100, False),
+        (["Hello ", "END after", "unread"], ["", "END"], "Hello ", 2, 100, True),
         (["Hello E", "ND after"], ["END!", "END"], "Hello ", 2, 100, True),
         (["Hello a", "bab after"], ["bab", "abab"], "Hello ", 2, 100, True),
         (["END"], "END", "", 1, 100, True),
@@ -158,6 +160,7 @@ def make_model(monkeypatch, parts, engine, max_tokens=100, family_stop=None):
         "empty-list",
         "empty-string",
         "empty-string-list",
+        "empty-string-with-stop",
         "overlapping-prefix",
         "overlapping-position",
         "whole-output",
@@ -187,7 +190,7 @@ async def test_stop_strings(
         assert "".join(choice["text"] for choice in choices) == expected
         if matched:
             assert choices[-1]["finish_reason"] == "stop"
-        elif stream:
+        else:
             assert choices[-1]["finish_reason"] == (
                 "length" if count >= maximum else "stop"
             )
@@ -203,8 +206,13 @@ async def test_stop_strings(
                 if choice["finish_reason"] is not None
             )
         if engine == "batch":
-            if stop:
-                assert calls[0]["stop"] == stop
+            expected_stop = (
+                [item for item in stop if item] if isinstance(stop, list) else stop
+            )
+            if expected_stop:
+                assert calls[0]["stop"] == expected_stop
+            elif stop is not None:
+                assert not calls[0]["stop"]
             if matched:
                 generator.remove.assert_called_once_with([7])
             assert set(state["queues"]) == set(state["pending"]) == {99}
@@ -216,6 +224,33 @@ async def test_stop_strings(
             closed.assert_called_once()
             assert model._prompt_cache.tokens == [1, 2, 3] + consumed
             assert model._prompt_cache.cache[0].tokens == model._prompt_cache.tokens
+    finally:
+        model.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("engine", ["serial", "vision", "batch"])
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("stop", ["", [""]])
+async def test_family_stop_strings_fallback_for_empty_stop(
+    monkeypatch, engine, stream, stop
+):
+    model, _, _, calls, generator, _ = make_model(
+        monkeypatch, ["Hello E", "ND after", "unread"], engine, family_stop=["END"]
+    )
+    try:
+        config = {"stream": stream, "max_tokens": 100, "stop": stop}
+        if engine == "vision":
+            result = model.generate({"prompt": "prompt"}, config)
+            chunks = list(result) if stream else [result]
+        else:
+            result = await model.async_generate("prompt", config)
+            chunks = [chunk async for chunk in result] if stream else [result]
+        assert "".join(chunk["choices"][0]["text"] for chunk in chunks) == "Hello "
+        assert chunks[-1]["choices"][0]["finish_reason"] == "stop"
+        if engine == "batch":
+            assert calls[0]["stop"] == ["END"]
+            generator.remove.assert_called_once_with([7])
     finally:
         model.stop()
 
@@ -560,3 +595,364 @@ async def test_batch_byte_fallback_detokenizer_is_request_local(monkeypatch):
         await stopped.aclose()
         await uninterrupted.aclose()
         model.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("engine", ["serial", "batch"])
+@pytest.mark.parametrize("stream", [False, True])
+async def test_request_stop_token_ids(monkeypatch, engine, stream):
+    # Token 11 ("world ") is a request stop token: the continuous batching
+    # path must stop on it like the serial path instead of running on.
+    parts = ["Hello ", "world ", "more ", "unread"]
+    model, _, _, _, generator, state = make_model(monkeypatch, parts, engine)
+    config = {"stream": stream, "stop_token_ids": [11], "max_tokens": 100}
+    try:
+        result = await model.async_generate("prompt", config)
+        if stream:
+            chunks = [chunk async for chunk in result]
+            text = "".join(c["choices"][0]["text"] for c in chunks if c["choices"])
+            finish = [c["choices"][0]["finish_reason"] for c in chunks if c["choices"]]
+            usage = chunks[-1]["usage"]
+            assert finish[-1] == "stop"
+        else:
+            text = result["choices"][0]["text"]
+            usage = result["usage"]
+            assert result["choices"][0]["finish_reason"] == "stop"
+        assert text == "Hello "
+        assert usage["completion_tokens"] == 2
+        if engine == "batch":
+            generator.remove.assert_called_once_with([7])
+            assert state["active"] == {99}
+    finally:
+        model.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+async def test_batch_request_repetition_penalty(monkeypatch, stream):
+    mx = pytest.importorskip("mlx.core")
+    model, _, _, _, _, _ = make_model(monkeypatch, ["Hello ", "world"], "batch")
+    original = model._batch_model._insert_request
+    inserted = []
+
+    def insert(*args, **kwargs):
+        inserted.append(kwargs)
+        return original(*args, **kwargs)
+
+    model._batch_model._insert_request = insert
+    try:
+        for config in (
+            {"repetition_penalty": 2.0, "repetition_context_size": 4},
+            {},
+        ):
+            result = await model.async_generate(
+                "prompt", {"stream": stream, "max_tokens": 100, **config}
+            )
+            if stream:
+                [chunk async for chunk in result]
+        with_penalty, without_penalty = inserted
+        assert "logits_processors" not in without_penalty
+        (processor,) = with_penalty["logits_processors"]
+        logits = mx.array([[1.0, 1.0, -1.0]])
+        penalized = processor(mx.array([0, 2]), logits).tolist()[0]
+        assert penalized == [0.5, 1.0, -2.0]
+    finally:
+        model.stop()
+
+
+@pytest.mark.parametrize("new_api", [True, False])
+def test_batch_insert_passes_request_logits_processors(monkeypatch, new_api):
+    monkeypatch.setattr(
+        core.MLXBatchModel, "_is_new_mlx_lm", staticmethod(lambda: new_api)
+    )
+    batch = object.__new__(core.MLXBatchModel)
+    batch._prompt_cache = None
+    generator = SimpleNamespace(insert=Mock(return_value=[5]))
+    processor = object()
+
+    batch._insert_request(generator, [1, 2, 3], 8, None, logits_processors=[processor])
+    assert generator.insert.call_args.kwargs["logits_processors"] == [[processor]]
+
+    generator.insert.reset_mock()
+    batch._insert_request(generator, [1, 2, 3], 8, None)
+    assert "logits_processors" not in generator.insert.call_args.kwargs
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("context_size", [0, None])
+async def test_batch_repetition_context_size_matches_serial(monkeypatch, context_size):
+    # Token 0 sits outside the last 20 positions: an explicit size of 0 means
+    # the whole history on the serial path (tokens[-0:]), and only a missing
+    # size falls back to mlx-lm's default window of 20.
+    mx = pytest.importorskip("mlx.core")
+    from mlx_lm.sample_utils import make_logits_processors
+
+    model, _, _, _, _, _ = make_model(monkeypatch, ["Hello "], "batch")
+    original = model._batch_model._insert_request
+    inserted = []
+
+    def insert(*args, **kwargs):
+        inserted.append(kwargs)
+        return original(*args, **kwargs)
+
+    model._batch_model._insert_request = insert
+    config = {"repetition_penalty": 2.0, "repetition_context_size": context_size}
+    try:
+        await model.async_generate("prompt", {"max_tokens": 100, **config})
+    finally:
+        model.stop()
+    (batch_processor,) = inserted[0]["logits_processors"]
+    (serial_processor,) = make_logits_processors(
+        repetition_penalty=2.0,
+        repetition_context_size=20 if context_size is None else context_size,
+    )
+    history = mx.array([0] + [1] * 20)
+    batch = batch_processor(history, mx.array([[1.0, 1.0]])).tolist()
+    serial = serial_processor(history, mx.array([[1.0, 1.0]])).tolist()
+    assert batch == serial
+    assert batch == ([[0.5, 0.5]] if context_size == 0 else [[1.0, 0.5]])
+
+
+def test_batch_generator_reuse_keeps_request_penalty(monkeypatch):
+    # On mlx-lm < 0.32, draining a request without processors left a stale
+    # empty processor slot in the shared generation batch, so a penalized
+    # request inserted later on the same generator lost its penalty after
+    # the first decode step.
+    mx = pytest.importorskip("mlx.core")
+    llama = pytest.importorskip("mlx_lm.models.llama")
+    from mlx_lm.sample_utils import make_logits_processors
+
+    mx.random.seed(42)
+    args = llama.ModelArgs(
+        model_type="llama",
+        hidden_size=16,
+        num_hidden_layers=1,
+        intermediate_size=32,
+        num_attention_heads=2,
+        num_key_value_heads=2,
+        rms_norm_eps=1e-5,
+        vocab_size=32,
+    )
+    tiny = llama.Model(args)
+    mx.eval(tiny.parameters())
+    monkeypatch.setattr(core.MLXBatchModel, "_model_ref", tiny)
+    monkeypatch.setattr(core.MLXBatchModel, "_stop_tokens", set())
+    batch = object.__new__(core.MLXBatchModel)
+    batch._prompt_cache = None
+
+    def run(generator, logits_processors):
+        uid, _, _ = batch._insert_request(
+            generator, [1, 2, 3], 5, None, logits_processors=logits_processors
+        )
+        tokens = []
+        while True:
+            for response in generator.next()[1]:
+                if response.uid == uid:
+                    tokens.append(response.token)
+                    if response.finish_reason is not None:
+                        return tokens
+
+    def penalty():
+        return make_logits_processors(repetition_penalty=2.0)
+
+    def new_generator():
+        monkeypatch.setattr(core.MLXBatchModel, "_batch_generators", {})
+        return batch._get_or_create_generator(0.0, 1.0, 0)["generator"]
+
+    expected = run(new_generator(), penalty())
+    reused = new_generator()
+    run(reused, None)
+    assert run(reused, penalty()) == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("engine", ["serial", "batch"])
+@pytest.mark.parametrize("stream", [False, True])
+async def test_prefill_cancellation_and_initial_cached_usage(
+    monkeypatch, engine, stream
+):
+    model, consumed, closed, calls, _, _ = make_model(monkeypatch, ["a", "b"], engine)
+    assert model.prefill_metrics() is not None
+    model._init_prefill({"prefill_admission": {"long_tokens": 2, "max_long": 1}})
+
+    async def run():
+        result = await model.async_generate("prompt", {"stream": stream}, "request")
+        if stream:
+            async with aclosing(result):
+                await anext(result)
+                assert model.prefill_metrics()["pending_prefill_tokens"] == 0
+
+    try:
+        async with model._admit_prefill("running", 3, None):
+            task = asyncio.create_task(run())
+            async with asyncio.timeout(2):
+                while not model.prefill_metrics()["waiting_long_prefills"]:
+                    await asyncio.sleep(0)
+            assert model.prefill_metrics()["waiting_long_prefills"] == 1
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            assert model.prefill_metrics()["pending_prefill_tokens"] == 3
+            assert not calls and not consumed
+        await run()
+        assert model.prefill_metrics()["long_prefill_reclassified_short"] == 1
+        assert model.prefill_metrics()["pending_prefill_tokens"] == 0
+        if engine == "serial":
+            closed.assert_called_once()
+    finally:
+        model.stop()
+
+
+def test_prefill_checkpoint_probe_respects_expiry_without_renewing(monkeypatch):
+    from .. import prompt_cache
+
+    clock = SimpleNamespace(monotonic=lambda: 1)
+    monkeypatch.setattr(prompt_cache, "time", clock)
+    cache = prompt_cache.TimedPromptCache()
+    assert cache.store([1, 2], [], 5)
+    assert cache.store([9], [], 10)
+    clock.monotonic = lambda: 4
+    assert cache.resident_prefix([1, 2, 3], [2]) == 2
+    assert cache.resident_prefix([1, 2, 3], [1, 2]) == 0
+    assert list(cache.entries) == [(1, 2), (9,)]
+    clock.monotonic = lambda: 7
+    assert cache.resident_prefix([1, 2, 3], [2]) == 0
+    assert list(cache.entries) == [(1, 2), (9,)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("explicit", [False, True])
+async def test_serial_prefill_admits_only_reusable_prefix(monkeypatch, explicit):
+    from ..prompt_cache import TimedPromptCache
+
+    model, *_ = make_model(monkeypatch, ["a"], "serial")
+    del model._prepare_inputs  # Use the same cache lookup as real generation.
+    model._init_prefill({"prefill_admission": {"long_tokens": 2, "max_long": 1}})
+    config = {"cache_salt": "a"}
+    scope = core.cache_scope("a")
+    if explicit:
+        config["_mlx_cache_boundaries"] = [(2, 300)]
+        model._explicit_cache_key = (id(model._model), None, scope)
+        model._explicit_cache = TimedPromptCache()
+        assert model._explicit_cache.store([1, 2], [], 300)
+    else:
+        model._prompt_cache.model_key = (model.model_path, None, scope)
+        model._prompt_cache.tokens = [1, 2]
+        for option in (
+            {"_mlx_thinking_budget": 0},
+            {"response_format": {"type": "json_object"}},
+        ):
+            assert model._fallback_resident_prefix([1, 2, 3], {**config, **option}) == 0
+    assert (
+        model._fallback_resident_prefix([1, 2, 3], dict(config, lora_name="other")) == 0
+    )
+    model._fallback_active = True
+    assert model._fallback_resident_prefix([1, 2, 3], config) == 0
+    model._fallback_active = False
+
+    try:
+        async with model._admit_prefill("busy", 3, "b"):
+            cold = asyncio.create_task(
+                model.async_generate("prompt", dict(config, cache_salt="b"), "cold")
+            )
+            async with asyncio.timeout(2):
+                while not model.prefill_metrics()["waiting_long_prefills"]:
+                    await asyncio.sleep(0)
+            assert model.prefill_metrics()["waiting_long_prefills"] == 1
+            try:
+                warm = await asyncio.wait_for(
+                    model.async_generate("prompt", config, "warm"), 2
+                )
+                assert warm["usage"]["prompt_tokens_details"]["cached_tokens"] == 2
+                assert not cold.done()
+                assert model.prefill_metrics()["waiting_long_prefills"] == 1
+            finally:
+                cold.cancel()
+                await asyncio.gather(cold, return_exceptions=True)
+    finally:
+        model.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["batch", "serial", "checkpoint"])
+async def test_prefill_tokenizes_full_prompt_once_off_loop(monkeypatch, path):
+    import threading
+
+    model, *_ = make_model(monkeypatch, ["a"], "batch" if path == "batch" else "serial")
+    model._init_prefill({"prefill_admission": {"long_tokens": 2}})
+    owner = threading.get_ident()
+    encoded = []
+
+    def encode(text):
+        encoded.append((text, threading.get_ident()))
+        return list(text.encode())
+
+    model._tokenizer.encode = encode
+    model.reasoning_parser = None
+    config = {"max_tokens": 1}
+    if path != "batch":
+        del model._prepare_inputs
+        model._prompt_cache.model_key = (model.model_path, None)
+        model._prompt_cache.tokens = [97, 98]
+    try:
+        if path == "checkpoint":
+            from ..prompt_cache import TimedPromptCache
+
+            model._explicit_cache_key = (id(model._model), None)
+            model._explicit_cache = TimedPromptCache()
+            assert model._explicit_cache.store([97, 98], [], 300)
+            config["_anthropic_cache_control"] = {
+                "messages": [{"role": "user", "content": "ab"}],
+                "ttl": 300,
+            }
+            result = await model.async_chat(
+                [{"role": "user", "content": "abc"}], config
+            )
+        else:
+            result = await model.async_generate("abc", config)
+        assert result["usage"]["prompt_tokens"] == 3
+        assert [text for text, _ in encoded].count("abc") == 1
+        assert all(thread != owner for _, thread in encoded)
+        if path == "checkpoint":
+            assert result["usage"]["prompt_tokens_details"]["cached_tokens"] == 2
+            assert "ab" in [text for text, _ in encoded]
+    finally:
+        model.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size", [1, 2, 4])
+async def test_batch_prefill_reserves_short_slot(monkeypatch, size):
+    import sys
+
+    from .....core.exceptions import RequestQueueFullError
+
+    model, *_ = make_model(monkeypatch, ["a"], "serial")
+    monkeypatch.setitem(
+        sys.modules,
+        "mlx_lm.utils",
+        SimpleNamespace(load_config=lambda path: {"max_position_embeddings": 1024}),
+    )
+    monkeypatch.setattr(core, "MLXBatchModel", Mock())
+    model._model_config["batch_size"] = size
+    model.wait_for_load()
+    limit = max(1, size - 1)
+    assert model._prefill._actor_limit == limit
+    async with model._admit_prefill("first", 30000, None):
+
+        async def long_request(i):
+            async with model._admit_prefill(str(i), 30000, None):
+                pass
+
+        queued = [asyncio.create_task(long_request(i)) for i in range(1, limit)]
+        try:
+            await asyncio.sleep(0)
+            assert model.prefill_metrics()["waiting_long_prefills"] == limit - 1
+            with pytest.raises(RequestQueueFullError, match="queue full"):
+                await asyncio.wait_for(long_request(limit), 1)
+            async with model._admit_prefill("short", 2, None):
+                pass
+        finally:
+            for task in queued:
+                task.cancel()
+            await asyncio.gather(*queued, return_exceptions=True)

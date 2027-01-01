@@ -53,7 +53,7 @@ class SGLangOmniZonos3MiniModel(Zonos3MiniModel):
         self._runner: Optional[MultiProcessPipelineRunner] = None
 
     def load(self) -> None:
-        if sys.platform != "linux" or not (3, 11) <= sys.version_info < (3, 13):
+        if sys.platform != "linux" or sys.version_info >= (3, 13):
             raise ValueError(
                 "ZONOS3-Mini SGLang-Omni requires Linux and Python 3.11 or 3.12."
             )

@@ -31,3 +31,4 @@ export interface PageAccessExtension {
   appliesWhen?: string;
 }
 export const pageAccessExtensions: readonly PageAccessExtension[] = [];
+export const generationTracePath: string = '';

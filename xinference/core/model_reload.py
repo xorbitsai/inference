@@ -11,6 +11,7 @@ import copy
 import logging
 import time
 import uuid
+from collections import defaultdict
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set, Tuple
 
 from .exceptions import ModelReloadInProgress
@@ -21,6 +22,35 @@ logger = logging.getLogger(__name__)
 # Uncertain placement must not hold a rollout indefinitely. This is separate
 # from drain_timeout, which also applies to parser-only updates.
 UNKNOWN_PLACEMENT_RETIREMENT_TIMEOUT = 300
+
+
+def normalize_reload_config(
+    config: Dict[str, Any], *, worker_protocol: Optional[int] = None
+) -> Dict[str, Any]:
+    """Retained actors and Workers can predate the current KV protocol."""
+    from .model_generation import ModelGenerationMixin
+
+    if config.get("engine") != "vllm" and not config.get("kv_cache_handoff"):
+        return config
+    protocol = ModelGenerationMixin.kv_protocol_for(config["engine"])
+    # A downgraded Worker can forward a newer actor's protocol unchanged.
+    # Stamp the executor's own version at the Worker and consume it only
+    # at the Supervisor, before exposing capabilities or starting a rollout.
+    config = config.copy()
+    if worker_protocol is None:
+        worker_protocol = config.pop("worker_kv_handoff_protocol", None)
+    else:
+        config["worker_kv_handoff_protocol"] = worker_protocol
+    if (
+        not config.get("kv_cache_handoff")
+        or worker_protocol != protocol
+        or config.get("kv_handoff_protocol") != worker_protocol
+    ):
+        config["enabled"] = False
+        config.pop("kv_cache_handoff", None)
+        if worker_protocol != protocol:
+            config["kv_handoff_disabled_reason"] = "worker_protocol"
+    return config
 
 
 async def _reload_gpu_indices(worker: Any, replica_uid: str) -> Optional[Set[int]]:
@@ -44,6 +74,48 @@ async def _reload_gpu_indices(worker: Any, replica_uid: str) -> Optional[Set[int
             "Cannot determine GPU placement for %s", replica_uid, exc_info=True
         )
         return None
+
+
+async def _preflight_replica_replacements(
+    targets: List[Tuple[str, Any]],
+    capacity_patches: List[Optional[Dict[str, Any]]],
+    replacing: List[bool],
+    replicas: List[Dict[str, Any]],
+    python_executable: Optional[str],
+) -> None:
+    # Each probe launches Python. Check independent Workers concurrently
+    # without starting a process per colocated replica at the same time.
+    locks: Dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
+
+    async def probe(index: int) -> Optional[str]:
+        uid, worker = targets[index]
+        async with locks[worker.address]:
+            try:
+                # None requests only the environment probe. An empty patch still
+                # checks memory for an interpreter-only replacement.
+                await worker.preflight_model_reload(
+                    uid, python_executable, patch=capacity_patches[index]
+                )
+            except asyncio.TimeoutError:
+                return "Replica reload preflight timed out"
+            except Exception as exc:
+                reason = str(exc) or type(exc).__name__
+                if "preflight_model_reload" in reason and (
+                    isinstance(exc, AttributeError)
+                    or (
+                        isinstance(exc, TypeError)
+                        and "unexpected keyword argument 'patch'" in reason
+                    )
+                ):
+                    return "Upgrade the Worker to support replica environment and GPU memory checks"
+                return reason
+        return None
+
+    indices = [i for i, replace in enumerate(replacing) if replace]
+    errors = await asyncio.gather(*(probe(i) for i in indices))
+    for i, error in zip(indices, errors):
+        if error:
+            replicas[i].update(status="error", stage="error", error=error)
 
 
 async def _wait_for_retirement(model_ref: Any, check_only: bool = False) -> None:
@@ -77,6 +149,15 @@ def _update_progress(status: Dict[str, Any], active: bool = False) -> None:
         and completed == len(replicas)
         and all(replica.get("weights_reused") is True for replica in replicas)
     )
+    for metric in ("kv_cache_reused_blocks", "kv_cache_ranks"):
+        if (
+            not status.get("outcome_unknown")
+            and replicas
+            and all(metric in r and r["status"] == "ready" for r in replicas)
+        ):
+            status[metric] = sum(r[metric] for r in replicas)
+        else:
+            status.pop(metric, None)
     failed = next((r for r in replicas if r["status"] == "error"), None)
     if failed is not None and status["status"] != "cancelled":
         error = failed.get("error", "Reload failed")
@@ -149,9 +230,14 @@ class ModelReloadMixin:
         configs = await asyncio.gather(
             *(worker.get_model_reload_config(uid) for uid, worker in targets)
         )
+        configs = [normalize_reload_config(config) for config in configs]
         if len(configs) == 1:
             return configs[0]
         result = _common_values(configs)
+        if any(
+            c.get("kv_handoff_disabled_reason") == "worker_protocol" for c in configs
+        ):
+            result["kv_handoff_disabled_reason"] = "worker_protocol"
         parameters = _common_values([config["parameters"] for config in configs])
         shared = _common_values([config["model_config"] for config in configs])
         # The UI edits image count only. Other modality limits remain per replica.
@@ -259,8 +345,15 @@ class ModelReloadMixin:
                 continue
             if value.get("operation_id") not in (None, status.get("operation_id")):
                 continue
-            # A queued member may still be reporting its previous operation.
             if member["status"] == "queued" and model_uid in self._model_reload_tasks:
+                continue
+            # An actor that never received this reload may still report a
+            # previous, untagged result after a failed or cancelled preflight.
+            if (
+                member["status"] in ("error", "skipped", "cancelled")
+                and "started_at" not in member
+                and not value.get("operation_id")
+            ):
                 continue
             member.update(value)
         if status["status"] == "reloading":
@@ -343,19 +436,33 @@ class ModelReloadMixin:
             if check_replica_drain is not None:
                 check_replica_drain(model_uid)
             targets = self._get_reload_targets(model_uid)
+            from ..model.llm.weight_cache import HOT_RELOAD_FIELDS
+
             patches = []
             for uid, worker in targets:
-                if python_executable is not None:
-                    metadata = await worker.get_model_reload_config(uid)
-                    if not metadata["enabled"]:
+                if (
+                    python_executable is not None
+                    or not set(config) <= HOT_RELOAD_FIELDS.keys()
+                ):
+                    metadata = normalize_reload_config(
+                        await worker.get_model_reload_config(uid)
+                    )
+                    if (
+                        metadata.get("engine") == "vllm"
+                        or metadata.get("kv_handoff_protocol") is not None
+                        or metadata.get("kv_handoff_disabled_reason")
+                    ) and not metadata["enabled"]:
+                        raise ValueError(
+                            f"Replica {uid} has no retained GPU weights or compatible shared GPU KV pool. "
+                            "Check the Worker version and relaunch the model if needed."
+                        )
+                    if python_executable is not None and not metadata["enabled"]:
                         raise ValueError(f"Replica {uid} has no retained GPU weights")
                 # All members are validated before any engine is changed.
                 normalized = (
                     await worker.validate_model_reload(uid, config) if config else {}
                 )
                 patches.append(config if normalized is None else normalized)
-            from ..model.llm.weight_cache import HOT_RELOAD_FIELDS
-
             replacing = [
                 python_executable is not None
                 or not set(patch) <= HOT_RELOAD_FIELDS.keys()
@@ -437,6 +544,24 @@ class ModelReloadMixin:
                     )
 
                 try:
+                    if len(targets) > 1 and any(replacing):
+                        if self._get_reload_targets(model_uid) != targets:
+                            raise ValueError("Model placement changed during reload")
+                        # Dependent replicas get their capacity check at launch,
+                        # after their predecessors release the shared resources.
+                        capacity_patches = [
+                            None if waits else patch
+                            for patch, waits in zip(patches, retirement_waits)
+                        ]
+                        await _preflight_replica_replacements(
+                            targets,
+                            capacity_patches,
+                            replacing,
+                            status["replicas"],
+                            python_executable,
+                        )
+                        if has_failed_replica():
+                            return
                     for index, ((uid, worker), patch, row) in enumerate(
                         zip(targets, patches, status["replicas"])
                     ):
@@ -476,15 +601,17 @@ class ModelReloadMixin:
                             stage="loading" if replacing[index] else "draining",
                         )
                         status.update(stage=row["stage"], current_replica=uid)
-                        row["weights_reused"] = (
-                            await worker.reload_model(
-                                uid,
-                                patch,
-                                drain_timeout,
-                                python_executable=python_executable,
-                                operation_id=status["operation_id"],
-                            )
-                        ) is True
+                        result = await worker.reload_model(
+                            uid,
+                            patch,
+                            drain_timeout,
+                            python_executable=python_executable,
+                            operation_id=status["operation_id"],
+                        )
+                        if isinstance(result, dict):
+                            row.update(result)
+                        else:
+                            row["weights_reused"] = result is True
                         if row["status"] == "error":
                             break
                         row.update(

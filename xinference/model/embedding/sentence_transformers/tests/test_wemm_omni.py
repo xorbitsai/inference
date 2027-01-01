@@ -14,8 +14,10 @@
 
 # CI: linux
 
+import base64
 import json
 import subprocess
+import sys
 import venv
 from pathlib import Path
 from types import SimpleNamespace
@@ -382,3 +384,128 @@ def test_we_mm_omni_passes_official_multimodal_inputs():
     vectors, *_ = adapter.encode(samples, {"dimensions": 64})
     assert len(vectors) == len(samples)
     assert all(not p.exists() for p in paths)
+
+
+def _video_url(data: bytes) -> str:
+    return "data:video/mp4;base64," + base64.b64encode(data).decode()
+
+
+_CORRUPT_VIDEO = _video_url(b"x" * 400)
+
+
+def _missing_module(name):
+    return ModuleNotFoundError(f"No module named {name!r}", name=name)
+
+
+@pytest.fixture
+def fake_pyav(monkeypatch):
+    class FFmpegError(Exception):
+        pass
+
+    class InvalidDataError(FFmpegError, ValueError):
+        pass
+
+    def open_(path):
+        data = Path(path).read_bytes()
+        if data == b"clip":
+            return Mock()
+        if data == b"busy":
+            raise FFmpegError("Cannot allocate memory")
+        if data == b"io":
+            raise OSError("I/O error")
+        raise InvalidDataError("Invalid data found when processing input")
+
+    av = SimpleNamespace(
+        open=Mock(side_effect=open_),
+        error=SimpleNamespace(
+            FFmpegError=FFmpegError, InvalidDataError=InvalidDataError
+        ),
+    )
+    monkeypatch.setitem(sys.modules, "av", av)
+    return av
+
+
+@pytest.mark.parametrize(
+    "missing", ["torchcodec", "torchcodec.decoders"], ids=["absent", "disabled"]
+)
+def test_we_mm_omni_undecodable_video_is_a_request_error(fake_pyav, missing):
+    adapter = _make_adapter()
+    error = _missing_module(missing)
+    adapter.engine._model.encode.side_effect = error
+    with pytest.raises(
+        InvalidModelRequestError, match="video could not be decoded"
+    ) as caught:
+        adapter.encode([{"video": _CORRUPT_VIDEO}], {"dimensions": 64})
+
+    assert caught.value.__cause__ is error
+    staged = adapter.engine._model.encode.call_args.args[0][0]["media"][0]["path"]
+    fake_pyav.open.assert_called_once_with(staged)
+    assert not Path(staged).exists()
+
+
+@pytest.mark.parametrize(
+    "failure,expected",
+    [
+        ("InvalidDataError", InvalidModelRequestError),
+        ("MemoryError", ModuleNotFoundError),
+    ],
+)
+def test_we_mm_omni_uses_decoder_note(fake_pyav, failure, expected):
+    adapter = _make_adapter()
+    error = _missing_module("torchcodec")
+    error.__notes__ = [f"PyAV: {failure}: decoder failed"]
+    adapter.engine._model.encode.side_effect = error
+    with pytest.raises(expected):
+        adapter.encode([{"video": _CORRUPT_VIDEO}], {"dimensions": 64})
+    fake_pyav.open.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "sample",
+    [
+        pytest.param({"video": _video_url(b"clip")}, id="decodable-video"),
+        pytest.param({"video": _video_url(b"busy")}, id="other-ffmpeg-error"),
+        pytest.param({"video": _video_url(b"io")}, id="probe-io-error"),
+        pytest.param("a cat", id="text-only"),
+    ],
+)
+def test_we_mm_omni_unconfirmed_torchcodec_failure_stays_a_server_error(
+    fake_pyav, sample
+):
+    adapter = _make_adapter()
+    error = _missing_module("torchcodec")
+    adapter.engine._model.encode.side_effect = error
+    with pytest.raises(ModuleNotFoundError) as caught:
+        adapter.encode([sample], {"dimensions": 64})
+    assert caught.value is error
+
+
+def test_we_mm_omni_torchcodec_failure_stays_a_server_error_without_pyav(monkeypatch):
+    monkeypatch.setitem(sys.modules, "av", None)
+    adapter = _make_adapter()
+    error = _missing_module("torchcodec")
+    adapter.engine._model.encode.side_effect = error
+    with pytest.raises(ModuleNotFoundError) as caught:
+        adapter.encode([{"video": _CORRUPT_VIDEO}], {"dimensions": 64})
+    assert caught.value is error
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        pytest.param(_missing_module("flash_attn"), id="other-module"),
+        pytest.param(_missing_module("torchcodec._core"), id="other-submodule"),
+        pytest.param(
+            ImportError("libcudart.so.12: cannot open shared object file"),
+            id="import-error",
+        ),
+        pytest.param(RuntimeError("CUDA out of memory."), id="runtime-error"),
+    ],
+)
+def test_we_mm_omni_unrelated_failures_stay_server_errors(fake_pyav, error):
+    adapter = _make_adapter()
+    adapter.engine._model.encode.side_effect = error
+    with pytest.raises(type(error)) as caught:
+        adapter.encode([{"video": _CORRUPT_VIDEO}], {"dimensions": 64})
+    assert caught.value is error
+    fake_pyav.open.assert_not_called()

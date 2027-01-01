@@ -1,0 +1,92 @@
+# de translations for the Xinference model catalog.
+# Copyright (C) 2026 Xinference Holdings Pte. Ltd
+# This file is distributed under the same license as the Xinference package.
+msgid ""
+msgstr ""
+"Project-Id-Version: Xinference\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-12-16 15:43+0800\n"
+"PO-Revision-Date: 2026-12-16 15:43+0800\n"
+"Last-Translator: Xinference contributors\n"
+"Language-Team: de\n"
+"Language: de\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+#: models/builtin/llm/kimi-k3.1-pro.rst:5
+msgid "Kimi-K3.1-Pro"
+msgstr "Kimi-K3.1-Pro"
+
+#: models/builtin/llm/kimi-k3.1-pro.rst:7
+msgid "**Context Length:** 1048576"
+msgstr "**Kontextlänge:** 1048576"
+
+#: models/builtin/llm/kimi-k3.1-pro.rst:8
+msgid "**Model Name:** Kimi-K3.1-Pro"
+msgstr "**Modellname:** Kimi-K3.1-Pro"
+
+#: models/builtin/llm/kimi-k3.1-pro.rst:9
+msgid "**Languages:** en, zh"
+msgstr "**Sprachen:** Englisch, Chinesisch"
+
+#: models/builtin/llm/kimi-k3.1-pro.rst:10
+msgid "**Abilities:** chat, vision, reasoning, tools"
+msgstr "**Fähigkeiten:** Chat, Bildverarbeitung, Schlussfolgern, Werkzeugaufrufe"
+
+#: models/builtin/llm/kimi-k3.1-pro.rst:11
+msgid ""
+"**Description:** Kimi K3.1 Pro is a multimodal mixture-of-experts model post-"
+"trained from Kimi K3 with a one-million-token context window."
+msgstr ""
+"**Beschreibung:** Kimi K3.1 Pro ist ein multimodales Mixture-of-Experts-"
+"Modell mit einem Kontextfenster von einer Million Token. Es wurde auf Basis "
+"von Kimi K3 weitertrainiert."
+
+#: models/builtin/llm/kimi-k3.1-pro.rst:15
+msgid "Specifications"
+msgstr "Spezifikationen"
+
+#: models/builtin/llm/kimi-k3.1-pro.rst:19
+msgid "Model Spec 1 (pytorch, 2779_93 Billion)"
+msgstr "Modellspezifikation 1 (pytorch, 2.779,93 Milliarden Parameter)"
+
+#: models/builtin/llm/kimi-k3.1-pro.rst:21
+msgid "**Model Format:** pytorch"
+msgstr "**Modellformat:** pytorch"
+
+#: models/builtin/llm/kimi-k3.1-pro.rst:22
+msgid "**Model Size (in billions):** 2779_93"
+msgstr "**Modellgröße (in Milliarden Parametern):** 2779_93"
+
+#: models/builtin/llm/kimi-k3.1-pro.rst:23
+msgid "**Quantizations:** none"
+msgstr "**Quantisierungen:** none"
+
+#: models/builtin/llm/kimi-k3.1-pro.rst:24
+msgid "**Engines**: vLLM, SGLang"
+msgstr "**Inferenz-Engines**: vLLM, SGLang"
+
+#: models/builtin/llm/kimi-k3.1-pro.rst:25
+msgid "**Model ID:** moonshotai/Kimi-K3.1-Pro"
+msgstr "**Modell-ID:** moonshotai/Kimi-K3.1-Pro"
+
+#: models/builtin/llm/kimi-k3.1-pro.rst:26
+msgid ""
+"**Model Hubs**:  `Hugging Face "
+"<https://huggingface.co/moonshotai/Kimi-K3.1-Pro>`__, `ModelScope "
+"<https://modelscope.cn/models/moonshotai/Kimi-K3.1-Pro>`__"
+msgstr ""
+"**Modellquellen**:  `Hugging Face "
+"<https://huggingface.co/moonshotai/Kimi-K3.1-Pro>`__, `ModelScope "
+"<https://modelscope.cn/models/moonshotai/Kimi-K3.1-Pro>`__"
+
+#: models/builtin/llm/kimi-k3.1-pro.rst:28
+msgid ""
+"Execute the following command to launch the model, remember to replace "
+"``${quantization}`` with your chosen quantization method from the options "
+"listed above::"
+msgstr ""
+"Starten Sie das Modell mit dem folgenden Befehl. Ersetzen Sie "
+"``${quantization}`` durch eine der oben aufgeführten Quantisierungsmethoden:"

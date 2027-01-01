@@ -1,4 +1,6 @@
 # CI: linux
+import pytest
+
 from ..llama3_tool_parser import Llama3ToolParser
 
 
@@ -161,6 +163,22 @@ class TestLlama3ToolParserSafeParsing:
         assert result == [(model_output, None, None)]
 
 
+@pytest.mark.parametrize(
+    "model_output",
+    [
+        '{"name": "demo", "parameters": 7000000000}',
+        '{"name": 7, "parameters": {}}',
+        "{'name': 'demo', 'parameters': ['a', 'b']}",
+        '{"name": "", "parameters": {}}',
+    ],
+)
+def test_non_call_object_stays_content_in_both_modes(model_output):
+    parser = Llama3ToolParser()
+    assert parser.extract_tool_calls_streaming([""], model_output, model_output) is None
+    assert parser.flush_streaming_content(model_output) == model_output
+    assert parser.extract_tool_calls(model_output) == [(model_output, None, None)]
+
+
 def test_streaming_python_literal_tool_call():
     parser = Llama3ToolParser()
     first = "{'name': 'write', 'parameters': {'append':"
@@ -185,4 +203,54 @@ def test_llama_3_3_instruct_parses_tool_calls_with_llama3_parser():
     model_output = '{"name": "get_weather", "parameters": {"location": "Paris"}}'
     assert parser.extract_tool_calls(model_output) == [
         (None, "get_weather", {"location": "Paris"})
+    ]
+
+
+def test_tool_call_followed_by_text_matches_streaming():
+    parser = Llama3ToolParser()
+    call = '{"name": "get_weather", "parameters": {"location": "Paris"}}'
+    model_output = call + "\n\nI will check the weather in Paris."
+
+    expected = [
+        (None, "get_weather", {"location": "Paris"}),
+        ("\n\nI will check the weather in Paris.", None, None),
+    ]
+    assert parser.extract_tool_calls(model_output) == expected
+    assert parser.extract_tool_calls_streaming([""], model_output, model_output) == (
+        expected
+    )
+
+
+def test_python_literal_tool_call_followed_by_text():
+    parser = Llama3ToolParser()
+    model_output = "{'name': 'write', 'parameters': {'append': True}} Done."
+    assert parser.extract_tool_calls(model_output) == [
+        (None, "write", {"append": True}),
+        (" Done.", None, None),
+    ]
+
+
+def test_tool_call_followed_by_markdown_heading_matches_streaming():
+    # ast.literal_eval reads a trailing "### ..." line as a Python comment, so
+    # the whole-output parse used to accept the call and drop the heading.
+    parser = Llama3ToolParser()
+    call = '{"name": "get_weather", "parameters": {"location": "Paris"}}'
+    model_output = call + "\n\n### Next steps"
+
+    expected = [
+        (None, "get_weather", {"location": "Paris"}),
+        ("\n\n### Next steps", None, None),
+    ]
+    assert parser.extract_tool_calls(model_output) == expected
+    assert parser.extract_tool_calls_streaming([""], model_output, model_output) == (
+        expected
+    )
+
+
+def test_python_literal_tool_call_followed_by_heading_keeps_heading():
+    parser = Llama3ToolParser()
+    model_output = "{'name': 'write', 'parameters': {'append': True}}\n# Notes"
+    assert parser.extract_tool_calls(model_output) == [
+        (None, "write", {"append": True}),
+        ("\n# Notes", None, None),
     ]

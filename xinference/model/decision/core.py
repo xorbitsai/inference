@@ -192,12 +192,17 @@ def match_decision_spec(
     if family is None:
         raise ValueError(f"Decision model {model_name!r} is not registered.")
 
+    # Match model formats case-insensitively, as the LLM, embedding and
+    # rerank matchers do.
+    requested_format = (
+        model_format.lower() if isinstance(model_format, str) else model_format
+    )
     candidates = [
         (engine, spec)
         for spec in family.model_specs
         for engine in spec.engines
         if (download_hub is None or download_hub == spec.model_hub)
-        and (model_format is None or model_format == spec.model_format)
+        and (model_format is None or requested_format == spec.model_format.lower())
         and (quantization is None or quantization.lower() == spec.quantization.lower())
         and (model_version is None or model_version == spec.cache_name)
     ]
@@ -323,6 +328,8 @@ def create_decision_model_instance(
     _xinference_decision_version: Optional[str] = None,
     **kwargs,
 ):
+    from .runtime import _BatchedDecisionModel
+
     spec = match_decision_spec(
         model_name,
         model_engine,
@@ -332,6 +339,8 @@ def create_decision_model_instance(
         model_version=_xinference_decision_version,
         cpu_only=kwargs.get("device") == "cpu",
     )
+    assert spec.model_engine is not None
+    adapter = _decision_adapter(spec.model_engine, spec)
     if model_path is None:
         if "max_model_len" in kwargs:
             _validate_max_model_len(kwargs["max_model_len"])
@@ -339,10 +348,11 @@ def create_decision_model_instance(
             _validate_mem_fraction_static(
                 spec.model_engine, kwargs["mem_fraction_static"]
             )
+        if issubclass(adapter, _BatchedDecisionModel):
+            adapter._parse_batch_options(
+                kwargs.get("batch_size"), kwargs.get("batch_interval")
+            )
         model_path = CacheManager(spec).cache()
     if not Path(model_path).exists():
         raise ValueError("The decision model path does not exist.")
-    assert spec.model_engine is not None
-    return _decision_adapter(spec.model_engine, spec)(
-        model_uid, model_path, spec, **kwargs
-    )
+    return adapter(model_uid, model_path, spec, **kwargs)

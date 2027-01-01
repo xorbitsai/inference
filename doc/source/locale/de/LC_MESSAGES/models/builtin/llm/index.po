@@ -836,3 +836,80 @@ msgstr ""
 "eine N-Gramm-Einbettungstabelle mit 20 Milliarden Parametern und ein Modul zur "
 "Vorhersage mehrerer Tokens mit 2 Milliarden Parametern. Das Modell unterstützt "
 "Werkzeugaufrufe und konfigurierbares Schlussfolgern."
+
+#: models/builtin/llm/index.rst:189
+msgid ":ref:`deepseek-v4.1-flash-1214 <models_llm_deepseek-v4.1-flash-1214>`"
+msgstr ":ref:`deepseek-v4.1-flash-1214 <models_llm_deepseek-v4.1-flash-1214>`"
+
+#: models/builtin/llm/index.rst:192
+msgid ""
+"DeepSeek-V4.1-Flash-1214 is a 552B multimodal mixture-of-experts model. It "
+"accepts text and images and supports parallel tool calls and configurable "
+"reasoning effort."
+msgstr ""
+"DeepSeek-V4.1-Flash-1214 ist ein multimodales Mixture-of-Experts-Modell mit "
+"552 Milliarden Parametern. Es verarbeitet Text und Bilder und unterstützt "
+"parallele Werkzeugaufrufe und einen einstellbaren Denkaufwand."
+
+#: models/builtin/llm/index.rst:379
+msgid ":ref:`kimi-k3.1-pro <models_llm_kimi-k3.1-pro>`"
+msgstr ":ref:`kimi-k3.1-pro <models_llm_kimi-k3.1-pro>`"
+
+#: models/builtin/llm/index.rst:380
+msgid "chat, vision, reasoning, tools"
+msgstr "Chat, Bildverarbeitung, Schlussfolgern, Werkzeugaufrufe"
+
+#: models/builtin/llm/index.rst:590
+msgid "chat, vision, reasoning, hybrid, tools"
+msgstr "Chat, Bildverarbeitung, Schlussfolgern, Hybridmodus, Werkzeugaufrufe"
+
+#: models/builtin/llm/index.rst:381 models/builtin/llm/index.rst:591
+msgid "1048576"
+msgstr "1048576"
+
+#: models/builtin/llm/index.rst:382
+msgid ""
+"Kimi K3.1 Pro is a multimodal mixture-of-experts model post-trained from Kimi"
+" K3 with a one-million-token context window."
+msgstr ""
+"Kimi K3.1 Pro ist ein multimodales Mixture-of-Experts-Modell mit einem "
+"Kontextfenster von einer Million Token. Es wurde auf Basis von Kimi K3 "
+"weitertrainiert."
+
+#: doc/source/models/builtin/llm/index.rst
+msgid ":ref:`glm-5.4 <models_llm_glm-5.4>`"
+msgstr ":ref:`glm-5.4 <models_llm_glm-5.4>`"
+
+#: doc/source/models/builtin/llm/index.rst
+msgid "GLM-5.4 is a multimodal Loop Transformer for reasoning, coding and agentic tasks."
+msgstr "GLM-5.4 ist ein multimodaler Loop Transformer für logisches Denken, Programmierung und Agentenaufgaben."
+
+#: doc/source/models/builtin/llm/index.rst
+msgid "chat, vision, tools, reasoning"
+msgstr "Chat, Bildverarbeitung, Werkzeugaufrufe, Schlussfolgern"
+
+#: models/builtin/llm/index.rst:589
+msgid ":ref:`muse-spark-open <models_llm_muse-spark-open>`"
+msgstr ":ref:`muse-spark-open <models_llm_muse-spark-open>`"
+
+#: models/builtin/llm/index.rst:592
+msgid "Meta Muse Spark Open is a multimodal mixture-of-experts model with 816B total and 42B active parameters."
+msgstr "Meta Muse Spark Open ist ein multimodales Mixture-of-Experts-Modell mit 816 Milliarden Parametern, davon 42 Milliarden aktiv."
+
+msgid "Full-duplex voice interaction with typed input and asynchronous tool calls in delegation mode."
+msgstr "Vollduplex-Sprachdialog mit Texteingabe und asynchronen Werkzeugaufrufen im Delegationsmodus."
+
+msgid "Full-duplex speech and visual interaction on a continuous audio clock. Use the realtime WebSocket endpoint."
+msgstr "Vollduplex-Interaktion mit Sprache und Bildern im Takt des Audiostreams. Verwenden Sie den Echtzeit-WebSocket-Endpunkt."
+
+#: doc/source/models/builtin/llm/index.rst:364
+msgid ":ref:`hy4 <models_llm_hy4>`"
+msgstr ":ref:`hy4 <models_llm_hy4>`"
+
+#: doc/source/models/builtin/llm/index.rst:367
+msgid ""
+"Tencent Hy4 is a multimodal mixture-of-experts model with 774B total and 49B"
+" active parameters."
+msgstr ""
+"Tencent Hy4 ist ein multimodales Mixture-of-Experts-Modell mit 774 "
+"Milliarden Parametern, davon 49 Milliarden aktiv."

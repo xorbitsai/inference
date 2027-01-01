@@ -58,6 +58,7 @@ COPY xinference/core/utils.py \
 COPY xinference/model/ /build/src/xinference/model/
 COPY xinference/deploy/docker/requirements-runtime.txt /build/requirements-runtime.txt
 COPY xinference/deploy/docker/pypiserver/generate_package_lists.py \
+     xinference/deploy/docker/pypiserver/model_wheels.py \
      xinference/deploy/docker/pypiserver/download_packages.py \
      xinference/deploy/docker/pypiserver/selfcheck.py /build/
 
@@ -95,6 +96,7 @@ RUN (python -c 'from selfcheck import serve_mirror; serve_mirror()' \
          --platform "${PLATFORM}" \
          --python-version "${PYTHON_VERSION}" \
          --runtime-constraints /build/requirements-runtime.txt \
+    && rm -rf /root/.cache \
     && touch /selfcheck.ok
 
 # ============================================================================

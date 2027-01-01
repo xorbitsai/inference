@@ -54,7 +54,7 @@ class ModelActor(xo.StatelessActor):
         model.rank_to_addresses = self.rank_to_addresses
 
         model.prepare()
-        model.pipeline()
+        model.partition_layers()
         mx.eval(model.parameters())
 
         self.tokenizer = load_tokenizer(

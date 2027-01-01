@@ -18,12 +18,11 @@ maintainers = [
 ]
 license = "Apache-2.0"
 license-files = ["LICENSE"]
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 classifiers = [
     "Operating System :: OS Independent",
     "Programming Language :: Python",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
@@ -34,6 +33,9 @@ classifiers = [
 dynamic = ["version"]
 dependencies = [
     "xoscar>=0.12.2",
+    # Xoscar's Linux range lets uv fall back to SciPy 1.6.1 with NumPy 2.6.
+    # That source release requires distutils, removed in Python 3.12.
+    "scipy>=1.11.2; sys_platform == 'linux' and python_version >= '3.12' and python_version < '3.14'",
     "psutil>=5.9.0",
     "torch",
     "pillow",
@@ -92,6 +94,7 @@ xinference-reset-auth-password = "xinference.api.oauth2.advanced.reset_password:
 xinference_navidc_ocr = "xinference.thirdparty.navidc_ocr:register"
 
 [project.entry-points."sglang.srt.plugins"]
+xinference_kv_handoff = "xinference.model.llm.sglang.kv_handoff:register"
 xinference_xavier = "xinference.model.llm.sglang.xavier.plugin:register"
 xinference_reasoning = "xinference.model.llm.sglang.reasoning:register"
 
@@ -124,7 +127,6 @@ dev = [
     "sphinx-tabs",
     "sphinx-design",
     "pypdfium2",  # For PDF OCR tests
-    "tomli; python_version < '3.11'",
 ]
 otel = [
     "opentelemetry-api>=1.20.0",

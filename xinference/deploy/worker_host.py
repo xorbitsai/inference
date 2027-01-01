@@ -94,8 +94,22 @@ class ProcessOwner:
             return False
 
     def remember(self):
+        self.descendants.update(self._scan(self.workers, self.descendants))
+
+    async def remember_async(self) -> None:
+        # The local gateway serves HTTP on this loop. A recursive psutil
+        # scan walks the host process table, so only merge its results here.
+        known = self.descendants.copy()
+        found = await asyncio.to_thread(self._scan, self.workers.copy(), known)
+        for pid, created in found.items():
+            # A Worker may have registered a newer identity during the scan.
+            if self.descendants.get(pid) == known.get(pid):
+                self.descendants[pid] = created
+
+    def _scan(self, workers: dict, known: dict) -> dict:
+        found = {}
         roots = [self.process]
-        for pid, created in self.workers.items():
+        for pid, created in workers.items():
             if self.alive(pid, created):
                 with contextlib.suppress(psutil.NoSuchProcess):
                     roots.append(psutil.Process(pid))
@@ -104,10 +118,9 @@ class ProcessOwner:
                 for proc in root.children(recursive=True):
                     with contextlib.suppress(psutil.Error):
                         created = proc.create_time()
-                        if self.descendants.get(proc.pid) == created or self.same_user(
-                            proc
-                        ):
-                            self.descendants[proc.pid] = created
+                        if known.get(proc.pid) == created or self.same_user(proc):
+                            found[proc.pid] = created
+        return found
 
     def reap(self, watched=()):
         """Reap adopted children without racing their explicit process watchers."""

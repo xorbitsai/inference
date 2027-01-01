@@ -256,6 +256,9 @@ def make_supervisor(tmp_path):
 
 
 class FakeAPI:
+    _gateway_models = None
+    _provider_store = None
+
     def __init__(
         self,
         supervisor,

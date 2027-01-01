@@ -10,7 +10,7 @@
         "accelerate>=1.1.0,<2 ; #engine# == \"transformers\"",
         "#system_torch# ; #engine# == \"transformers\"",
         "#system_torchvision# ; #engine# == \"transformers\"",
-        "vllm==0.30.0 ; #engine# == \"vllm\"",
+        "vllm>=0.31,<0.33 ; #engine# == \"vllm\"",
         "transformers==5.16.1 ; #engine# == \"vllm\"",
         "Pillow>=10.0.1,<=15.0",
         "#system_numpy#"

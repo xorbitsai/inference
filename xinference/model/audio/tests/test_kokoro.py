@@ -16,6 +16,7 @@
 
 import os
 import tempfile
+import tomllib
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -24,8 +25,10 @@ from packaging.requirements import Requirement
 
 from xinference._model_catalog import load_model_catalog
 
+from ....core.exceptions import InvalidModelRequestError
 from ....core.utils import filter_virtualenv_packages_by_markers
 from ..kokoro import KokoroModel
+from ..kokoro_zh import KokoroZHModel
 
 
 @pytest.mark.parametrize(
@@ -41,11 +44,6 @@ from ..kokoro import KokoroModel
 def test_kokoro_dependencies_exclude_broken_preshed(dependency_source, engine):
     root = Path(__file__).resolve().parents[4]
     if dependency_source == "audio-extra":
-        try:
-            import tomllib
-        except ImportError:
-            import tomli as tomllib
-
         with (root / "pyproject.toml").open("rb") as source:
             packages = tomllib.load(source)["project"]["optional-dependencies"]["audio"]
     elif dependency_source == "cpu-image":
@@ -77,6 +75,21 @@ def test_kokoro_dependencies_exclude_broken_preshed(dependency_source, engine):
     assert preshed
     assert all("3.0.13" in req.specifier for req in preshed)
     assert all("3.0.14" not in req.specifier for req in preshed)
+
+
+@pytest.mark.parametrize("model_cls", [KokoroModel, KokoroZHModel])
+@pytest.mark.parametrize(
+    "speed", [0, 0.0, -1.0, float("nan"), float("inf"), "fast", True]
+)
+def test_kokoro_rejects_invalid_speed_before_synthesis(tmp_path, model_cls, speed):
+    model = model_cls("kokoro", str(tmp_path), SimpleNamespace(model_ability=[]))
+    calls = []
+    model._model = lambda **kwargs: calls.append(kwargs) or iter(())
+
+    with pytest.raises(InvalidModelRequestError, match="speed must be a positive"):
+        model.speech("hello", voice="voice.pt", speed=speed)
+
+    assert calls == []
 
 
 def test_kokoro_resolves_bundled_voice(tmp_path):
@@ -170,3 +183,46 @@ def test_kokoro_zh(setup):
         with tempfile.NamedTemporaryFile(suffix=".mp3", delete=True) as f:
             response.stream_to_file(f.name)
             assert os.stat(f.name).st_size > 0
+
+
+@pytest.mark.parametrize("model_cls", [KokoroModel, KokoroZHModel])
+def test_kokoro_pcm_returns_raw_s16le(tmp_path, model_cls):
+    import numpy as np
+
+    model = model_cls("kokoro", str(tmp_path), SimpleNamespace(model_ability=[]))
+    samples = np.array([0.0, 0.5, -0.5, 1.0, -1.0, 1.5, -1.5], dtype=np.float32)
+    model._model = lambda **kwargs: iter([(None, None, samples)])
+
+    audio = model.speech("hello", voice="voice.pt", response_format="pcm")
+
+    assert np.frombuffer(audio, dtype="<i2").tolist() == [
+        0,
+        16384,
+        -16384,
+        32767,
+        -32768,
+        32767,
+        -32768,
+    ]
+
+
+def test_kokoro_mlx_pcm_returns_raw_s16le(tmp_path):
+    import numpy as np
+
+    from ..kokoro_mlx import KokoroMLXModel
+
+    model = KokoroMLXModel("kokoro", str(tmp_path), SimpleNamespace(model_ability=[]))
+    samples = np.array([[0.0, 0.5, -0.5, 1.0, -1.0, 1.5, -1.5]], dtype=np.float32)
+    model._model = lambda **kwargs: iter([(None, None, samples)])
+
+    audio = model._speech("hello", voice="voice.pt", response_format="pcm")
+
+    assert np.frombuffer(audio, dtype="<i2").tolist() == [
+        0,
+        16384,
+        -16384,
+        32767,
+        -32768,
+        32767,
+        -32768,
+    ]

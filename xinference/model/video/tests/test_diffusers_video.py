@@ -59,6 +59,134 @@ def test_base_diffusers_video_rejects_lightning_and_strips_false(ability, image_
     assert "use_lightning" not in model._model.call_args.kwargs
 
 
+@pytest.mark.parametrize(
+    ("ability", "image_args"),
+    [
+        ("text_to_video", ()),
+        ("image_to_video", ("image",)),
+        ("firstlastframe_to_video", ("first_frame", "last_frame")),
+    ],
+)
+@pytest.mark.parametrize("n", [0, -1, None, True, 1.5, "2"])
+def test_base_diffusers_video_rejects_invalid_n(ability, image_args, n):
+    model = DiffusersVideoModel(
+        "wan",
+        "/tmp/wan",
+        SimpleNamespace(
+            model_family="Wan",
+            model_ability=[],
+            default_generate_config={"width": 32, "height": 32},
+        ),
+    )
+    model._model = MagicMock(return_value="result")
+    model._output_to_video = MagicMock(return_value="video")
+    generate = getattr(model, ability)
+    options = {name: Image.new("RGB", (32, 32)) for name in image_args}
+
+    with pytest.raises(InvalidModelRequestError, match="n must be at least 1"):
+        generate(prompt="test", n=n, **options)
+    model._model.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("ability", "image_args"),
+    [
+        ("text_to_video", ()),
+        ("image_to_video", ("image",)),
+        ("firstlastframe_to_video", ("first_frame", "last_frame")),
+    ],
+)
+@pytest.mark.parametrize(
+    "fps",
+    [
+        0,
+        -1,
+        float("nan"),
+        float("inf"),
+        True,
+        "8",
+        # Too large for a float, so math.isfinite raises OverflowError.
+        pytest.param(10**400, id="huge-int"),
+        pytest.param(-(10**400), id="huge-negative-int"),
+    ],
+)
+def test_base_diffusers_video_rejects_invalid_fps(ability, image_args, fps):
+    model = DiffusersVideoModel(
+        "wan",
+        "/tmp/wan",
+        SimpleNamespace(
+            model_family="Wan",
+            model_ability=[],
+            default_generate_config={"width": 32, "height": 32},
+        ),
+    )
+    model._model = MagicMock(return_value="result")
+    model._output_to_video = MagicMock(return_value="video")
+    generate = getattr(model, ability)
+    options = {name: Image.new("RGB", (32, 32)) for name in image_args}
+
+    # fps is only used to write the video, so it has to be checked before the
+    # model spends a whole generation on a request that cannot be exported.
+    with pytest.raises(InvalidModelRequestError, match="fps must be a positive"):
+        generate(prompt="test", fps=fps, **options)
+    model._model.assert_not_called()
+
+
+@pytest.mark.parametrize("fps", [8, 12.5])
+def test_base_diffusers_video_passes_a_valid_fps_to_the_writer(fps):
+    model = DiffusersVideoModel(
+        "wan",
+        "/tmp/wan",
+        SimpleNamespace(
+            model_family="Wan",
+            model_ability=[],
+            default_generate_config={"width": 32, "height": 32},
+        ),
+    )
+    model._model = MagicMock(return_value="result")
+    model._output_to_video = MagicMock(return_value="video")
+
+    assert model.text_to_video(prompt="test", fps=fps) == "video"
+    assert model._output_to_video.call_args.args[1] == fps
+
+
+@pytest.mark.parametrize(
+    ("ability", "image_args"),
+    [
+        ("text_to_video", ()),
+        ("image_to_video", ("image",)),
+        ("firstlastframe_to_video", ("first_frame", "last_frame")),
+    ],
+)
+def test_base_diffusers_video_invalid_default_fps_is_a_server_error(
+    ability, image_args
+):
+    model = DiffusersVideoModel(
+        "wan",
+        "/tmp/wan",
+        SimpleNamespace(
+            model_family="Wan",
+            model_ability=[],
+            default_generate_config={"width": 32, "height": 32, "fps": -1},
+        ),
+    )
+    model._model = MagicMock(return_value="result")
+    model._output_to_video = MagicMock(return_value="video")
+    generate = getattr(model, ability)
+    options = {name: Image.new("RGB", (32, 32)) for name in image_args}
+
+    # The client did not send fps, so a bad model default must not be
+    # reported as a 400, but it still has to fail before generation.
+    with pytest.raises(ValueError, match="fps must be a positive") as exc_info:
+        generate(prompt="test", **options)
+    assert not isinstance(exc_info.value, InvalidModelRequestError)
+    model._model.assert_not_called()
+
+    # A valid fps in the request overrides the bad default.
+    assert generate(prompt="test", fps=8, **options) == "video"
+    assert model._output_to_video.call_args.args[1] == 8
+
+
 def test_process_seed_builds_generator_or_ignores_it(monkeypatch):
     import torch
 
@@ -188,6 +316,157 @@ def test_firstlastframe_to_video_without_max_area(monkeypatch):
 
     assert output["image"].size == (832, 480)
     assert output["last_image"].size == (832, 480)
+
+
+@pytest.mark.parametrize(
+    "kwargs, detail",
+    [
+        ({"n": 2, "video": b"mp4"}, "one video per request"),
+        ({}, "`video` is required"),
+        ({"video": b"mp4", "fps": 0}, "fps must be a positive"),
+        ({"video": b"mp4", "fps": 10**400}, "fps must be a positive"),
+    ],
+)
+def test_wan_animate_request_errors_are_client_errors(kwargs, detail):
+    model = DiffusersVideoModel(
+        "mock",
+        "/tmp/mock",
+        SimpleNamespace(  # type: ignore[arg-type]
+            model_family="WanAnimate2",
+            model_ability=["image2video"],
+            default_generate_config={},
+        ),
+    )
+    model._model = MagicMock()
+    # /v1/video/generations/image answers 400 only for InvalidModelRequestError;
+    # a plain ValueError becomes a 500.
+    with pytest.raises(InvalidModelRequestError, match=detail):
+        model.image_to_video(Image.new("RGB", (64, 64)), "a dancer", **kwargs)
+    model._model.assert_not_called()
+
+
+def test_wan_ti2v_routes_image_and_text_requests(monkeypatch, tmp_path):
+    import diffusers
+
+    from .. import diffusers as diffusers_module
+
+    text_pipe = MagicMock(vae_scale_factor_spatial=16)
+    text_pipe.transformer.config.patch_size = (1, 2, 2)
+    text_pipe.config.expand_timesteps = True
+    image_pipe = MagicMock()
+    load_text = MagicMock(return_value=text_pipe)
+    from_pipe = MagicMock(return_value=image_pipe)
+    monkeypatch.setattr(diffusers.WanPipeline, "from_pretrained", load_text)
+    monkeypatch.setattr(diffusers.WanImageToVideoPipeline, "from_pipe", from_pipe)
+    monkeypatch.setattr(diffusers_module, "gpu_count", lambda: 0)
+    monkeypatch.setattr(
+        diffusers_module, "move_model_to_available_device", lambda pipeline: pipeline
+    )
+    model = DiffusersVideoModel(
+        "mock",
+        str(tmp_path),
+        SimpleNamespace(  # type: ignore[arg-type]
+            model_family="Wan",
+            model_ability=["text2video", "image2video"],
+            default_model_config={},
+            default_generate_config={},
+        ),
+    )
+    monkeypatch.setattr(model, "_output_to_video", lambda output, *args: output)
+    model.load()
+
+    image = Image.new("RGB", (64, 64), "red")
+    result = model.image_to_video(image, "a sunset", max_area=64 * 64)
+    assert result is image_pipe.return_value
+    assert image_pipe.call_args.kwargs["image"].getpixel((0, 0)) == (255, 0, 0)
+    assert image_pipe.call_args.kwargs["prompt"] == "a sunset"
+    assert model.text_to_video("a sunrise") is text_pipe.return_value
+    text_pipe.assert_called_once()
+    assert "image" not in text_pipe.call_args.kwargs
+    load_text.assert_called_once()
+    from_pipe.assert_called_once_with(text_pipe, torch_dtype=None)
+
+
+def test_wan_dual_ability_without_expand_timesteps_skips_i2v_pipeline(
+    monkeypatch, tmp_path
+):
+    import diffusers
+
+    from .. import diffusers as diffusers_module
+
+    text_pipe = MagicMock(vae_scale_factor_spatial=16)
+    text_pipe.transformer.config.patch_size = (1, 2, 2)
+    text_pipe.config.expand_timesteps = False
+    from_pipe = MagicMock()
+    monkeypatch.setattr(
+        diffusers.WanPipeline, "from_pretrained", MagicMock(return_value=text_pipe)
+    )
+    monkeypatch.setattr(diffusers.WanImageToVideoPipeline, "from_pipe", from_pipe)
+    monkeypatch.setattr(diffusers_module, "gpu_count", lambda: 0)
+    monkeypatch.setattr(
+        diffusers_module, "move_model_to_available_device", lambda pipeline: pipeline
+    )
+    model = DiffusersVideoModel(
+        "mock",
+        str(tmp_path),
+        SimpleNamespace(  # type: ignore[arg-type]
+            model_family="Wan",
+            model_ability=["text2video", "image2video"],
+            default_model_config={},
+            default_generate_config={},
+        ),
+    )
+    model.load()
+
+    assert model._image_to_video_pipeline is None
+    from_pipe.assert_not_called()
+
+
+def test_wan_ti2v_image_request_releases_model_offload_hooks(monkeypatch, tmp_path):
+    import diffusers
+
+    from .. import diffusers as diffusers_module
+
+    text_pipe = MagicMock(vae_scale_factor_spatial=16)
+    text_pipe.transformer.config.patch_size = (1, 2, 2)
+    text_pipe.config.expand_timesteps = True
+    image_pipe = MagicMock()
+    monkeypatch.setattr(
+        diffusers.WanPipeline, "from_pretrained", MagicMock(return_value=text_pipe)
+    )
+    monkeypatch.setattr(
+        diffusers.WanImageToVideoPipeline,
+        "from_pipe",
+        MagicMock(return_value=image_pipe),
+    )
+    monkeypatch.setattr(diffusers_module, "gpu_count", lambda: 0)
+    monkeypatch.setattr(
+        diffusers_module, "move_model_to_available_device", lambda pipeline: pipeline
+    )
+    model = DiffusersVideoModel(
+        "mock",
+        str(tmp_path),
+        SimpleNamespace(  # type: ignore[arg-type]
+            model_family="Wan",
+            model_ability=["text2video", "image2video"],
+            default_model_config={},
+            default_generate_config={},
+        ),
+        cpu_offload=True,
+        # Model-level offload is the only mode where the derived pipeline has to
+        # release hooks itself; sequential offload installs none.
+        sequential_cpu_offload=False,
+    )
+    monkeypatch.setattr(model, "_output_to_video", lambda output, *args: output)
+    model.load()
+    text_pipe.maybe_free_model_hooks.reset_mock()
+
+    image = Image.new("RGB", (64, 64), "red")
+    model.image_to_video(image, "a sunset", max_area=64 * 64)
+
+    # from_pipe copies neither _all_hooks nor _offload_device, so the derived
+    # pipeline cannot offload the last-used component on its own.
+    text_pipe.maybe_free_model_hooks.assert_called_once_with()
 
 
 @pytest.mark.parametrize("has_image_encoder", [True, False])

@@ -11,8 +11,9 @@ Endpoints and authentication
 ----------------------------
 
 Send message requests to ``/v1/messages`` and token-count requests to
-``/v1/messages/count_tokens``. The standard routes require
-``anthropic-version: 2023-06-01``. The ``/anthropic/v1/messages`` and
+``/v1/messages/count_tokens``. The standard routes require an
+``anthropic-version`` header of ``2023-06-01`` or ``2026-10-21``. The
+``/anthropic/v1/messages`` and
 ``/anthropic/v1/messages/count_tokens`` aliases remain available.
 
 Use your Xinference API key when authentication is enabled. An arbitrary

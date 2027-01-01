@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+# CI: linux
 import pytest
 
 from ....core.utils import filter_virtualenv_packages_by_markers
@@ -109,8 +110,8 @@ def test_tiny_virtualenv_engine_discovery_without_installed_libraries(
     "engine,requirement",
     [
         ("Transformers", "transformers>=4.57.1,<5.0.0"),
-        ("vllm", "vllm==0.29.0"),
-        ("sglang", "sglang==0.5.19"),
+        ("vllm", "vllm>=0.31,<0.33"),
+        ("sglang", "sglang>=0.5.19,<0.6"),
     ],
 )
 def test_tiny_virtualenv_install_requirements(engine, requirement):

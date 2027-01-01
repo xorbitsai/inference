@@ -11,8 +11,10 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+# CI: linux
 
 import json
+import re
 from pathlib import Path
 from typing import Any, Dict, Iterable, List
 
@@ -69,6 +71,58 @@ def test_token_router_dashboards_keep_localized_layout_and_promql_in_sync() -> N
             for target in targets:
                 assert not target["refId"].startswith("$")
                 assert target["refId"]
+
+
+def test_xl_prefill_panels_match_exported_fields_and_locales() -> None:
+    from ..large_prefill import XL_PREFILL_FIELDS
+
+    paths = sorted((_REPO_ROOT / "monitor/dashboard/llm-slo").glob("*.json"))
+    signatures = [_panel_signature(_load_json(path)) for path in paths]
+    assert len(signatures) == 4
+    assert all(signature == signatures[0] for signature in signatures)
+    expressions = [
+        target["expr"]
+        for targets in signatures[0].values()
+        for target in targets
+        if "xl_prefill_" in target["expr"]
+    ]
+    assert all("$model_name" in expr for expr in expressions)
+    fields = set(re.findall(r"xinference:vllm_xl_prefill_(\w+)", " ".join(expressions)))
+    assert {"active", "reselect_redirects", "target_first_outputs"} <= fields
+    assert fields == XL_PREFILL_FIELDS.keys()
+    # A first scrape of 1 followed by 1 looks like zero activity to increase().
+    totals = [t["expr"] for t in signatures[0][410]]
+    assert all("increase(" not in expr for expr in totals)
+    for field in (
+        "started",
+        "first_outputs",
+        "reselect_redirects",
+        "redirect_log_dropped",
+    ):
+        assert any(f"xinference:vllm_xl_prefill_{field}{{" in expr for expr in totals)
+    assert any("xinference:xl_prefill_routing_events" in expr for expr in expressions)
+    for expr in expressions:
+        if " / " in expr:
+            assert "> 0" in expr  # Leave windows without observations empty.
+
+
+def test_dashboard_panels_apply_the_cluster_variable() -> None:
+    # security-audit is left out: its $cluster options come from build_info, the
+    # only series there that has a cluster label without a scrape relabel rule.
+    for name in (
+        "gpu-resources",
+        "host-resources",
+        "llm-slo",
+        "model-load",
+        "overview",
+    ):
+        paths = sorted((_REPO_ROOT / "monitor/dashboard" / name).glob("*.json"))
+        assert len(paths) == 4
+        for path in paths:
+            for targets in _panel_signature(_load_json(path)).values():
+                for target in targets:
+                    if target["expr"]:
+                        assert "$cluster" in target["expr"], (path.name, target)
 
 
 def test_localized_alert_rules_keep_semantics_in_sync() -> None:
@@ -173,3 +227,117 @@ def test_alertmanager_inhibition_preserves_router_unavailable() -> None:
         if 'alertname="TokenRouterAgentOffline"' in rule.get("source_matchers", [])
     )
     assert agent_rule["equal"] == ["node_id"]
+
+
+def test_compose_provisions_all_dashboard_locales(tmp_path, monkeypatch):
+    from xinference.core.monitor_config_store import MonitorConfigStore
+    from xinference.deploy.docker.monitoring.provision import provision
+
+    monkeypatch.setenv("XINFERENCE_GRAFANA_BUNDLED", "1")
+    monkeypatch.setenv("XINFERENCE_GRAFANA_URL", "/grafana")
+    store = MonitorConfigStore(str(tmp_path / "monitor.db"))
+    dashboards = store.get_dashboards()
+    assert set(store.get_configured_dashboard_keys()) == set(dashboards)
+
+    destination = tmp_path / "config"
+    source = _REPO_ROOT / "monitor"
+    for language in ("en", "zh-CN", "ja", "ko"):
+        provision(source, destination, language)
+        rules = "rules.yml" if language == "en" else f"rules-{language}.yml"
+        assert (destination / "rules.yml").read_bytes() == (
+            source / "alert" / rules
+        ).read_bytes()
+        assert len(list((destination / "dashboards").glob("*.json"))) == 4 * len(
+            dashboards
+        )
+
+    rendered = [
+        _load_json(path) for path in (destination / "dashboards").glob("*.json")
+    ]
+    assert len({item["title"] for item in rendered}) == len(rendered)
+    by_uid = {item["uid"]: item for item in rendered}
+    for uid in dashboards.values():
+        for suffix in ("", "-zh-CN", "-ja", "-ko"):
+            item = by_uid[uid + suffix]
+            assert not item["links"]
+            assert item["timepicker"]["hidden"] is True
+            assert item["refresh"] == ""
+            if uid == "xinference-overview":
+                panels = {p["id"]: p for p in item["panels"]}
+                for panel_id in (3, 122, 123, 401):
+                    assert panels[panel_id]["targets"][0]["expr"].endswith(
+                        'or on() (0 * max(xinference:workers_total{cluster=~"$cluster"}))'
+                    )
+            for variable in item["templating"]["list"]:
+                if variable.get("hide") == 2:
+                    assert variable["skipUrlSync"] is True
+            assert _panel_signature(item) == _panel_signature(by_uid[uid])
+            for panel in item["panels"]:
+                assert panel["gridPos"]["y"] >= 0
+                if panel["type"] != "row":
+                    assert panel["targets"]
+                    for target in panel["targets"]:
+                        assert "DCGM_FI_" not in target["expr"]
+                        assert "node_cpu_seconds_total" not in target["expr"]
+    assert by_uid["xinference-overview"]["title"] == "Cluster Overview"
+    assert by_uid["xinference-overview-zh-CN"]["title"] == "集群概览"
+    assert by_uid["xinference-overview-ja"]["title"] == "クラスター概要"
+    assert by_uid["xinference-overview-ko"]["title"] == "클러스터 개요"
+
+    store.update({"grafana_url": "https://external.example"})
+    assert store.get_configured_dashboard_keys() == ["overview"]
+    store.update({"grafana_url": "/grafana", "dashboard_overview": "custom"})
+    assert store.get_configured_dashboard_keys() == ["overview"]
+    store.reset()
+    assert set(store.get_configured_dashboard_keys()) == set(dashboards)
+
+
+def test_compose_monitoring_targets_are_private_and_match_launch_commands():
+    root = _REPO_ROOT / "xinference/deploy/docker"
+    base = yaml.safe_load((root / "docker-compose.yml").read_text(encoding="utf-8"))
+    assistant = yaml.safe_load(
+        (root / "docker-compose.assistant.yml").read_text(encoding="utf-8")
+    )
+    services = base["services"]
+    assert base["networks"]["monitoring"]["internal"]
+    for name in ("prometheus", "grafana"):
+        assert services[name]["networks"] == ["monitoring"]
+        assert "ports" not in services[name]
+        assert "profiles" not in services[name]
+    xinference = services["xinference"]
+    assert "monitoring" in xinference["networks"]
+    assert xinference["environment"]["XINFERENCE_GRAFANA_URL"] == "/grafana"
+    assert xinference["environment"]["XINFERENCE_GRAFANA_BUNDLED"] == "1"
+    assert "--metrics-exporter-port 9977" in xinference["command"]
+    assert (
+        "--metrics-exporter-port=9977" in assistant["services"]["xinference"]["command"]
+    )
+    config = yaml.safe_load(
+        (root / "monitoring/prometheus.yml").read_text(encoding="utf-8")
+    )
+    targets = [job["static_configs"][0] for job in config["scrape_configs"]]
+    assert {target["targets"][0] for target in targets} == {
+        "xinference:9997",
+        "xinference:9977",
+    }
+    assert {target["labels"]["cluster"] for target in targets} == {"default"}
+
+
+def test_compose_monitoring_overrides():
+    root = _REPO_ROOT / "xinference/deploy/docker"
+    # Keep the values of the Compose-specific !reset and !override tags.
+    cpu = yaml.load(
+        (root / "docker-compose.cpu.yml").read_text(encoding="utf-8"),
+        Loader=yaml.BaseLoader,
+    )
+    services = cpu["services"]
+    assert services["monitor-init"]["image"] == services["xinference"]["image"]
+    assert "latest-cpu" in services["monitor-init"]["image"]
+    airgap = yaml.load(
+        (root / "docker-compose.airgap.yml").read_text(encoding="utf-8"),
+        Loader=yaml.BaseLoader,
+    )
+    assert set(airgap["services"]["xinference"]["networks"]) == {
+        "isolated",
+        "monitoring",
+    }

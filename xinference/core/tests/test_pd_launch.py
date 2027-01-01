@@ -736,6 +736,41 @@ async def test_failed_launch_rolls_back(launch_runtime, stage):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("budget", [None, 0])
+async def test_incompatible_direct_kv_dtypes_abort_pd_launch(launch_runtime, budget):
+    from ...model.llm.xavier.block_tracker import BlockTracker
+
+    supervisor, workers, actors, _ = launch_runtime
+    tracker = BlockTracker()
+
+    async def launch(*, xavier_config, **kwargs):
+        rank, role = xavier_config["rank"], xavier_config["role"]
+        dtype = "torch.bfloat16" if role == "prefill" else "torch.float16"
+        tracker.register_direct_kv_dtypes(rank, role, {"layer": dtype})
+        actors["BlockTracker"].validate_direct_kv_dtypes.side_effect = (
+            tracker.validate_direct_kv_dtypes
+        )
+        return f"worker-{rank - 1}:5678"
+
+    for worker in workers:
+        worker.launch_builtin_model.side_effect = launch
+    with pytest.raises(
+        ValueError, match="prefill rank 1.*bfloat16.*decode rank 2.*float16"
+    ):
+        await supervisor.launch_builtin_model(
+            **launch_kwargs(), xavier_gpu_cache_bytes=budget
+        )
+    assert "PDModelActor" not in actors
+    assert not supervisor._pd_model_mapping
+    assert not supervisor._pd_roles
+    assert not supervisor._block_tracker_mapping
+    assert not supervisor._replica_model_uid_to_worker
+    for worker in workers:
+        worker.start_transfer_for_vllm.assert_not_awaited()
+        worker.terminate_model.assert_awaited()
+
+
+@pytest.mark.asyncio
 async def test_pd_route_waits_for_transfers(launch_runtime):
     supervisor, workers, actors, destroy = launch_runtime
     entered, proceed = asyncio.Event(), asyncio.Event()
@@ -748,12 +783,19 @@ async def test_pd_route_waits_for_transfers(launch_runtime):
     launch = asyncio.create_task(supervisor.launch_builtin_model(**launch_kwargs()))
     await entered.wait()
     try:
+        guard = supervisor._status_guard_ref
+        info = guard.set_instance_info.await_args.args[1]
+        info.status = "READY"
+        guard.get_instance_info.return_value = [info]
+        (instance,) = await supervisor.get_instance_info(None, "pd")
+        assert instance["status"] == "LOADING"
         with pytest.raises(ModelNotReadyError):
             await supervisor.get_model("pd")
     finally:
         proceed.set()
         await launch
     assert await supervisor.get_model("pd") is actors["PDModelActor"]
+    assert (await supervisor.get_instance_info(None, "pd"))[0]["status"] == "READY"
 
 
 @pytest.mark.asyncio
@@ -987,6 +1029,38 @@ async def test_conflicting_vllm_pd_block_sizes_fail_before_launch(
     assert not supervisor._model_uid_to_replica_info
     for worker in workers:
         worker.launch_builtin_model.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_mixed_prefill_recovery_with_older_supervisor():
+    from ..worker import WorkerActor
+
+    worker = MagicMock(_control_fence=None)
+    supervisor = AsyncMock()
+    worker.get_supervisor_ref = AsyncMock(return_value=supervisor)
+    worker.launch_builtin_model = AsyncMock(return_value="new:1234")
+    worker.wait_for_load = AsyncMock()
+    replacement = MagicMock()
+    worker._model_uid_to_model = {"pd-rep0": replacement}
+    launch = dict(
+        model_uid="pd-rep0",
+        model_engine="TRT-LLM",
+        _xavier_cache_config=dict(role="prefill", heterogeneous=True),
+    )
+
+    async def legacy_register(model_uid, replica_uid, model_ref):
+        assert (model_uid, replica_uid, model_ref) == ("pd", "pd-rep0", replacement)
+
+    register = supervisor.register_pd_replica
+    register.side_effect = legacy_register
+    await WorkerActor.recover_model(worker, launch)
+    register.assert_awaited_with("pd", "pd-rep0", replacement)
+
+    register.reset_mock()
+    register.side_effect = TypeError("invalid replica")
+    with pytest.raises(TypeError, match="invalid replica"):
+        await WorkerActor.recover_model(worker, launch)
+    register.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -2037,6 +2111,128 @@ async def test_pd_history_rolls_back_actors_when_prefill_launch_fails(launch_run
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("recover_services", [False, "unfenced", True])
+async def test_xavier_handoff_requires_service_recovery_for_failover(
+    launch_runtime, monkeypatch, recover_services
+):
+    from types import SimpleNamespace
+
+    from ..supervisor_control import SupervisorControl
+    from .test_control_session import session
+
+    supervisor, workers, actors, destroy = launch_runtime
+    authority = SimpleNamespace(
+        session=session(),
+        validate=AsyncMock(),
+        model_service_address=AsyncMock(return_value=workers[0].address),
+    )
+    if recover_services:
+        authority.supports_model_service_recovery = True
+    if recover_services is True:
+        authority.destroy_model_service = AsyncMock()
+    supervisor._start_replica_autoscaler = MagicMock()
+    control = supervisor._controller_control = SupervisorControl(supervisor, authority)
+    control.fence.ready = control.has_served = True
+    kwargs = launch_kwargs()
+    for replica in kwargs["replica_config"]:
+        replica.role = None
+    provider = MagicMock(SUPPORTS_XAVIER_SCALE_IN=True)
+    provider.prepare_launch = AsyncMock(
+        return_value=(MagicMock(), kwargs["replica_config"])
+    )
+    monkeypatch.setattr(
+        "xinference.core.supervisor.resolve_replica_policy_provider", lambda: provider
+    )
+    kwargs.update(
+        enable_xavier=True,
+        xavier_gpu_cache_bytes=0,
+        xavier_cache_backend="lmcache",
+        xavier_cache_backend_config=dict(
+            cpu_bytes=8192, disk_bytes=32768, disk_path="/cache"
+        ),
+        autoscaling={},
+    )
+    if recover_services is True:
+        await supervisor.launch_builtin_model(**kwargs)
+        cache = actors["XavierHistoryCacheActor"]
+        assert cache.address == workers[0].address
+        cache.enable_scale_in.assert_awaited_once()
+        for worker in workers:
+            worker.launch_builtin_model.assert_awaited_once()
+        await supervisor._cleanup_distributed_actors(kwargs["model_uid"])
+        authority.destroy_model_service.assert_awaited_once_with(cache)
+        destroy.assert_not_awaited()
+        return
+    with pytest.raises(ValueError, match="model service recovery"):
+        await supervisor.launch_builtin_model(**kwargs)
+    authority.model_service_address.assert_not_awaited()
+    assert not supervisor._xavier_cache_mapping
+    for worker in workers:
+        worker.launch_builtin_model.assert_not_awaited()
+    if recover_services == "unfenced":
+        # A cache recovered from inventory must never use raw actor teardown.
+        supervisor._xavier_cache_mapping[kwargs["model_uid"]] = object()
+        await supervisor._cleanup_distributed_actors(kwargs["model_uid"])
+        destroy.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scale_in", [False, True])
+async def test_vllm_lmcache_on_previous_service_host(
+    launch_runtime, monkeypatch, scale_in
+):
+    import xoscar as xo
+
+    supervisor, workers, actors, destroy = launch_runtime
+    create_actor = xo.create_actor
+    kwargs = launch_kwargs()
+    for replica in kwargs["replica_config"]:
+        replica.role = None
+    kwargs.update(
+        enable_xavier=True,
+        xavier_gpu_cache_bytes=0,
+        xavier_cache_backend="lmcache",
+        xavier_cache_backend_config=dict(
+            cpu_bytes=8192, disk_bytes=32768, disk_path="/cache"
+        ),
+    )
+
+    class LegacyHistory:
+        def __init__(self, cache_backend: dict):
+            self.backend = cache_backend
+
+    async def create(cls, *args, address, uid, **options):
+        if cls.__name__ != "XavierHistoryCacheActor":
+            return await create_actor(cls, *args, address=address, uid=uid, **options)
+        actor = LegacyHistory(*args, **options)
+        actor.address, actor.uid = address, uid.encode()
+        actors[uid] = actor
+        return actor
+
+    monkeypatch.setattr(xo, "create_actor", create)
+    if scale_in:
+        provider = MagicMock(SUPPORTS_XAVIER_SCALE_IN=True)
+        provider.prepare_launch = AsyncMock(
+            return_value=(object(), kwargs["replica_config"])
+        )
+        monkeypatch.setattr(
+            "xinference.core.supervisor.resolve_replica_policy_provider",
+            lambda: provider,
+        )
+        with pytest.raises(RuntimeError, match="Upgrade the Xavier cache service host"):
+            await supervisor.launch_builtin_model(**kwargs, autoscaling={})
+        for worker in workers:
+            worker.launch_builtin_model.assert_not_awaited()
+        assert not supervisor._xavier_cache_mapping
+        destroy.assert_awaited_once_with(actors["xavier-cache-pd"])
+    else:
+        await supervisor.launch_builtin_model(**kwargs)
+        assert actors["xavier-cache-pd"].backend["name"] == "lmcache"
+        for worker in workers:
+            worker.launch_builtin_model.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("engine", ["vLLM", "SGLang", "TRT-LLM", "MLX"])
 async def test_single_replica_lmcache_keeps_native_engine_adapter(
     launch_runtime, engine
@@ -2117,3 +2313,149 @@ async def test_single_vllm_lmcache_replica_uses_sharded_snapshots(
     assert ("XavierHistoryCacheActor" in actors) == (gpu_budget is not None)
     workers[0].launch_rank0_model.assert_awaited_once()
     await supervisor.terminate_model("pd")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "engine,count,options",
+    [
+        ("vLLM", 1, {}),
+        ("vLLM", 2, {"xavier_cache_backend": "native", "xavier_cache_bytes": 8192}),
+        ("SGLang", 1, {}),
+        ("TRT-LLM", 2, {"xavier_cache_bytes": 16384}),
+        ("MLX", 2, {"model_format": "mlx"}),
+    ]
+    + [
+        (
+            engine,
+            2,
+            {
+                "xavier_cache_backend": "lmcache",
+                "xavier_cache_backend_config": dict(
+                    cpu_bytes=8192, disk_bytes=32768, disk_path="/cache"
+                ),
+            },
+        )
+        for engine in ("SGLang", "TRT-LLM")
+    ],
+)
+async def test_xavier_replica_handoff(
+    launch_runtime, monkeypatch, engine, count, options
+):
+    supervisor, workers, actors, _ = launch_runtime
+    supervisor._start_replica_autoscaler = MagicMock()
+    kwargs = launch_kwargs()
+    workers = workers[:count]
+    kwargs["replica_config"] = kwargs["replica_config"][:count]
+    supervisor._resolve_replica_config.return_value = (
+        [(worker, [0], 1) for worker in workers],
+        {i: str(i) for i in range(count)},
+    )
+    for replica in kwargs["replica_config"]:
+        replica.role = None
+    provider = MagicMock(SUPPORTS_XAVIER_SCALE_IN=False)
+    policy = MagicMock(spec=["dict"])
+    policy.dict.return_value = {"max_replicas": 3}
+    provider.prepare_launch = AsyncMock(return_value=(policy, kwargs["replica_config"]))
+    monkeypatch.setattr(
+        "xinference.core.supervisor.resolve_replica_policy_provider", lambda: provider
+    )
+    kwargs.update(model_engine=engine, enable_xavier=True, autoscaling={}, **options)
+    with pytest.raises(ValueError, match="Xavier scale-in handoff support"):
+        await supervisor.launch_builtin_model(**kwargs)
+    assert not actors
+    provider.SUPPORTS_XAVIER_SCALE_IN = True
+    if engine == "MLX":
+        with pytest.raises(ValueError, match="native Xavier storage"):
+            await supervisor.launch_builtin_model(
+                **kwargs,
+                xavier_cache_backend="lmcache",
+                xavier_cache_backend_config={
+                    "disk_bytes": 32768,
+                    "disk_path": "/cache",
+                },
+            )
+        assert not actors
+    if engine == "TRT-LLM" and options.get("xavier_cache_backend") == "lmcache":
+        invalid = dict(
+            kwargs,
+            xavier_cache_backend_config=dict(
+                l2_backend="mooncake",
+                storage_bytes=32768,
+                mooncake_config=dict(
+                    local_hostname="host",
+                    metadata_server="m",
+                    master_server_addr="a",
+                    protocol="tcp",
+                ),
+            ),
+        )
+        with pytest.raises(ValueError, match="filesystem L2"):
+            await supervisor.launch_builtin_model(**invalid)
+        assert not actors
+    await supervisor.launch_builtin_model(**kwargs)
+    lmcache = options.get("xavier_cache_backend") == "lmcache"
+    assert "XavierCacheActor" not in actors
+    if lmcache:
+        cache = actors[
+            "TRTLMCacheActor" if engine == "TRT-LLM" else "XavierHistoryCacheActor"
+        ]
+        cache.enable_scale_in.assert_awaited_once()
+        backend = cache.constructor_kwargs["cache_backend"]
+        assert backend["name"] == "lmcache" and backend["namespace"]
+        assert backend["config"] == {
+            **options["xavier_cache_backend_config"],
+            "read_timeout": 30.0,
+        }
+        assert "capacity_bytes" not in cache.constructor_kwargs
+        expected = options["xavier_cache_backend_config"]["cpu_bytes"]
+    else:
+        cache = actors[
+            "TRTReplicaCacheActor" if engine == "TRT-LLM" else "XavierReplicaCacheActor"
+        ]
+        assert "XavierHistoryCacheActor" not in actors
+        expected = options.get("xavier_cache_bytes", 512 * 1024**2)
+        assert cache.constructor_kwargs["capacity_bytes"] == expected
+    for worker in workers:
+        worker.launch_rank0_model.assert_not_awaited()
+        assert (
+            "_xavier_cache_config" not in worker.launch_builtin_model.call_args.kwargs
+        )
+        assert worker.launch_builtin_model.call_args.kwargs["xavier_config"] == {
+            ("autoscaling_lmcache" if lmcache else "native_scale_in"): True,
+            "cpu_prefix_cache": {
+                "address": cache.address,
+                "uid": cache.uid,
+                "capacity_bytes": expected,
+                **({"replicas": 3} if engine == "SGLang" else {}),
+                **({"read_timeout": 30.0} if lmcache else {}),
+            },
+        }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("gpu_first", [False, True])
+async def test_native_hybrid_cache_uses_one_store_for_both_replicas(
+    launch_runtime, gpu_first
+):
+    supervisor, workers, actors, destroy = launch_runtime
+    kwargs = launch_kwargs()
+    kwargs.update(enable_xavier=True, xavier_cache_bytes=1024)
+    if gpu_first:
+        kwargs["xavier_gpu_cache_bytes"] = 0
+    for replica in kwargs["replica_config"]:
+        replica.role = None
+    await supervisor.launch_builtin_model(**kwargs)
+    cache = actors["XavierHybridCacheActor"]
+    assert cache.constructor_kwargs["capacity_bytes"] == 1024
+    for worker in workers:
+        config = worker.launch_builtin_model.call_args.kwargs["xavier_config"]
+        assert config["cpu_prefix_cache"] == {
+            "uid": cache.uid,
+            "address": cache.address,
+            "capacity_bytes": 1024,
+        }
+        assert (config.get("gpu_cache_bytes") == 0) is gpu_first
+    await supervisor.terminate_model("pd")
+    assert not supervisor._xavier_cache_mapping
+    assert any(call.args[0] == cache for call in destroy.await_args_list)

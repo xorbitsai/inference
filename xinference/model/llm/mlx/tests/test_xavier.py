@@ -12,7 +12,10 @@ from unittest.mock import AsyncMock, MagicMock, Mock
 import pytest
 import xoscar as xo
 
-from ...xavier.backends.bytes.storage import XavierBytesCacheActor
+from ...xavier.backends.bytes.storage import (
+    XavierBytesCacheActor,
+    XavierReplicaCacheActor,
+)
 from ...xavier.contract import KVCacheContract
 from ..xavier import MLXXavierCache, configure_xavier
 
@@ -20,6 +23,13 @@ metal = pytest.mark.skipif(
     platform.system() != "Darwin" or platform.machine() != "arm64",
     reason="Requires Apple Metal",
 )
+
+
+def _kv_tensors(entry):
+    # Compare only live tokens, regardless of the backing buffer capacity.
+    if hasattr(entry, "keys_and_values"):
+        return entry.keys_and_values()
+    return entry.state
 
 
 def contract():
@@ -93,7 +103,7 @@ async def test_salted_metal_pages_share_only_with_same_scope():
         assert count == len(tokens) - 1
 
         for expected, actual in zip(cache, restored):
-            for left, right in zip(expected.state, actual.state):
+            for left, right in zip(_kv_tensors(expected), _kv_tensors(actual)):
                 assert mx.all(left[:, :, :count] == right).item()
         p = MLXXavierCache(contract(), dict(cfg, role="prefill"))
         d = MLXXavierCache(contract(), dict(cfg, role="decode"))
@@ -102,6 +112,177 @@ async def test_salted_metal_pages_share_only_with_same_scope():
             await d.fetch(tokens, transfer, cache_salt="b")
         _, count = await d.fetch(tokens, transfer, cache_salt="a")
         assert count == len(tokens) - 1
+
+
+@pytest.mark.asyncio
+async def test_native_handoff_requires_complete_inventory_and_live_lease():
+    cache = MLXXavierCache(contract(), {"native_scale_in": True})
+    cache._call = AsyncMock(side_effect=[True, False])
+    with pytest.raises(RuntimeError, match="inventory"):
+        await cache.preserve("lease", [object()])
+    cache._call.assert_not_awaited()
+    with pytest.raises(RuntimeError, match="lost scale-in"):
+        await cache.preserve("lease", None)
+    cache._call.assert_awaited_with(
+        "reserve_scale_in", cache.contract.fingerprint, (), "lease"
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "capacity,length,retained", [(3, 73, 2), (4, 255, 3), (4, 300, 3)]
+)
+async def test_native_suffix_keeps_imported_tail_and_fitting_pages(
+    capacity, length, retained
+):
+    c = contract()
+    page = bytes(c.num_layers * c.layer_nbytes)
+    pool = await xo.create_actor_pool("127.0.0.1", n_process=0)
+    async with pool:
+        ref = await xo.create_actor(
+            XavierReplicaCacheActor, capacity * len(page), address=pool.external_address
+        )
+        client = MLXXavierCache(
+            c, dict(native_scale_in=True, address=ref.address, uid=ref.uid)
+        )
+        client.decode = Mock(return_value=[])
+        client.encode = lambda cache, tokens, start: [page] * len(
+            client.keys(tokens[start:])
+        )
+        await client.initialize()
+        tokens = list(range(length))
+        prefix = client.keys(tokens[:69], "tenant")
+        other = client.keys([999] * 64)
+        await ref.put(c.fingerprint, prefix, [page, page])
+        await ref.put(c.fingerprint, other, [page])
+        _, reused = await client.fetch(tokens + [0], cache_salt="tenant", prefix_len=69)
+        assert reused == 69
+        # A sibling read makes the partial page the oldest eviction candidate.
+        await ref.get(c.fingerprint, [prefix[0], *other])
+        await client.publish([], tokens, reused, "tenant")
+        assert await ref.get(c.fingerprint, prefix) == [page, page]
+        assert (
+            await ref.get(c.fingerprint, client.keys(tokens, "tenant"))
+            == [page] * retained
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("boundary,reads", [(69, 2), (128, 1)])
+async def test_missing_segment_tail_keeps_full_page_hit(boundary, reads):
+    client = MLXXavierCache(contract(), {"native_scale_in": True})
+    client._call = AsyncMock(side_effect=[[b"page"], []])
+    client.decode = Mock(return_value=[])
+    assert await client.fetch(list(range(140)), prefix_len=boundary) == ([], 64)
+    assert client._call.await_count == reads
+
+
+@metal
+def test_handoff_inventory_follows_prefix_pruning_and_byte_eviction():
+    from mlx_lm.models.cache import LRUPromptCache
+
+    client = MLXXavierCache(contract(), {"native_scale_in": True})
+    # The first two entries fit together, so only prefix pruning can
+    # remove the first. The unrelated third entry exceeds the byte budget.
+    lru = LRUPromptCache(max_size=4, max_bytes=3)
+    for tokens in ([1], [1, 2], [3, 4]):
+        layer = SimpleNamespace(nbytes=len(tokens), is_trimmable=lambda: True)
+        lru.insert_cache("model", tokens, client.track_prefix([layer], tokens, None))
+        assert list(client._resident) == [(len(tokens), tuple(client.keys(tokens)))]
+
+
+@metal
+@pytest.mark.asyncio
+async def test_native_replica_handoff_preserves_resident_segments(monkeypatch):
+    import mlx.core as mx
+
+    from ..core import MLXBatchModel, MLXModel
+
+    monkeypatch.setattr(MLXBatchModel, "_batch_generators", {})
+    monkeypatch.setattr(MLXBatchModel, "_lock", None)
+    c = contract()
+    pool = await xo.create_actor_pool("127.0.0.1", n_process=0)
+    async with pool:
+        ref = await xo.create_actor(
+            XavierReplicaCacheActor,
+            2 * c.num_layers * c.layer_nbytes,
+            address=pool.external_address,
+            uid="mlx-replica-cache",
+        )
+        donor = object.__new__(MLXModel)
+        donor._xavier_config = None
+        donor._n_worker = 1
+        donor.set_xavier_config(
+            dict(
+                native_scale_in=True,
+                cpu_prefix_cache=dict(address=ref.address, uid=ref.uid),
+            )
+        )
+        donor.enable_engine_load_reporting()
+        donor._xavier = cache = MLXXavierCache(c, donor._xavier_config)
+        tokenizer = SimpleNamespace(eos_token_ids=[], decode=lambda *a, **kw: "token")
+        native = model()
+        donor._batch_model = batch = MLXBatchModel(
+            native, tokenizer, prompt_cache_size=1, xavier=cache
+        )
+        prefix = list(range(69))
+        try:
+            # The second segment evicts the first from the local LRU. The
+            # ordinary publication also has a different partial page.
+            for salt in ("old", "current"):
+                await batch.generate(
+                    "",
+                    max_tokens=2,
+                    prompt_token_ids=prefix + [1, 2, 3],
+                    prompt_cache_prefix_len=len(prefix),
+                    cache_salt=salt,
+                )
+            local, _, count = batch._fetch_prompt_cache(prefix + [4], "current")
+            assert count == len(prefix)
+            expected = cache.encode(local, prefix)
+            keys = cache.keys(prefix, "current")
+            assert await ref.contains(c.fingerprint, keys) == [True, False]
+            # A competing drain pins the other slot. A failed attempt must
+            # leave the local cache intact for serving and retry.
+            other = await ref.begin_scale_in()
+            other_keys = cache.keys(prefix + [1, 2], "current")
+            assert await ref.prepare_scale_in(c.fingerprint, other_keys, other)
+            lease = await ref.begin_scale_in()
+            with pytest.raises(RuntimeError, match="capacity"):
+                await donor.preserve_replica_prefix_cache(lease)
+            await ref.release_scale_in(lease)
+            await ref.release_scale_in(other)
+            assert batch._fetch_prompt_cache(prefix + [4], "current")[2] == count
+            lease = await ref.begin_scale_in()
+            cache._encode_range = Mock(wraps=cache._encode_range)
+            await donor.preserve_replica_prefix_cache(lease)
+            assert cache._encode_range.call_count == 1
+            assert cache._encode_range.call_args.args[1:] == (69, 64)
+            assert await ref.get(c.fingerprint, keys) == expected
+            assert not any(
+                await ref.put(c.fingerprint, cache.keys(prefix, "old"), expected)
+            )
+            survivor = MLXXavierCache(c, donor._xavier_config)
+            await ref.release_scale_in(lease)
+            restored, reused = await survivor.fetch(
+                prefix + [7, 8, 9], cache_salt="current", prefix_len=count
+            )
+            assert reused == count
+            # The survivor's suffix must not evict the shared partial page
+            # when the deployment budget fits just the retained prefix.
+            mx.eval(native(mx.array([[7, 8]]), cache=restored))
+            await survivor.publish(restored, prefix + [7, 8], reused, "current")
+            new = MLXXavierCache(c, donor._xavier_config)
+            for salt, reused in (("old", 0), ("current", count)):
+                _, actual = await new.fetch(
+                    prefix + [10, 11], cache_salt=salt, prefix_len=count
+                )
+                assert actual == reused
+        finally:
+            tasks = [g["task"] for g in batch._batch_generators.values() if g["task"]]
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
 
 
 @metal
@@ -381,7 +562,10 @@ async def test_history_append_keeps_native_offset_when_import_counter_fails():
     mx.eval(m(mx.array(tokens[:128])[None], cache=cache))
     p = MLXXavierCache(c, dict(role="prefill", prefix_cache=dict(shared_prefix=True)))
     page = p.encode(cache, tokens[:128], start=64)
-    prefix = p.decode(p.encode(cache, tokens[:64]), 64)
+    prefix = make_prompt_cache(m)
+    for entry, source in zip(prefix, cache):
+        entry.update_and_fetch(source.keys[:, :, :64], source.values[:, :, :64])
+        assert entry.keys.shape[2] > entry.offset
     p._history.initialize = AsyncMock()
     p._history._capacity_pages = 4
     p._history._call = AsyncMock(
@@ -393,7 +577,7 @@ async def test_history_append_keeps_native_offset_when_import_counter_fails():
     for expected, actual in zip(cache, restored):
         assert all(
             bool(mx.array_equal(a[:, :, :128], b))
-            for a, b in zip(expected.state, actual.state)
+            for a, b in zip(_kv_tensors(expected), _kv_tensors(actual))
         )
 
 
@@ -404,6 +588,7 @@ def test_vision_model_rejects_xavier_before_loading(role):
     family = SimpleNamespace(
         model_specs=[SimpleNamespace(quantization="bf16", model_revision=None)],
         model_ability=["chat", "vision"],
+        has_architecture=lambda _: False,
     )
     with pytest.raises(ValueError, match="does not support vision"):
         MLXVisionModel(
@@ -412,7 +597,10 @@ def test_vision_model_rejects_xavier_before_loading(role):
             "unused",
             {"_xavier_cache_config": dict(address="address", uid="cache", role=role)},
         )
-    assert MLXVisionModel("vision-rep0", family, "unused", {})._xavier_config is None
+    vision = MLXVisionModel("vision-rep0", family, "unused", {})
+    with pytest.raises(ValueError, match="native Xavier text"):
+        vision.set_xavier_config(dict(native_scale_in=True, cpu_prefix_cache={}))
+    assert vision._xavier_config is None
 
 
 @metal
@@ -466,7 +654,7 @@ async def test_host_prefill_full_kv_and_first_token(
     assert first_token == expected_token and count == length
     actual = client.decode(pages, length)
     for expected, value in zip(expected_cache, actual):
-        for a, b in zip(expected.state, value.state):
+        for a, b in zip(_kv_tensors(expected), _kv_tensors(value)):
             assert mx.all(a[:, :, :length] == b).item()
     source_ref.release.assert_awaited_once_with(1)
 
@@ -678,23 +866,28 @@ async def test_pd_metadata_is_checked_before_reading():
 
 
 @pytest.mark.asyncio
-async def test_decode_claims_before_returning_lazy_stream():
+@pytest.mark.parametrize("role", ["decode", None])
+async def test_xavier_fetches_before_returning_lazy_stream(role):
     from ..core import MLXModel
 
     wrapper = object.__new__(MLXModel)
     wrapper._model = object()
     wrapper._tokenizer = SimpleNamespace(encode=lambda prompt: [1, 2, 3])
-    wrapper._xavier = SimpleNamespace(
-        role="decode", fetch=AsyncMock(return_value=([], 2))
-    )
+    wrapper._xavier = SimpleNamespace(role=role, fetch=AsyncMock(return_value=([], 2)))
     wrapper._model_generation_config = {}
     wrapper.model_uid = "mlx"
     wrapper._batch_model = SimpleNamespace(generate_stream=AsyncMock())
-    transfer = {"do_remote_prefill": True}
-    stream = await wrapper.async_generate(
-        "prompt", {"stream": True, "max_tokens": 2, "_pd_kv_transfer_params": transfer}
+    transfer = {"do_remote_prefill": True} if role else None
+    config = {"stream": True, "max_tokens": 2, "_pd_kv_transfer_params": transfer}
+    if not role:
+        config.update(prompt_cache_prefix_len=2, cache_salt="tenant")
+    stream = await wrapper.async_generate("prompt", config)
+    wrapper._xavier.fetch.assert_awaited_once_with(
+        [1, 2, 3],
+        transfer,
+        cache_salt=None if role else "tenant",
+        prefix_len=None if role else 2,
     )
-    wrapper._xavier.fetch.assert_awaited_once_with([1, 2, 3], transfer)
     wrapper._batch_model.generate_stream.assert_not_called()
     await stream.aclose()
 
@@ -730,7 +923,9 @@ async def test_decode_passes_prepared_cache_and_tokens_to_batch_stream():
         2,
         3,
     ]
-    wrapper._xavier.fetch.assert_awaited_once_with([1, 2, 3], transfer)
+    wrapper._xavier.fetch.assert_awaited_once_with(
+        [1, 2, 3], transfer, cache_salt=None, prefix_len=None
+    )
 
 
 @pytest.mark.asyncio
@@ -1036,7 +1231,7 @@ def test_supported_architectures_use_actual_kv_geometry(tmp_path, model_type):
     assert all(
         bool(mx.array_equal(a, b))
         for old, new in zip(cache, restored)
-        for a, b in zip(old.state, new.state)
+        for a, b in zip(_kv_tensors(old), _kv_tensors(new))
     )
 
 
@@ -1059,7 +1254,7 @@ def test_real_metal_canonical_roundtrip(length):
         assert all(
             bool(mx.array_equal(a, b))
             for old, new in zip(cache, restored)
-            for a, b in zip(old.state, new.state)
+            for a, b in zip(_kv_tensors(old), _kv_tensors(new))
         )
         cache[0].keys = cache[0].keys.astype(mx.bfloat16)
         with pytest.raises(ValueError, match="dtype"):
@@ -1096,7 +1291,7 @@ async def test_real_pd_import_skips_prefill_and_matches_logits():
         assert all(
             bool(mx.array_equal(a[:, :, :reused], b))
             for native, restored in zip(native_cache, cache)
-            for a, b in zip(native.state, restored.state)
+            for a, b in zip(_kv_tensors(native), _kv_tensors(restored))
         )
         # D evaluates exactly one prompt token against imported cache state.
         actual = m(mx.array(tokens[reused:])[None], cache=cache)[:, -1]
@@ -1351,7 +1546,7 @@ async def test_host_pd_imports_real_metal_prefix_and_records_transfer(
         assert all(
             bool(mx.array_equal(a[:, :, :reused], b))
             for old, new in zip(native, restored)
-            for a, b in zip(old.state, new.state)
+            for a, b in zip(_kv_tensors(old), _kv_tensors(new))
         )
     actual = m(mx.array(tokens[-1:])[None], cache=restored)
     expected = m(mx.array(tokens)[None], cache=make_prompt_cache(m))[:, -1:]
@@ -1478,15 +1673,16 @@ def test_bf16_pages_preserve_bits_and_clear_padding(length):
         # Include BF16 bit patterns that would lose data if interpreted as FP16.
         bits = np.arange(c.num_kv_heads * length * c.head_dim, dtype=np.uint16)
         bits = (bits % 256 + 16000).reshape(1, c.num_kv_heads, length, c.head_dim)
-        entry.state = tuple(
-            mx.array(bits + layer + kind).view(mx.bfloat16) for kind in (0, 1)
+        entry.update_and_fetch(
+            mx.array(bits + layer).view(mx.bfloat16),
+            mx.array(bits + layer + 1).view(mx.bfloat16),
         )
         cache.append(entry)
     client = MLXXavierCache(c, {})
     pages = client.encode(cache, list(range(length)))
     restored = client.decode(pages, length)
     for old, new in zip(cache, restored):
-        for expected, actual in zip(old.state, new.state):
+        for expected, actual in zip(_kv_tensors(old), _kv_tensors(new)):
             assert actual.dtype == mx.bfloat16
             assert bool(
                 mx.array_equal(expected.view(mx.uint16), actual.view(mx.uint16))
@@ -1667,7 +1863,7 @@ async def test_trt_metal_bf16_host_handoff_round_trip(monkeypatch, trt_prefill, 
         )
         assert source.get_stats()["active_bytes"] == 0
     for old, new in zip(native, restored):
-        for expected, actual in zip(old.state, new.state):
+        for expected, actual in zip(_kv_tensors(old), _kv_tensors(new)):
             assert bool(
                 mx.array_equal(
                     expected[:, :, : length - 1].view(mx.uint16), actual.view(mx.uint16)
@@ -1817,3 +2013,65 @@ async def test_lifecycle_binds_mlx_native_prefix_under_pressure(length):
         await actor.get(c.fingerprint, incoming_keys)
         await actor.put(c.fingerprint, other_keys, [page])
         assert (await client.fetch(tokens, cache_salt="tenant"))[1] < length - 1
+
+
+@metal
+@pytest.mark.asyncio
+async def test_local_cached_remainder_bypasses_long_queue_only_in_its_scope(
+    monkeypatch,
+):
+    from ..core import MLXBatchModel, MLXModel
+
+    class Tokenizer:
+        eos_token_ids = []
+
+        def encode(self, text):
+            return list(text.encode())
+
+        def decode(self, tokens, **kwargs):
+            return "".join(f"<{t}>" for t in tokens)
+
+    monkeypatch.setattr(MLXBatchModel, "_batch_generators", {})
+    monkeypatch.setattr(MLXBatchModel, "_lock", None)
+    adapter = object.__new__(MLXModel)
+    adapter.model_uid = "tiny"
+    adapter._model = model()
+    adapter._tokenizer = Tokenizer()
+    adapter._model_generation_config = {}
+    batch = adapter._batch_model = MLXBatchModel(
+        adapter._model, adapter._tokenizer, prompt_cache_size=4
+    )
+    adapter._init_prefill({"prefill_admission": {"long_tokens": 64, "max_long": 1}})
+    prompt = "a" * 128 + "b" * 12
+    config = dict(
+        max_tokens=4, prompt_cache_prefix_len=128, temperature=0, cache_salt="a"
+    )
+    other = None
+    try:
+        cold = await adapter.async_generate(prompt, dict(config))
+        assert cold["usage"]["prompt_tokens_details"]["cached_tokens"] == 0
+        async with adapter._admit_prefill("busy", 200, "c"):
+            other = asyncio.create_task(
+                adapter.async_generate(prompt, dict(config, cache_salt="b"))
+            )
+            async with asyncio.timeout(2):
+                while not adapter.prefill_metrics()["waiting_long_prefills"]:
+                    await asyncio.sleep(0)
+            assert adapter.prefill_metrics()["waiting_long_prefills"] == 1
+            stream = await adapter.async_generate(prompt, dict(config, stream=True))
+            async with asyncio.timeout(5):
+                chunks = [chunk async for chunk in stream]
+            assert chunks[-1]["usage"]["prompt_tokens_details"]["cached_tokens"] == 128
+            assert not other.done()
+            assert cold["choices"][0]["text"] == "".join(
+                chunk["choices"][0]["text"] for chunk in chunks
+            )
+        assert (await other)["usage"]["prompt_tokens_details"]["cached_tokens"] == 0
+        assert adapter.prefill_metrics()["pending_prefill_tokens"] == 0
+    finally:
+        tasks = [g["task"] for g in batch._batch_generators.values() if g["task"]]
+        if other is not None:
+            tasks.append(other)
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)

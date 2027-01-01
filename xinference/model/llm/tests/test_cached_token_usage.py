@@ -128,7 +128,7 @@ def model_factory(engine, monkeypatch):
             model._model = model._tokenizer = object()
 
             async def generate(*args, **kwargs):
-                return "hello world", _usage(cached_tokens)
+                return "hello world", _usage(cached_tokens), "stop"
 
             async def generate_stream(*args, **kwargs):
                 for text, finished in [("hello world", False), ("", True)]:

@@ -183,11 +183,13 @@ For web UI users, when opening the web UI, you will first be directed to the log
 
 Api-Key
 -------
+API keys are limited to model queries and inference. To launch, stop or register models, sign in with an account that has the required permissions.
+
 For command line users, just add ``--api-key`` or ``-ak`` option in the command you want to use.
 
 .. code-block:: bash
 
-   xinference launch <other options> --api-key <your_api_key>
+   xinference list --api-key <your_api_key>
 
 
 For python SDK users, pass the ``api_key`` parameter when initializing the client, just like the ``OPENAI`` Python client.

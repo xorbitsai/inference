@@ -523,6 +523,82 @@ While a drain has not finished, its model UID stays reserved even if the model
 went offline. A launch with that UID is rejected and Autostart waits. Retry the
 deletion with the same ``drain_id`` to finish cleanup and release the UID.
 
+Long prompt admission (vLLM)
+============================
+
+The ``long_tokens`` threshold applies to estimated uncached input. A 40,000-token input with 36,000 cached tokens needs 4,000 tokens of prefill. Ordinary vLLM replicas adjust long prefill admission using scheduler backlog, KV cache use and short prompt latency.
+
+For text requests, admission checks GPU cache events on vLLM 0.34 or later with one data-parallel rank and no custom ``kv_events_config``. Xavier can also report published GPU prefixes or available snapshots. Only matching ``cache_salt`` scopes share prefixes. Unconfirmed tokens count as uncached. The obsolete ``prefix_ttl_seconds`` setting is ignored. Multimodal estimates exclude extra image and video tokens.
+
+For long multimodal prompts with verified cache estimates, set ``XINFERENCE_MM_PREFILL_ADMISSION=1`` and specify positive integers under ``prefill_admission``. These optional budgets are disabled by default. Each replica admits hot requests in FIFO order against ``mm_hot_inflight_tokens``. During contention with hot requests, ``mm_inflight_tokens`` sets a soft limit on combined work when admitting additional cold requests. It also supplies the default hot budget. Cold requests can still progress as they age. Set ``mm_replay_tokens`` to estimate replay per hit, capped at the number of cached tokens.
+
+vLLM’s native scheduler handles batching and prefill chunking. Xinference releases the full reservation when the engine returns the first output token or the request ends, whichever comes first.
+
+Set ``mm_hot_wait_ms`` to a positive integer to give hot requests a shared deadline for yielding to cold requests and waiting for budget. It runs in milliseconds from the start of admission. After expiry, requests may temporarily exceed the budget but still count against it. Cache rechecks and event loop delays can add time. The queue timeout still applies.
+
+``mm_hot_overflow_tokens`` is off by default and requires a budget set with ``mm_hot_inflight_tokens`` or ``mm_inflight_tokens``.
+
+Set ``mm_hot_overflow_tokens`` to a positive integer to cap the extra in-flight tokens available to hot requests after ``mm_hot_wait_ms`` expires. Requests that do not fit wait in FIFO order until capacity frees up or the queue times out. A single oversized request at the head can proceed when no hot work is in flight.
+
+Multimodal admission also offers two independent CPU optimizations. Both are off by default.
+
+Set ``mm_share_preflight=1`` to share an in-progress token count across concurrent DeepSeek-V4.1 requests on one replica. Each request must contain one user message with plain text and one inline image. Messages and settings must match exactly, including a nonempty ``cache_salt``. Tools, LoRA and custom templates disable sharing.
+
+With ``mm_reuse_token_ids=1``, admission can reuse text token IDs from the same request’s preflight if the rendered prompt, tokenizer and options still match. This skips a tokenization pass when estimating work. vLLM still receives the original prompt.
+
+Set ``max_long`` to cap active long prefills. It is unset by default. If ``request_limits`` or replica concurrency limits the replica to N requests (N ≥ 2), at most ``N - 1`` long prefills can run or wait in total. This reserves one slot for short prompts. Additional long requests are rejected immediately. With N = 1, a single long request can run.
+
+Short prompts bypass the queue. Set ``prefill_admission`` to ``false`` to disable admission and ``XINFERENCE_PREFILL_ROUTING=0`` on the Supervisor to disable load routing. The example overrides the batch budget.
+
+.. code-block:: json
+
+    {
+      "enable_chunked_prefill": true,
+      "max_num_batched_tokens": 8192,
+      "long_prefill_token_threshold": 2048,
+      "prefill_admission": {
+        "long_tokens": 16384,
+        "kv_high_percent": 90,
+        "queue_capacity": 64,
+        "timeout_ms": 30000
+      }
+    }
+
+Each replica tracks admission timeouts in ``xinference:vllm_long_prefill_queue_timeouts``. ``xinference:vllm_long_prefill_reclassified_short`` counts requests admitted as long whose uncached input fell below ``long_tokens`` after vLLM reported a cache hit.
+
+With prefill admission enabled and exactly two routable vLLM replicas,
+Xinference routes around very large prefills by default. While one replica
+processes an estimated 524,288 or more uncached tokens, the Supervisor can send
+unbound requests to the other replica. It respects session affinity, prefix
+reservations and known cache advantages.
+
+Overload protection always applies. Each fresh load sample allows at most two
+extra requests. Stale data, a backlog, high KV cache usage, slow short requests
+or insufficient capacity stop redirection.
+
+An eligible cold, text-only chat waiting for admission can switch replicas once
+before engine submission. The destination checks capacity again and uses the
+original admission deadline. If the check fails, the request keeps its place in
+the local queue. Keep worker clocks synchronized.
+
+Initial redirection and reselection are both on by default. Set
+``XINFERENCE_XL_PREFILL_RESELECT=0`` to disable only reselection while waiting
+for admission. Set ``XINFERENCE_XL_PREFILL_ROUTING=0`` to disable both options.
+Apply the same settings to the API, Supervisor and workers before startup.
+Setting ``XINFERENCE_PREFILL_ROUTING=0`` on the Supervisor also disables both
+options.
+
+Long prompt admission (SGLang, TRT-LLM, MLX)
+============================================
+
+Ordinary text replicas enable ``prefill_admission`` by default. They gradually admit more uncached tokens as work progresses. Short prompts bypass the queue. MLX checks for reusable prefixes before admitting batch and serial requests. SGLang and TRT-LLM initially count the full input and correct the cost when the engine reports cache hits. Non-streaming requests on these two engines hold their slot until completion. Separate prefill and decode replicas are excluded.
+
+With MLX continuous batching, at most ``batch_size - 1`` long prefills can run or wait at once. This reserves a slot for short requests when ``batch_size`` is at least 2. With ``batch_size`` set to 1, one long prefill can run. Further long requests receive HTTP 429 immediately, even if ``queue_capacity`` has room.
+
+SGLang uses native queue depth only when replica load reporting is active. SGLang and TRT-LLM apply native request priority after admission. Even high-priority requests can time out in the admission queue.
+
+These engines share the ``xinference:vllm_*`` gauges. Filter by ``engine`` and ``engine_index="replica"``. Track pending tokens with ``pending_prefill_tokens``, waiting requests with ``waiting_long_prefills`` and admission timeouts with ``long_prefill_queue_timeouts``. ``long_prefill_engine_queue_*`` stays at zero because these engines do not report native queue times.
+
 GPU Allocation Strategy
 =======================
 
@@ -634,6 +710,8 @@ Reconfigure and upgrade running models
 
 GPU weight retention defaults to automatic selection: supported model environments and configurations enable it; unsupported configurations start normally. Omit ``enable_weight_cache`` or pass ``None`` for automatic selection, set ``True`` to require retention, or ``False`` to disable it. In the deployment dialog, **Keep GPU weights for reload** offers **Auto**, **Enabled** and **Disabled**. Retention requires vLLM 0.31.0+ or SGLang 0.5.21+, Linux with CUDA or ROCm, one Worker per replica, and fixed tensor parallelism within each replica. Multiple replicas and scale-out are supported; each replica retains its own weights independently.
 
+When a model process crashes, the Worker can reuse the replica's retained weights on the same GPUs if the cache is healthy and the restart budget allows it. Recovery rebuilds the KV cache and interrupts in-flight requests. Terminating the replica or exhausting its restart budget releases the retained weights. If the Worker cannot confirm that the old processes have exited, it keeps the affected GPUs reserved and retries cleanup. After a Worker handoff, the new Worker continues cleanup.
+
 Checkpoints declaring ``quantization_method="compressed-tensors"`` use native weight loading when vLLM's compressed-tensors loader does not support preprocessed IPC weights. Automatic retention skips this configuration; explicitly enabling retention rejects launch.
 
 .. figure:: /_static/keep_weight_for_reload.png
@@ -657,9 +735,17 @@ Checkpoints declaring ``quantization_method="compressed-tensors"`` use native we
 
    Open Reconfigure / upgrade model from the model's detail view.
 
-With retained weights enabled, Xinference prepares a replacement model process while the current engine keeps serving. The replacement shares compatible cached weights and builds its own KV cache and CUDA graphs. New requests switch only after loading and a health check succeed; existing requests, including streams, finish on their original engine. Failed preparation leaves the current engine serving. The model UID and GPU reservation stay the same. Terminating the model releases its processes and cached weights.
+With SGLang weight retention enabled, Xinference prepares a replacement model process while the current engine keeps serving. The replacement shares compatible cached weights and builds its own CUDA graphs. New requests switch only after loading and a health check succeed; existing requests, including streams, finish on their original engine. Failed preparation leaves the current engine serving. The model UID and GPU reservation stay the same. Terminating the model releases its processes and cached weights.
+
+On Linux with NVIDIA GPUs, SGLang 0.5.23 automatically shares the GPU KV pool for retained full-attention Qwen2, Qwen3 and Llama text models with FP16 or BF16 KV. This uses the Python radix tree, supports fixed TP/PP and Xavier HiCache, and requires matching SGLang, PyTorch and KV protocol versions. Each engine still needs its own CUDA graphs and HiCache host memory. The upgrade fails if half the available pool cannot hold one maximum-length request (``max_req_len``) plus one extra KV page. If the pool is too small even when idle, relaunch the model with a smaller ``context_length`` or a larger KV pool. During the switch, SGLang may pause and recompute concurrent long requests. You can change ``max_running_requests``, ``max_prefill_tokens``, ``chunked_prefill_size``, ``schedule_conservativeness``.
+
+SGLang 0.5.23 can also hand off DeepSeek V2/V3 MLA, GLM-5.3 DSA and DeepSeek V4.1 Flash compressed KV. Keep TP, PP and the layer split unchanged. SGLang requires PP = 1 for V4.1. Each engine needs its own request state and enough sliding-window pages. Under memory pressure, the new engine can retain evicted prefix pages as reclaimable cache when the pool has no separate sliding-window allocator.
+
+When DeepSeek V4.1 Flash shares KV, changing ``max_running_requests`` or ``chunked_prefill_size`` requires a new deployment because these settings determine the cache layout.
 
 For multiple replicas, reload validates the patch on every replica before changing any engine, then updates replicas one at a time. Status includes ``replicas``, ``completed_replicas`` and ``replica_count``. A failure stops the rollout: later replicas are ``skipped``, successful replicas keep their new settings, and the failed replica reports whether its previous engine was ``restored``. ``partial=true`` indicates that only some replicas completed; retry reload to finish the rollout. The Web UI shows per-replica progress and partial failures. Adding or removing replicas during reload returns HTTP 409; terminating the whole model can cancel the operation.
+
+Before switching the first replica, Xinference checks the target Python environment for every replica that needs a new engine. It also checks available GPU memory unless the replica must wait for another engine to retire or cannot confirm that its own previous engine has retired. In those cases, the Worker checks memory at launch after the wait. If preflight fails, all replicas keep their original engines and the reload status omits ``restored``. Upgrade any Worker that lacks preflight support before retrying. Preflight reserves no GPU memory. Each Worker checks both the environment and memory at launch, so a rollout can still stop after some replicas have switched.
 
 Before a replacement starts, reload waits for earlier engines to retire only if they share GPU allocations on the same Worker or an engine process. Replicas on independent Workers or disjoint known GPUs can update while earlier requests finish. If placement is unknown, this wait is limited to 300 seconds; expiry returns a partial error that can be retried, while existing requests and cleanup continue. Required retirement-wait support is checked before any replica changes; restart models without that support.
 
@@ -669,17 +755,17 @@ If an unexpected Supervisor restart loses reload state, actor reports cannot pro
 
 For an unconfirmed result, **Reapply displayed settings** in the Web UI submits the values currently shown, even if unchanged. Blank or mixed fields are omitted until you set a value.
 
-``POST /v1/models/{model_uid}/reload`` accepts a partial ``model_config`` object and optional ``python_executable`` and ``drain_timeout`` fields. It returns HTTP 202 with an ``operation_id``. Poll ``GET /v1/models/{model_uid}/reload`` until ``status`` is ``ready`` or ``error``. On error, ``restored=true`` means the previous engine is serving. Query ``GET /v1/models/{model_uid}/reload/config`` for supported parameters, current values, engine version and Python executable. Invalid patches return HTTP 400; a reload already in progress returns HTTP 409. ``drain_timeout`` controls the wait for parser-only updates (default 300 seconds, maximum 3600); engine replacements never force existing requests to stop.
+``POST /v1/models/{model_uid}/reload`` accepts a partial ``model_config`` object and optional ``python_executable`` and ``drain_timeout`` fields. It returns HTTP 202 with an ``operation_id``. Poll ``GET /v1/models/{model_uid}/reload`` until ``status`` is ``ready`` or ``error``. On error, ``restored=true`` means the previous engine is serving. Query ``GET /v1/models/{model_uid}/reload/config`` for supported parameters, current values, engine version and Python executable. Invalid patches return HTTP 400; a reload already in progress returns HTTP 409. ``drain_timeout`` limits how long parser-only updates wait for existing requests to finish (default 300 seconds, maximum 3600). After a successful switch, existing requests finish on the original engine.
 
-Both engines need runtime memory during the switch: shared weights do not share KV cache or CUDA graphs. Reserve enough GPU memory for both engines. Before starting a replacement, Xinference checks free memory while preserving the current engine's configured budget, and rejects insufficient memory or unavailable driver process accounting. Both Xinference environments, and the version that originally launched the model, must support seamless model replacement.
+When SGLang shares only weights, reserve GPU memory for both KV caches and both sets of CUDA graphs. Before starting a replacement, Xinference checks free memory while preserving the current engine's configured budget, and rejects insufficient memory or unavailable driver process accounting. Both Xinference environments, and the version that originally launched the model, must support seamless model replacement.
 
-Insufficient memory never triggers an in-place rebuild. Even models launched with the default 0.9 memory fraction need enough spare memory for replacement; otherwise reload fails while inference continues on the current engine.
+In this two-engine mode, insufficient memory never triggers an in-place rebuild. Even models launched with the default 0.9 memory fraction need enough spare memory for replacement; otherwise reload fails while inference continues on the current engine.
 
 For consecutive upgrades, ``drain_timeout`` also bounds waiting for previous engine retirement. A timeout leaves current requests running; a later upgrade retries failed retirement.
 
 When authentication is enabled, selecting ``python_executable`` requires administrator access. The current interpreter path is only included in reload metadata for administrators.
 
-To change the model environment, set ``python_executable`` to an installed absolute Python path on the Worker machine. The target must already contain Xinference and the model engine; packages are not installed by reload. Compatible engine and PyTorch versions reuse the retained weights. Different versions use a separate weight cache and need additional GPU memory; upstream compatibility checks remain enabled. In the Web UI, use **Reconfigure / upgrade model** in the running model's detail view.
+To change the model environment, set ``python_executable`` to an installed absolute Python path on the Worker machine. The target must already contain Xinference and the model engine; packages are not installed by reload. Compatible engine and PyTorch versions reuse the retained weights. When SGLang shares only weights, different versions use a separate weight cache and need additional GPU memory. Upstream compatibility checks remain enabled. With vLLM, Xinference rejects version mismatches before stopping the current engine. In the Web UI, use **Reconfigure / upgrade model** in the running model's detail view.
 
 .. code-block:: python
 
@@ -695,17 +781,25 @@ To change the model environment, set ``python_executable`` to an installed absol
     xinference reload --model-uid my-model \
       --python-executable /opt/xinference-new/bin/python
 
-vLLM supports changing ``max_num_seqs``, ``max_num_batched_tokens``, ``max_model_len``, ``gpu_memory_utilization`` and ``enforce_eager``.
+vLLM in-place upgrades always reuse a shared GPU KV pool. At launch, vLLM selects a common block count across TP/PP ranks. Xinference allocates the corresponding bytes for each rank. vLLM keeps its default CUDA Graph and scheduling behavior unless you set ``enforce_eager`` or ``async_scheduling`` at launch. Upgrading a Worker cannot add a pool to a running model. Relaunch that model once on a supported configuration. To set an upper limit per GPU, set ``kv_cache_memory_bytes`` to a positive multiple of 1024. Without a shared pool, the upgrade fails and the current engine keeps serving. Engine replacement requires retained weights, Linux, NVIDIA GPUs, vLLM 0.34.0, 0.35.0 or 0.36.0 and a text model with full attention, full and sliding-window attention, dense DeepSeek V2/V3 MLA, or full attention with aligned Gated DeltaNet checkpoints. For Qwen3.5, use ``language_model_only=True``. For sparse MLA, DeepSeek-V4.1-Flash and GLM-5.3 can reuse complete prefixes with their index keys on compatible GPUs. Keep the default KV data type. vLLM rebuilds request-local state. Unaligned recurrent states remain unsupported. Use one Worker per replica. The native launcher requires TP × PP distinct visible CUDA devices. The old and new engines share these devices. Keep TP, PP, the model and the PyTorch and vLLM versions unchanged. Both environments must support the same Xinference KV handoff protocol. The Xinference package versions may differ. To keep CUDA Graph or asynchronous scheduling across an upgrade, the target Xinference build must support that mode with shared KV, even when the handoff protocol matches. Both Xinference builds must also support the model's KV layout, including any mix of full and sliding-window attention. Shared KV workers ignore ``VLLM_ENABLE_STARTUP_PLAN`` so each launch respects its current memory budget. With the ``binary`` cache format, compatible shared-KV engines can reuse compiled code across upgrades. With ``unpacked``, each generation uses a separate cache directory. Only batch limits (``max_num_seqs``, ``max_num_batched_tokens``) and supported parser settings can change. For attention models with TP or PP greater than one, upgrades also preserve Xavier CPU snapshots, including those stored in LMCache. P/D, direct GPU transfers, autoscaling, adapters, speculative decoding and custom KV connectors are unsupported.
 
-For reasoning-capable models, both engines also accept ``reasoning_content`` through the same reload API. This changes only the Xinference reasoning parser and leaves the engine and GPU weights intact. It works without ``enable_weight_cache`` or the minimum engine versions required for weight retention. Existing requests, including streams, finish before the new setting is applied; new requests wait until the parser change is applied. The ``hot_parameters`` field in reload metadata lists these settings; ``enabled`` still indicates launch-time weight retention. Hot updates also require one Worker per replica and are applied sequentially across replicas. ``weights_reused`` is true only when an engine rebuild uses retained weights.
+Xinference ignores the retired ``enable_kv_cache_handoff`` setting, even when a saved launch configuration sets it to ``false``. Supported vLLM launches use the shared KV pool automatically. Setting ``enable_weight_cache=False`` at launch disables weight retention, the shared pool and in-place engine replacement.
 
-For vLLM vision models launched with weight retention, ``limit_mm_per_prompt`` can change a positive image count to another positive count, for example ``{"image": 8}``. Unspecified modality limits are preserved in the engine, recovery and automatic-startup configuration. The engine is rebuilt to apply multimodal memory profiling and cache budgets while reusing the retained weights. Setting the image count to zero or enabling images from an initially disabled encoder is rejected; limits for other modalities cannot change through this operation.
+New requests switch to the warmed engine while active requests finish on the original engine. Both engines share complete prefixes read-only and write to separate blocks. Reserve extra GPU memory for the second runtime and enough idle KV blocks for two full context windows plus scheduler headroom. If capacity or compatibility checks fail, the original engine keeps serving. The GPU driver must report per-process memory usage on every serving GPU. At startup, vLLM requires the running engine’s private memory and the new engine’s startup allocations to fit outside the fraction set by ``gpu_memory_utilization``. Shared weights and KV blocks count only once. If needed, lower this fraction at launch. It cannot be changed during handoff.
 
-SGLang supports changing ``max_running_requests``, ``max_prefill_tokens``, ``context_length``, ``chunked_prefill_size``, ``mem_fraction_static``, ``disable_cuda_graph``, ``cuda_graph_max_bs_decode``, ``cuda_graph_max_bs_prefill`` and ``schedule_conservativeness``.
+If the original vLLM engine cannot synchronize all KV ranks during handoff, it shuts down to protect the cache. This interrupts active requests and reload reports ``restored=false``.
+
+At launch, keep the planned KV memory free on each GPU until allocation completes. If another process claims that memory after profiling, the launch can fail. Free the memory and retry.
+
+After a successful reload, ``kv_cache_ranks`` reports the number of participating ranks. ``kv_cache_reused_blocks`` counts only complete prefix blocks imported when new requests switch to the new engine. The new engine may recover more blocks when the old engine shuts down. These blocks do not change the count.
+
+For reasoning-capable models, both engines also accept ``reasoning_content`` through the same reload API. This changes only the Xinference reasoning parser and leaves the engine and GPU weights intact. It works without ``enable_weight_cache`` or the minimum engine versions required for weight retention. Existing requests, including streams, finish before the new setting is applied; new requests wait until the parser change is applied. The ``hot_parameters`` field in reload metadata lists these settings; ``enabled`` indicates whether the engine can be replaced. Hot updates also require one Worker per replica and are applied sequentially across replicas. ``weights_reused`` is true only when an engine rebuild uses retained weights.
+
+When SGLang shares only weights, you can change ``max_running_requests``, ``max_prefill_tokens``, ``context_length``, ``chunked_prefill_size``, ``mem_fraction_static``, ``disable_cuda_graph``, ``cuda_graph_max_bs_decode``, ``cuda_graph_max_bs_prefill`` and ``schedule_conservativeness``.
 
 For SGLang vision models launched with weight retention, ``limit_mm_data_per_request`` accepts a partial image-count patch, for example ``{"image": 8}``. The engine is rebuilt with retained weights so the new tokenizer process applies the limit. Other modality limits are preserved in the engine, recovery and automatic-startup configuration. An initially unlimited or zero image count can become a positive count because this setting only validates request counts; it does not disable the vision encoder. New image limits must be positive integers. Returning to an unlimited or zero image count requires relaunching the model. With an initial zero image count, Xinference skips SGLang's default image warmup.
 
-Parallelism, GPU placement, model path, precision, quantization and weight-layout options cannot change through reload. Pipeline/data parallelism, replicas sharded across Workers, LoRA, speculative decoding, weight offloading and PD deployments are not supported by this integration yet. Quantized models must pass the upstream IPC compatibility checks. For vLLM, multi-GPU caching uses its native multiprocessing executor. In the running-model detail page, choose **Reconfigure / upgrade model** to edit the supported values and follow progress.
+Parallelism, GPU placement, model path, precision, quantization and weight-layout options cannot change through reload. Only KV handoff supports fixed pipeline parallelism. Data parallelism, replicas sharded across Workers, LoRA, speculative decoding, weight offloading and PD deployments are not supported by this integration yet. Quantized models must pass the upstream IPC compatibility checks. For vLLM, multi-GPU caching uses its native multiprocessing executor. In the running-model detail page, choose **Reconfigure / upgrade model** to edit the supported values and follow progress.
 
 .. code-block:: python
 
@@ -715,7 +809,7 @@ Parallelism, GPU placement, model path, precision, quantization and weight-layou
     uid = client.launch_model(
         model_name="qwen2.5-instruct", model_engine="vLLM",
         model_size_in_billions="0_5", model_format="pytorch",
-        quantization="none", n_gpu=1, enable_weight_cache=True,
+        quantization="none", n_gpu=1,
         gpu_memory_utilization=0.4,
     )
     job = client.reload_model(uid, {"max_num_seqs": 32})
@@ -732,12 +826,6 @@ To change reasoning parsing without restarting the engine:
 .. code-block:: python
 
     job = client.reload_model(uid, {"reasoning_content": True})
-
-For a vision model launched with weight retention and a positive image limit:
-
-.. code-block:: python
-
-    job = client.reload_model(uid, {"limit_mm_per_prompt": {"image": 8}})
 
 To change the image count of a SGLang vision model launched with weight retention:
 
@@ -812,3 +900,47 @@ LLM probabilities are normalized over the allowed answer labels, and
 ``diagnostics.label_mass`` reports the total model probability assigned to the
 allowed labels before normalization. Use it with ``argmax_is_label`` to interpret
 cases where the model favored a token outside the allowed answers.
+
+Recent generations
+==================
+
+The Web UI keeps text-to-image and text-to-video tasks that were started from a
+model page after the page is refreshed, or left and reopened. Tasks submitted
+through ``/v1/generation-tasks`` are recorded for any client session, including a
+client identified only by ``X-Generation-Session``; only the direct synchronous
+calls to ``/v1/images/generations`` and ``/v1/video/generations`` keep their
+contract and are not recorded.
+
+Records live in ``<XINFERENCE_HOME>/generations``: a SQLite database plus one
+directory per task for the generated media. They are scoped to the signed-in
+user, or to an anonymous browser profile when authentication is disabled. The
+browser keeps the owner id in IndexedDB and mirrors it to localStorage; when
+IndexedDB is unavailable the localStorage copy is used alone and is not written
+back, so clearing localStorage is enough to lose the link in that case while a
+working IndexedDB keeps it. Finished results expire after 24 hours by default;
+set ``XINFERENCE_GENERATION_TASK_RETENTION_SECONDS`` to change it.
+
+One task per owner, model and type may run at a time. Submitting the same
+``client_request_id`` with the same parameters replays the existing task instead
+of starting another one. A server restart marks tasks that were still running as
+interrupted: inference is not resumed, but their artifacts stay until expiry.
+
+**Stop** uses the engine's request-abort mechanism. It works for text-to-image
+backends that implement abort; no text-to-video backend implements it today, so
+the Stop control is hidden for video tasks and they run to completion. A Stop
+that arrives before the worker registers the request is remembered for
+``XINFERENCE_GENERATION_ABORT_BLOCK_DURATION`` seconds (default 300): the late
+dispatch is rejected, and the task settles ``cancelled`` rather than reporting
+that it cannot be stopped.
+
+The task store also owns those request ids on the public abort API. While a task
+is active, ``POST /v1/models/{model_uid}/requests/{request_id}/abort`` for its
+request id returns HTTP 409 and forwards nothing to the engine, because the
+engine abort would cancel the waiter the task still needs; stop the task with
+``POST /v1/generation-tasks/{task_id}/cancel`` instead. The ownership check is an
+in-memory lookup, so aborting an unrelated model never touches the generation
+history database.
+
+The history is stored on the API server, so a deployment that spreads requests
+over several API processes must route them to the same instance to see one
+consistent list.

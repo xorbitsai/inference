@@ -365,6 +365,13 @@ msgstr ""
 msgid "Api-Key"
 msgstr "Api-Key 인증을 사용하는 방식"
 
+#: ../../source/user_guide/auth_system.rst:186
+msgid ""
+"API keys are limited to model queries and inference. To launch, stop or "
+"register models, sign in with an account that has the required "
+"permissions."
+msgstr "API 키로는 모델 조회와 추론만 할 수 있습니다. 모델을 실행, 중지 또는 등록하려면 필요한 권한이 있는 계정으로 로그인하세요."
+
 #: ../../source/user_guide/auth_system.rst:175
 msgid ""
 "For command line users, just add ``--api-key`` or ``-ak`` option in the "

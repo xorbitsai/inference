@@ -1021,6 +1021,10 @@ msgstr "FunASR 转写模型在未检测到语音时会返回 HTTP 200 和空转�
 msgid "MegaTTS3 voice cloning requires decodable reference audio with samples and detectable sound. Empty, undecodable, or effectively silent ``prompt_speech`` input, and empty ``prompt_latent`` input, return HTTP 400 before inference."
 msgstr "MegaTTS3 声音克隆要求参考音频可解码、包含采样且能检测到声音。空的、无法解码的或近乎无声的 ``prompt_speech`` 输入，以及空的 ``prompt_latent`` 输入，会在推理前返回 HTTP 400。"
 
+#: ../../source/models/model_abilities/audio.rst:52
+msgid "Whisper on Transformers and MLX accepts ``json`` and ``verbose_json``. For ``verbose_json``, omit ``timestamp_granularities[]`` for segment timestamps or send it once with ``segment`` or ``word``. Unsupported formats and invalid ``verbose_json`` timestamp options return HTTP 400 before inference."
+msgstr "Transformers 和 MLX 后端的 Whisper 支持 ``json`` 和 ``verbose_json``。使用 ``verbose_json`` 时，省略 ``timestamp_granularities[]`` 默认返回分段时间戳。也可以只传一次该参数，取值为 ``segment`` 或 ``word``。如果响应格式不受支持，或 ``verbose_json`` 的时间戳选项无效，接口会在推理前返回 HTTP 400。"
+
 #: ../../source/models/model_abilities/audio.rst:1234
 msgid "dots.tts.edit V1.1"
 msgstr "dots.tts.edit V1.1"
@@ -1030,7 +1034,7 @@ msgid ""
 "``dots.tts.edit-v1.1`` uses the upstream ``dots-studio/dots.tts.edit`` "
 "checkpoint from Hugging Face (``main``) or ModelScope (``master``). It "
 "supports English and Mandarin speech at 48 kHz through the PyTorch engine. "
-"Python 3.10--3.12 is required. The inference runtime is bundled in "
+"Python 3.11--3.12 is required. The inference runtime is bundled in "
 "``xinference/thirdparty/dots_tts`` with its upstream license and source "
 "revision. The model virtual environment installs its third-party "
 "dependencies; no upstream Python package or GitHub source archive is needed "
@@ -1038,7 +1042,7 @@ msgid ""
 msgstr ""
 "``dots.tts.edit-v1.1`` 使用 Hugging Face（``main``）或 ModelScope（``master``）上的上游"
 " ``dots-studio/dots.tts.edit`` 检查点，通过 PyTorch 引擎支持 48 kHz 的英语和普通话语音。需要 "
-"Python 3.10--3.12。推理运行代码内置于 "
+"Python 3.11--3.12。推理运行代码内置于 "
 "``xinference/thirdparty/dots_tts``，并附带上游许可证和源码版本信息。模型虚拟环境负责安装第三方依赖，启动时无需安装上游"
 " Python 包或下载 GitHub 源码压缩包。"
 
@@ -1299,3 +1303,103 @@ msgstr ""
 "``stream=True`` 时，请按顺序将各数据块作为同一条音频流处理。PCM 采用小端字节序的有符号 16 位采样，左右声道交错排列。使用 "
 "``ffplay -f s16le -ar 48000 -ch_layout stereo trio.pcm`` 播放 Python "
 "示例生成的音频。在 Web UI 中，选择 PCM 并启用流式输出即可实时播放。"
+
+#: ../../source/models/model_abilities/audio.rst:1376
+msgid "Use Python 3.11 for IndexTTS-2.5. A GPU is strongly recommended. Enable ``use_bf16`` at launch to reduce GPU memory use. Text-based emotion guidance additionally requires ``use_qwen_emo=True``."
+msgstr "运行 IndexTTS-2.5 请使用 Python 3.11。强烈建议使用 GPU。启动时启用 ``use_bf16`` 可减少显存占用。通过文本控制情感还需设置 ``use_qwen_emo=True``。"
+
+#: ../../source/models/model_abilities/audio.rst:165
+msgid ""
+":ref:`GroovaMusic <models_builtin_groovamusic>` (non-commercial academic "
+"research only)"
+msgstr ":ref:`GroovaMusic <models_builtin_groovamusic>` （仅限非商业学术研究）"
+
+#: ../../source/models/model_abilities/audio.rst:772
+msgid "GroovaMusic Usage"
+msgstr "GroovaMusic 使用说明"
+
+#: ../../source/models/model_abilities/audio.rst:776
+msgid ""
+"The `GroovaMusic Academic Research License "
+"<https://github.com/inclusionAI/GroovaMusic/blob/main/LICENSE.txt>`__ "
+"permits only non-commercial academic research. Run these examples in an "
+"isolated environment. Production deployment and services that generate music"
+" or audio for others are prohibited."
+msgstr ""
+"`GroovaMusic Academic Research License "
+"<https://github.com/inclusionAI/GroovaMusic/blob/main/LICENSE.txt>`__ "
+"仅允许非商业学术研究。请在隔离环境中运行以下示例。禁止生产部署，禁止为他人提供音乐或音频生成服务。"
+
+#: ../../source/models/model_abilities/audio.rst:781
+msgid ""
+"Run Producer on Linux with an NVIDIA CUDA GPU. Choose native PyTorch or "
+"SGLang. SGLang requires FlashAttention 2 compatible with PyTorch and CUDA. "
+"On first launch, the worker downloads the weights from `Hugging Face "
+"<https://huggingface.co/inclusionAI/GroovaMusic>`__ at ``main`` and caches a"
+" verified version of the official inference code from "
+"``codeload.github.com``."
+msgstr ""
+"在配备 NVIDIA CUDA GPU 的 Linux 系统上运行 Producer，可选择原生 PyTorch 或 SGLang。SGLang 需要与"
+" PyTorch 和 CUDA 兼容的 FlashAttention 2。首次启动时，工作节点会从 `Hugging Face "
+"<https://huggingface.co/inclusionAI/GroovaMusic>`__ 的 ``main`` 分支下载权重，并从 "
+"``codeload.github.com`` 下载官方推理代码，校验后缓存。"
+
+#: ../../source/models/model_abilities/audio.rst:802
+#, python-brace-format
+msgid ""
+"The ARM64 test on an NVIDIA GB10 used PyTorch ``2.11.0+cu130``, SGLang "
+"``0.5.13.post1``, Transformers ``5.8.1``, ``sglang-kernel==0.4.3`` and "
+"``flash-attn==2.8.3.post1``. Choose a FlashAttention 2 wheel that matches "
+"the worker's CPU and GPU architectures, Python ABI, PyTorch and CUDA. To use"
+" a local wheel, append ``--virtual-env-find-link /root/.xinference/wheels`` "
+"to the SGLang command. Replace the example path with an absolute directory "
+"readable by the worker. The default allowed directory is "
+"``${XINFERENCE_HOME}/wheels``."
+msgstr ""
+"在 ARM64 架构的 NVIDIA GB10 上，测试使用了 PyTorch ``2.11.0+cu130``、SGLang "
+"``0.5.13.post1``、Transformers ``5.8.1``、``sglang-kernel==0.4.3`` 和 ``flash-"
+"attn==2.8.3.post1``。请选择与工作节点的 CPU 和 GPU 架构、Python ABI、PyTorch 及 CUDA 版本匹配的 "
+"FlashAttention 2 wheel 包。要使用本地 wheel 包，请在 SGLang 启动命令末尾添加 ``--virtual-env-"
+"find-link /root/.xinference/wheels``，将示例路径替换为工作节点可读的目录绝对路径。默认允许的目录为 "
+"``${XINFERENCE_HOME}/wheels``。"
+
+#: ../../source/models/model_abilities/audio.rst:810
+msgid ""
+"With virtual environments enabled, GroovaMusic SGLang installs the "
+"FlashAttention 2 wheel through Find Links. The offline package mirror does "
+"not include this wheel. Configure the worker-local directory for both online "
+"and offline launches, or install a compatible wheel in the model virtual "
+"environment beforehand."
+msgstr ""
+"启用虚拟环境时，GroovaMusic 的 SGLang 引擎通过 Find Links 安装 FlashAttention 2 "
+"wheel。离线包镜像不包含这个 wheel。在线和离线启动都需指定工作节点的本地目录，或提前在模型虚拟环境中安装兼容的 wheel。"
+
+#: ../../source/models/model_abilities/audio.rst:815
+msgid ""
+"Put lyrics in ``input`` and describe the music in ``instruct``. Producer "
+"receives these as ``lyrics`` and ``style_prompt``. Put section tags on "
+"separate lines. Set ``cot`` to ``true`` to plan an internal ABC score before"
+" synthesis. Planning is off by default."
+msgstr ""
+"将歌词填入 ``input``，将音乐风格描述填入 ``instruct``。两者分别对应 Producer 的 ``lyrics`` 和 "
+"``style_prompt``。每个段落标记单独占一行。将 ``cot`` 设为 ``true`` 可让模型在合成前规划内部 ABC 乐谱，默认关闭。"
+
+#: ../../source/models/model_abilities/audio.rst:815
+msgid ""
+"In REST requests, pass ``instruct`` and ``cot`` at the top level or encode "
+"them in the ``kwargs`` JSON string as shown below. Supply each option only "
+"once."
+msgstr ""
+"REST 请求可直接在顶层传入 ``instruct`` 和 ``cot``，也可以像下例一样将它们编码为 ``kwargs`` 中的 JSON "
+"字符串。每个参数只传一次。"
+
+#: ../../source/models/model_abilities/audio.rst:846
+msgid ""
+"The REST endpoint defaults to ``wav`` and also accepts ``flac``, ``mp3`` and"
+" ``pcm``. All formats preserve 48 kHz stereo. PCM uses interleaved signed "
+"16-bit little-endian samples. With ``stream=true``, Producer decodes audio "
+"as it generates the song. Write the chunks in order to a single file."
+msgstr ""
+"REST 接口默认返回 ``wav``，也支持 ``flac``、``mp3`` 和 ``pcm``。所有格式均保留 48 kHz 立体声。PCM "
+"使用有符号的 16 位小端采样，左右声道交错排列。设置 ``stream=true`` 后，Producer "
+"在生成歌曲的同时解码音频。请按顺序将各数据块写入同一个文件。"

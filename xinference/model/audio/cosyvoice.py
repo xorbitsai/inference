@@ -13,8 +13,10 @@
 # limitations under the License.
 import io
 import logging
+import math
 from typing import TYPE_CHECKING, Optional
 
+from ...core.exceptions import InvalidModelRequestError
 from ..utils import allow_trust_remote_code, set_all_random_seed
 
 if TYPE_CHECKING:
@@ -131,10 +133,11 @@ class CosyVoiceModel:
             if not voice:
                 voice = available_speakers[0]
                 logger.info("Auto select speaker: %s", voice)
-            else:
-                assert (
-                    voice in available_speakers
-                ), f"Invalid voice {voice}, CosyVoice available speakers: {available_speakers}"
+            elif voice not in available_speakers:
+                raise InvalidModelRequestError(
+                    f"Invalid voice {voice}, CosyVoice available speakers: "
+                    f"{available_speakers}"
+                )
             if instruct_text:
                 logger.info("CosyVoice inference_instruct")
                 output = self._model.inference_instruct(
@@ -180,6 +183,16 @@ class CosyVoiceModel:
         stream: bool = False,
         **kwargs,
     ):
+        # CosyVoice resizes the mel spectrogram to its length / speed, so zero
+        # divides by zero and a negative speed gives a negative size.
+        if (
+            isinstance(speed, bool)
+            or not isinstance(speed, (int, float))
+            or not math.isfinite(speed)
+            or speed <= 0
+        ):
+            raise InvalidModelRequestError("speed must be a positive number")
+
         prompt_speech: Optional[bytes] = kwargs.pop("prompt_speech", None)
         prompt_text: Optional[str] = kwargs.pop("prompt_text", None)
         instruct_text: Optional[str] = kwargs.pop("instruct_text", None)
@@ -187,32 +200,39 @@ class CosyVoiceModel:
 
         if "SFT" in self._model_spec.model_name:
             # inference_sft
-            assert (
-                prompt_speech is None
-            ), "CosyVoice SFT model does not support prompt_speech"
-            assert (
-                prompt_text is None
-            ), "CosyVoice SFT model does not support prompt_text"
-            assert (
-                instruct_text is None
-            ), "CosyVoice SFT model does not support instruct_text"
+            if prompt_speech is not None:
+                raise InvalidModelRequestError(
+                    "CosyVoice SFT model does not support prompt_speech"
+                )
+            if prompt_text is not None:
+                raise InvalidModelRequestError(
+                    "CosyVoice SFT model does not support prompt_text"
+                )
+            if instruct_text is not None:
+                raise InvalidModelRequestError(
+                    "CosyVoice SFT model does not support instruct_text"
+                )
         elif "Instruct" in self._model_spec.model_name:
             # inference_instruct
-            assert (
-                prompt_speech is None
-            ), "CosyVoice Instruct model does not support prompt_speech"
-            assert (
-                prompt_text is None
-            ), "CosyVoice Instruct model does not support prompt_text"
+            if prompt_speech is not None:
+                raise InvalidModelRequestError(
+                    "CosyVoice Instruct model does not support prompt_speech"
+                )
+            if prompt_text is not None:
+                raise InvalidModelRequestError(
+                    "CosyVoice Instruct model does not support prompt_text"
+                )
         elif self._is_cosyvoice2:
             pass
         else:
             # inference_zero_shot
             # inference_cross_lingual
-            assert prompt_speech is not None, "CosyVoice model expect a prompt_speech"
-            assert (
-                instruct_text is None
-            ), "CosyVoice model does not support instruct_text"
+            if prompt_speech is None:
+                raise InvalidModelRequestError("CosyVoice model expect a prompt_speech")
+            if instruct_text is not None:
+                raise InvalidModelRequestError(
+                    "CosyVoice model does not support instruct_text"
+                )
 
         assert self._model is not None
 

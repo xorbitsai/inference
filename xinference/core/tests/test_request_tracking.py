@@ -14,6 +14,27 @@ import pytest
 from .test_request_priority import _actor, _close, _wait_for
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "kind, chunk, expected",
+    [
+        ("json", {"text": "巴黎\n"}, 'data: {"text": "巴黎\\n"}\r\n\r\n'.encode()),
+        ("binary", b"\x00\xff", b"\x00\xff"),
+    ],
+)
+async def test_stream_chunk_framing(kind, chunk, expected):
+    from ..model import ModelActor
+
+    actor, _ = _actor(capacity=2)
+
+    async def chunks():
+        yield chunk
+
+    assert [v async for v in ModelActor._to_async_gen(actor, kind, chunks())] == [
+        expected
+    ]
+
+
 def _streaming_actor(method, native, sync=False):
     actor, model = _actor(capacity=2)
     model.supports_native_request_priority = native

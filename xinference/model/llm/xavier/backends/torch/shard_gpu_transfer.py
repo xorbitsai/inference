@@ -184,6 +184,8 @@ class ShardGPUTransfer:
         self.history_task: Optional[asyncio.Task] = None
         self.pending_history: OrderedDict[str, None] = OrderedDict()
         self.advertised_history: Optional[set[int]] = set()
+        self._history_version: Optional[str] = None
+        self._history_changes: set[int] = set()
         self.live_rows: Dict[int, Tuple[str, Dict[int, int]]] = {}
         self.offers: Dict[str, List[int]] = {}
         self.tracker_address: Optional[Tuple[str, Any]] = None
@@ -313,7 +315,12 @@ class ShardGPUTransfer:
             ticket, _ = self.pending_history.popitem(last=False)
             try:
                 await self._retain_offer(ticket)
+            except asyncio.CancelledError:
+                self.advertised_history = None
+                raise
             except Exception:
+                # A shard may have evicted rows before its copy failed.
+                self.advertised_history = None
                 logger.warning(
                     "Xavier GPU history copy failed; using live/CPU rows", exc_info=True
                 )
@@ -352,12 +359,16 @@ class ShardGPUTransfer:
         await self._gather(shard, [rows[key] for key in missing], temporary)
 
         def retain():
+            evicted = []
             for key, row in zip(missing, temporary.view(len(missing), shard.row_bytes)):
                 while len(shard.history) >= shard.history_capacity:
-                    shard.history.popitem(last=False)
+                    evicted.append(shard.history.popitem(last=False)[0])
                 shard.history[key] = row.clone()
+            return evicted
 
-        await shard.run(retain)
+        evicted = await shard.run(retain)
+        # Merge device-local changes on the actor loop after the copy finishes.
+        self._history_changes.update(missing, evicted)
 
     async def revoke(self, tickets: Sequence[str]):
         async with self.live_lock:
@@ -389,23 +400,56 @@ class ShardGPUTransfer:
             logger.debug("Xavier live shard directory unavailable", exc_info=True)
 
     async def _update_history_directory(self):
+        changed, self._history_changes = self._history_changes, set()
         if self.tracker_address is None:
+            self.advertised_history = None
             return
-        retained = set.intersection(*(set(s.history) for s in self.shards.values()))
-        if retained == self.advertised_history:
-            return
+        retained = self.advertised_history
+        delta = None
+        if self.closing:
+            if retained == set():
+                return
+            retained = set()
+        elif retained is None:
+            retained = set.intersection(*(set(s.history) for s in self.shards.values()))
+        else:
+            # Each device has its own LRU order. Recheck the union of their
+            # changes and advertise only rows that survived on every device.
+            complete = {
+                key
+                for key in changed
+                if all(key in shard.history for shard in self.shards.values())
+            }
+            added = complete - retained
+            removed = (changed - complete) & retained
+            if not added and not removed:
+                return
+            retained.difference_update(removed)
+            retained.update(added)
+            if self._history_version is not None and len(added) + len(removed) < len(
+                retained
+            ):
+                delta = self._history_version, list(added), list(removed)
 
         async def update():
             address, uid = self.tracker_address
             tracker = await xo.actor_ref(address=address, uid=uid)
-            # A lost reply is safe: replacing the retained set is idempotent.
-            await tracker.replace_retained_shard_rows(self.actor._rank, list(retained))
-            self.advertised_history = retained
+            rank = self.actor._rank
+            if delta is not None:
+                version = await tracker.update_retained_shard_rows(rank, *delta)
+                if version is not None:
+                    return version
+            # Bootstrap, resync a reset tracker, or send a smaller full set.
+            # Older trackers return None and keep receiving full replacements.
+            return await tracker.replace_retained_shard_rows(rank, list(retained))
 
+        # A lost reply or cancelled RPC leaves the remote state unknown.
+        # Rebuild from the shards at the next opportunity, even on a cache hit.
+        self.advertised_history = None
         try:
-            await asyncio.wait_for(update(), 2.0)
+            self._history_version = await asyncio.wait_for(update(), 2.0)
+            self.advertised_history = retained
         except Exception:
-            self.advertised_history = None
             logger.debug("Xavier retained shard directory unavailable", exc_info=True)
 
     async def _gather(

@@ -44,6 +44,32 @@ async def test_text_to_image_uses_pipeline(n):
     )
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ability", ["text_to_image", "image_to_image", "inpainting"])
+@pytest.mark.parametrize("n", [0, -1, None, True, 1.5, "2"])
+async def test_invalid_n_is_rejected_before_generation(ability, n):
+    spec = SimpleNamespace(
+        model_ability=["text2image", "image2image", "inpainting"],
+        default_generate_config={},
+    )
+    model = DiffusionModel("test", model_spec=spec)
+    model._model = Mock()
+    model._get_model = Mock()
+    model._call_model = Mock(return_value={"data": ["image"]})
+    args = {
+        "text_to_image": ("a cat",),
+        "image_to_image": (Mock(),),
+        "inpainting": (Mock(), Mock()),
+    }[ability]
+
+    with pytest.raises(InvalidModelRequestError, match="n must be a positive integer"):
+        result = getattr(model, ability)(*args, n=n)
+        if asyncio.iscoroutine(result):
+            await result
+    model._call_model.assert_not_called()
+    model._get_model.assert_not_called()
+
+
 def test_inpainting_applies_default_generate_config():
     spec = SimpleNamespace(
         model_ability=["inpainting"],
@@ -77,6 +103,26 @@ def test_inpainting_applies_default_generate_config():
         width=512,
         height=768,
     )
+
+
+@pytest.mark.parametrize("mode", ["RGBA", "LA", "L", "P"])
+def test_inpainting_converts_image_to_rgb(mode):
+    spec = SimpleNamespace(model_ability=["inpainting"], default_generate_config={})
+    model = DiffusionModel("test", model_spec=spec)
+    model._model = SimpleNamespace(
+        vae=SimpleNamespace(config=SimpleNamespace(input_channels=3))
+    )
+    model._patch_prepare_latents = Mock(return_value=contextlib.nullcontext())
+    model._call_model = Mock(return_value={"data": ["image"]})
+    image = Image.new(mode, (64, 48))
+    mask = Image.new("L", (64, 48))
+
+    model.inpainting(image, mask, prompt="a cat", size="64*48")
+
+    kwargs = model._call_model.call_args.kwargs
+    assert kwargs["image"].mode == "RGB"
+    assert kwargs["image"].size == (64, 48)
+    assert kwargs["mask_image"] is mask
 
 
 @pytest.mark.parametrize(
@@ -172,6 +218,49 @@ def qwen_lightning(monkeypatch, request):
     monkeypatch.setattr(model, "_get_model", lambda *args, **kwargs: model._model)
     monkeypatch.setattr(model, "_process_progressor", Mock())
     return model, observations, before_generate, base_scheduler, lightning_scheduler
+
+
+@pytest.mark.parametrize(
+    "names, selected, active",
+    [
+        (["style"], None, ["style"]),
+        (["style", "detail"], None, ["style", "detail"]),
+        # Adapters that the fuse options leave out must not stay active.
+        (["style", "detail"], ["default_0"], ["style"]),
+    ],
+)
+def test_every_launch_lora_is_fused(names, selected, active):
+    class Pipeline:
+        """Track adapters like diffusers with PEFT does."""
+
+        def __init__(self):
+            self.adapters, self.active, self.fused = {}, [], None
+
+        def load_lora_weights(self, path, adapter_name=None, **kwargs):
+            adapter_name = adapter_name or f"default_{len(self.adapters)}"
+            assert adapter_name not in self.adapters
+            self.adapters[adapter_name] = path
+            self.active = [adapter_name]
+
+        def get_list_adapters(self):
+            return {"transformer": list(self.adapters)}
+
+        def set_adapters(self, adapter_names):
+            assert set(adapter_names) <= set(self.adapters)
+            self.active = list(adapter_names)
+
+        def fuse_lora(self, lora_scale=1.0, adapter_names=None):
+            self.fused = [(self.adapters[name], lora_scale) for name in self.active]
+
+    model = DiffusionModel(
+        "test",
+        model_spec=match_diffusion("Qwen-Image"),
+        lora_model=[LoRA(name, f"/tmp/{name}.safetensors") for name in names],
+        lora_fuse_kwargs={"lora_scale": 0.8, "adapter_names": selected},
+    )
+    model._model = Pipeline()
+    model._apply_lora()
+    assert model._model.fused == [(f"/tmp/{name}.safetensors", 0.8) for name in active]
 
 
 @pytest.mark.asyncio
@@ -419,3 +508,34 @@ async def test_image_engines_reject_invalid_sizes(size):
     with pytest.raises(InvalidModelRequestError, match=detail):
         fibo.image_to_image(Image.new("RGB", (8, 8)), "a fox", size=size)
     fibo._call_model.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "prompt,n,detail",
+    [
+        ("a fox", 0, "n must be a positive integer"),
+        ("a fox", None, "n must be a positive integer"),
+        (["a fox", "a cat"], 1, "one prompt per request"),
+    ],
+)
+def test_hidream_rejects_invalid_requests_as_client_errors(
+    monkeypatch, prompt, n, detail
+):
+    from .. import BUILTIN_IMAGE_MODELS, _install
+    from ..hidream_o1 import HiDreamO1Model
+
+    _install()
+    pipeline = SimpleNamespace(generate_image=Mock())
+    monkeypatch.setitem(
+        sys.modules, "xinference.thirdparty.hidream_o1.pipeline", pipeline
+    )
+    hidream = HiDreamO1Model(
+        "uid", model_spec=BUILTIN_IMAGE_MODELS["HiDream-O1-Image"][0]
+    )
+    hidream._model = object()
+    hidream._processor = object()
+    # The image routes answer 400 only for InvalidModelRequestError; a plain
+    # ValueError becomes a 500.
+    with pytest.raises(InvalidModelRequestError, match=detail):
+        hidream.text_to_image(prompt, n=n, size="64x64")
+    pipeline.generate_image.assert_not_called()

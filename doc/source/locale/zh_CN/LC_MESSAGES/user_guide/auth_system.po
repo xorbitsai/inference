@@ -351,6 +351,13 @@ msgstr "对于 Web UI 的用户，在打开 Web UI 时，将首先跳转到登�
 msgid "Api-Key"
 msgstr "基于 Api-Key 鉴权的使用方式"
 
+#: ../../source/user_guide/auth_system.rst:186
+msgid ""
+"API keys are limited to model queries and inference. To launch, stop or "
+"register models, sign in with an account that has the required "
+"permissions."
+msgstr "API Key 只能用于查询模型和执行推理。如需启动、停止或注册模型，请使用具有相应权限的账号登录。"
+
 #: ../../source/user_guide/auth_system.rst:175
 msgid ""
 "For command line users, just add ``--api-key`` or ``-ak`` option in the "

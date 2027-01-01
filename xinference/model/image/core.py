@@ -243,7 +243,9 @@ def _is_ocr_gguf(
     gguf_quantization: Optional[str] = None,
     gguf_model_path: Optional[str] = None,
 ) -> bool:
-    return model_format == "ggufv2" or bool(gguf_quantization or gguf_model_path)
+    return (model_format or "").lower() == "ggufv2" or bool(
+        gguf_quantization or gguf_model_path
+    )
 
 
 def _default_ocr_engine(model_name: str) -> str:
@@ -608,6 +610,10 @@ def create_image_model_instance(
         model_default_config.pop("cpu_offload", None)
     model_default_config.update(kwargs)
     kwargs = model_default_config
+
+    preflight_batching = getattr(model_cls, "preflight_batching", None)
+    if callable(preflight_batching) and not skip_preflight:
+        preflight_batching(kwargs)
 
     preflight = getattr(model_cls, "preflight", None)
     if callable(preflight) and not skip_preflight:

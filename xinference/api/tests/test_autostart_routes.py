@@ -145,7 +145,7 @@ def model_instance_test_app():
         ("GET", "/reload/config", set()),
         ("GET", "/events", set()),
         ("POST", "/cache_sessions", set()),
-        ("POST", "/requests/{request_id}/abort", {"request_id"}),
+        ("POST", "/requests/{request_id:path}/abort", {"request_id"}),
         ("GET", "/audio/capabilities", set()),
         ("WEBSOCKET", "/realtime", set()),
     ],
@@ -169,7 +169,7 @@ def test_model_instance_routes_bind_query_uid(
         uid = inspect.signature(route.endpoint).parameters["model_uid"]
         assert uid.default is inspect.Parameter.empty
     else:
-        operation = app.openapi()["paths"][path][method.lower()]
+        operation = app.openapi()["paths"][route.path_format][method.lower()]
         assert any(
             parameter["name"] == "model_uid"
             and parameter["in"] == "query"

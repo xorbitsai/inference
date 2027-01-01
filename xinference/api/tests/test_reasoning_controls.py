@@ -104,7 +104,8 @@ async def test_chat_preserves_valid_template_kwargs(monkeypatch, options, expect
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "model_name", ["DeepSeek-V4.1-Flash", "DeepSeek-V4.1-Flash-1017"]
+    "model_name",
+    ["DeepSeek-V4.1-Flash", "DeepSeek-V4.1-Flash-1017", "DeepSeek-V4.1-Flash-1214"],
 )
 @pytest.mark.parametrize("location", ["top", "template", "template_json"])
 async def test_chat_preserves_deepseek_v41_none_effort(
@@ -248,3 +249,116 @@ async def test_zero_budget_is_rejected_for_other_models(monkeypatch, stream):
     assert error.value.status_code == 400
     assert error.value.detail == "thinking_budget must be a positive integer"
     model.chat.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("mode", ["default", "prefill", "forced"])
+async def test_hy4_sglang_missing_plugin_rejected_before_chat(
+    monkeypatch, stream, mode
+):
+    from ...core.exceptions import InvalidModelRequestError
+    from ...model.llm.sglang.core import SGLANGVisionModel
+
+    api, model = _chat_api(monkeypatch, "Hy4")
+    supervisor = await api._get_supervisor_ref()
+    supervisor.describe_model.return_value = {
+        "model_family": "Hy4",
+        "model_engine": "SGLang",
+        "supports_chat_tools": True,
+    }
+    llm = object.__new__(SGLANGVisionModel)
+    llm.model_family = _family("Hy4")
+    llm._model_config = {}
+    llm.prepare_parse_reasoning_content(True, enable_thinking=True)
+
+    def preflight(config, **kwargs):
+        try:
+            return llm.prepare_reasoning_request(config)
+        except InvalidModelRequestError as exc:
+            return {"error": {"status": 400, "message": str(exc)}}
+
+    model.prepare_reasoning_request = AsyncMock(side_effect=preflight)
+    options = {"response_format": {"type": "json_object"}}
+    if mode == "prefill":
+        options.update(
+            messages=[
+                {"role": "user", "content": "json"},
+                {"role": "assistant", "content": "<think:opensource>partial"},
+            ],
+            chat_template_kwargs={"raw_last_assistant": True, "enable_thinking": False},
+        )
+    elif mode == "forced":
+        options = {
+            "tools": [{"type": "function", "function": {"name": "time"}}],
+            "tool_choice": "required",
+        }
+    with pytest.raises(HTTPException) as exc:
+        await api.create_chat_completion(_chat_request(stream=stream, **options))
+    assert exc.value.status_code == 400
+    assert "enable_thinking=false" in str(exc.value.detail)
+    model.chat.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_hy4_sglang_closed_prefill_needs_no_plugin(monkeypatch):
+    from ...model.llm.sglang.core import SGLANGVisionModel
+
+    api, model = _chat_api(monkeypatch, "Hy4")
+    supervisor = await api._get_supervisor_ref()
+    supervisor.describe_model.return_value = {
+        "model_family": "Hy4",
+        "model_engine": "SGLang",
+    }
+    llm = object.__new__(SGLANGVisionModel)
+    llm.model_family = _family("Hy4")
+    llm._model_config = {}
+    llm.prepare_parse_reasoning_content(True, enable_thinking=True)
+    model.prepare_reasoning_request = AsyncMock(
+        side_effect=lambda config, **_: llm.prepare_reasoning_request(config)
+    )
+    response = await api.create_chat_completion(
+        _chat_request(
+            messages=[
+                {"role": "user", "content": "json"},
+                {"role": "assistant", "content": "OK"},
+            ],
+            chat_template_kwargs={"raw_last_assistant": True},
+            response_format={"type": "json_object"},
+        )
+    )
+    assert response.status_code == 200
+    model.prepare_reasoning_request.assert_awaited_once()
+    assert "_hy4_preflight_assistant" not in model.chat.await_args.args[1]
+
+
+@pytest.mark.asyncio
+async def test_hy4_anthropic_reasoning_error_preserves_guidance():
+    from ...core.exceptions import InvalidModelRequestError
+    from ...model.llm.context_length import build_model_operation_error
+    from ...model.llm.sglang.core import SGLANGVisionModel
+    from ..restful_api import RESTfulAPI
+
+    llm = object.__new__(SGLANGVisionModel)
+    llm.model_family = _family("Hy4")
+    llm._model_config = {}
+    llm.prepare_parse_reasoning_content(True, enable_thinking=True)
+    with pytest.raises(InvalidModelRequestError) as exc:
+        await llm.async_prepare_anthropic_request(
+            [{"role": "assistant", "content": "<think:opensource>partial"}],
+            {
+                "chat_template_kwargs": {
+                    "raw_last_assistant": True,
+                    "enable_thinking": False,
+                },
+                "response_format": {
+                    "type": "json_schema",
+                    "json_schema": {"name": "answer", "schema": {"type": "object"}},
+                },
+            },
+        )
+    envelope = build_model_operation_error(exc.value, "anthropic_prepare")
+    error = RESTfulAPI._get_model_operation_error(envelope)
+    response = RESTfulAPI._anthropic_model_operation_error(error, "test")
+    assert response.status_code == 400
+    assert "enable_thinking=false" in json.loads(response.body)["error"]["message"]

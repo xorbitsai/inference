@@ -27,12 +27,17 @@ class FlexibleModelRegistry(ModelRegistry):
         if model_uri and not is_valid_model_uri(model_uri):
             raise ValueError(f"Invalid model URI {model_uri}.")
 
-        if model_spec.launcher_args:
+        if model_spec.launcher_args is not None:
+            # Launch merges these into the launcher kwargs, so they must be a
+            # JSON object; an empty string fails to parse there.
             try:
-                model_spec.parser_args()
+                launcher_args = model_spec.parser_args()
             except Exception:
+                launcher_args = None
+            if not isinstance(launcher_args, dict):
                 raise ValueError(
-                    f"Invalid model launcher args {model_spec.launcher_args}."
+                    f"Invalid model launcher args {model_spec.launcher_args!r}: "
+                    "expected a JSON object."
                 )
 
         with self.lock:

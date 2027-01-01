@@ -34,6 +34,7 @@ from ...constants import XINFERENCE_CACHE_DIR, XINFERENCE_ENV_MODEL_SRC
 from ..core import VirtualEnvSettings
 from ..utils import (
     ModelInstanceInfoMixin,
+    convert_float_to_int_or_str,
     download_from_csghub,
     download_from_modelscope,
     download_from_openmind_hub,
@@ -61,7 +62,7 @@ BUILTIN_LLM_MODEL_TOOL_CALL_FAMILIES: Set[str] = set()
 # first message). Used to derive the ``strict_system_first`` flag exposed in
 # model descriptions, so the API layer can reject misplaced ``system`` messages
 # before the request reaches the worker / GPU. Qwen3-family templates carry
-# this guard (Ornith-1.0-35B / qwen3.5 / qwen3.6 / Nex-N2).
+# this guard (Ornith-1.0-35B / qwen3.5 / qwen3.6).
 STRICT_SYSTEM_FIRST_MARKERS: Tuple[str, ...] = (
     "System message must be at the beginning",
 )
@@ -164,6 +165,8 @@ class MLXLLMSpecV2(BaseModel):
     model_hub: str = "huggingface"
     model_uri: Optional[str]
     model_revision: Optional[str]
+    environment_variables: Optional[Dict[str, str]] = None
+    language_model_only: bool = False
     # for MOE model, illustrates the activated model size
     activated_size_in_billions: Optional[Union[str, int]]
     # Paired drafter checkpoint for speculative decoding (e.g. Gemma 4 MTP),
@@ -230,6 +233,7 @@ class LLMFamilyV2(BaseModel, ModelInstanceInfoMixin):
             "vision",
             "audio",
             "omni",
+            "full_duplex",
             "reasoning",
             "decision",
             "hybrid",
@@ -432,6 +436,32 @@ class CustomLLMFamilyV2(LLMFamilyV2):
                 f"You must specify `model_family` when registering custom LLM models."
             )
         assert isinstance(llm_spec.model_family, str)
+        if "full_duplex" in llm_spec.model_ability:
+            parent = next(
+                (
+                    f
+                    for f in BUILTIN_LLM_FAMILIES
+                    if f.model_name == llm_spec.model_family
+                    and "full_duplex" in f.model_ability
+                ),
+                None,
+            )
+            if (
+                parent is None
+                or not set(llm_spec.model_ability).issubset(parent.model_ability)
+                or not {s.model_format for s in llm_spec.model_specs}.issubset(
+                    s.model_format for s in parent.model_specs
+                )
+                or (
+                    llm_spec.architectures
+                    and llm_spec.architectures != parent.architectures
+                )
+            ):
+                raise ValueError(
+                    "full_duplex requires a native full-duplex model family and format"
+                )
+            llm_spec.architectures = parent.architectures
+
         # TODO: Currently, tool call and vision models cannot be registered if it is not the builtin model_family
         if (
             "tools" in llm_spec.model_ability
@@ -637,8 +667,13 @@ def _get_cache_dir_for_model_mem(
 
 
 def match_model_size(
-    model_size: Union[int, str], spec_model_size: Union[int, str]
+    model_size: Union[int, str, float], spec_model_size: Union[int, str, float]
 ) -> bool:
+    # A JSON request body carries sizes such as 0.5 or 7.0 as floats.
+    if isinstance(model_size, float):
+        model_size = convert_float_to_int_or_str(model_size)
+    if isinstance(spec_model_size, float):
+        spec_model_size = convert_float_to_int_or_str(spec_model_size)
     if isinstance(model_size, str):
         model_size = model_size.replace("_", ".")
     if isinstance(spec_model_size, str):
@@ -687,6 +722,10 @@ def match_llm(
     from .utils import get_tool_parser_group
 
     user_defined_llm_families = get_user_defined_llm_families()
+    # Spec formats are lowercase literals; match them like quantization,
+    # regardless of how the caller spells them (e.g. "GGUFv2", "AWQ").
+    if model_format:
+        model_format = model_format.lower()
 
     def _match_quantization(q: Union[str, None], quant: str):
         # Currently, the quantization name could include both uppercase and lowercase letters,
@@ -803,6 +842,10 @@ def match_llm(
             if quantization and matched_quantization is None:
                 continue
             _llm_family = family.copy()
+            if isinstance(spec, MLXLLMSpecV2) and spec.language_model_only:
+                _llm_family.model_ability = [
+                    ability for ability in family.model_ability if ability != "vision"
+                ]
             has_tools = "tools" in family.model_ability
             if family.model_family and family.model_family != family.model_name:
                 parent = next(
@@ -917,12 +960,29 @@ def check_engine_by_spec_parameters_with_virtual_env(
         if not engine_classes:
             return None
         if (
-            model_engine.lower() == "trt-llm"
+            model_engine.lower() == "sglang"
+            and family.has_architecture(
+                "DeepseekV4ForCausalLM", "DeepseekV41ForCausalLM"
+            )
+            and spec.model_format in ("mlx", "ggufv2")
+        ):
+            # The SGLang dependency applies to the safetensors variants only.
+            return None
+        duplex = "full_duplex" in getattr(family, "model_ability", ())
+        if (
+            duplex
+            or model_engine.lower() in ("trt-llm", "vllm-omni", "sglang-omni")
+            or family.has_architecture("GlmLoopForConditionalGeneration")
             or model_name in HY_MT3_MODEL_NAMES
             or family.has_architecture(MINICPM5_MOE_ARCHITECTURE)
             or (
-                model_engine.lower() in ("vllm", "llama.cpp")
+                model_engine.lower() in ("vllm", "llama.cpp", "mlx")
                 and family.has_architecture(QWEN4_MOE_ARCHITECTURE)
+            )
+            or (
+                model_engine.lower() == "mlx"
+                and isinstance(spec, MLXLLMSpecV2)
+                and spec.language_model_only
             )
         ):
             # On-demand installation satisfies runtime dependencies but cannot
@@ -933,7 +993,8 @@ def check_engine_by_spec_parameters_with_virtual_env(
                     (
                         cls
                         for cls in engine_classes
-                        if cls.match_json(family, spec, quantization) is True
+                        if (not duplex or cls.supports_full_duplex)
+                        and cls.match_json(family, spec, quantization) is True
                     ),
                     None,
                 )

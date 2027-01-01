@@ -14,12 +14,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 from pathlib import Path
-
-try:
-    import tomllib
-except ImportError:  # Python 3.10 repository tests.
-    import tomli as tomllib  # type: ignore[no-redef]
 
 
 def run(args, env=None, check=True, input_text=None):

@@ -532,7 +532,8 @@ async def test_mlx_batch_capacity_and_shared_limit(mlx_priority_model, serial_ac
     async def batch(**kwargs):
         entered.append(kwargs["prompt"])
         await release.wait()
-        return "ok", {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4}
+        usage = {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4}
+        return "ok", usage, "stop"
 
     model._generate_stream = serial
     model._batch_model.generate = AsyncMock(side_effect=batch)
@@ -611,6 +612,7 @@ async def test_mlx_api_accepts_json_string_chat_template_kwargs(
     model._batch_model.generate.return_value = (
         "ok",
         {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4},
+        "stop",
     )
     proxy = SimpleNamespace(
         uid=b"priority-test-0",
@@ -699,6 +701,7 @@ async def test_mlx_completion_capacity_probe_preserves_ignored_chat_options(
         return_value=(
             "ok",
             {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4},
+            "stop",
         )
     )
     config = {
@@ -727,6 +730,7 @@ async def test_mlx_explicit_null_chat_options_match_omission(
         return_value=(
             "ok",
             {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4},
+            "stop",
         )
     )
     null_config = {"max_tokens": 4, "chat_template_kwargs": None}

@@ -68,8 +68,12 @@ from xinference.core import model_generation
 _original_capacity_check = model_generation._check_generation_capacity
 
 def _replica_capacity_check(model, *args, **kwargs):
-    if model.raw_model_uid.endswith('-rep1') and Path({str(fault)!r}).exists():
-        raise ValueError('Injected second-replica capacity rejection')
+    fault = Path({str(fault)!r})
+    if model.raw_model_uid.endswith('-rep1') and fault.exists():
+        if fault.read_text() == 'allow-once':
+            fault.write_text('reject')
+        else:
+            raise ValueError('Injected second-replica capacity rejection')
     return _original_capacity_check(model, *args, **kwargs)
 
 model_generation._check_generation_capacity = _replica_capacity_check
@@ -147,16 +151,18 @@ model_generation._check_generation_capacity = _replica_capacity_check
                 max_num_seqs=2,
                 max_num_batched_tokens=2048,
                 gpu_memory_utilization=0.3,
-                kv_cache_memory_bytes=4096 * 1024**2,
+                # Qwen1.5-0.5B needs 96 KiB/token for two 32k windows plus the 16k stream.
+                kv_cache_memory_bytes=8 * 1024**3,
                 enforce_eager=True,
             )
             field = "max_num_seqs"
             if engine == "sglang":
                 field = "max_running_requests"
                 options = dict(
-                    context_length=32768,
+                    # Fit the 16k stream plus one full context per writer.
+                    context_length=16384,
                     max_running_requests=2,
-                    max_total_tokens=32768,
+                    max_total_tokens=51200,
                     mem_fraction_static=0.3,
                     disable_cuda_graph=True,
                     attention_backend="triton",
@@ -257,9 +263,29 @@ model_generation._check_generation_capacity = _replica_capacity_check
                 assert response.status_code == 202, response.text
                 return await until(poll)
 
+            rejected = await reload(4)
+            report["preflight"] = rejected
+            assert rejected["status"] == "error" and not rejected["partial"], rejected
+            assert rejected["completed_replicas"] == 0, rejected
+            assert "Injected second-replica capacity rejection" in rejected["error"]
+            assert (
+                "restored" not in rejected and "restored" not in rejected["replicas"][1]
+            )
+            for member_uid, ref in members.items():
+                snapshot = await ref.export_model_generation({})
+                assert (
+                    snapshot["generation_uid"] == before[member_uid]["generation_uid"]
+                )
+                assert snapshot["cache"]["pid"] == before[member_uid]["cache"]["pid"]
+                assert snapshot["config"][field] == 2
+            print("PREFLIGHT REJECTED BEFORE FIRST SWITCH", flush=True)
+
+            # Simulate free memory dropping between preflight and the second launch.
+            fault.write_text("allow-once")
             partial = await reload(4)
             report["partial"] = partial
             assert partial["status"] == "error" and partial["partial"], partial
+            assert "Injected second-replica capacity rejection" in partial["error"]
             assert partial["completed_replicas"] == 1, partial
             assert partial["replicas"][1]["restored"], partial
             for member_uid, ref in members.items():

@@ -13,10 +13,11 @@
 # limitations under the License.
 
 import logging
-from typing import Any, Dict, Iterator, List, Tuple, Union, cast
+from typing import Any, Callable, Dict, Iterator, List, Tuple, Union, cast
 
 EmbeddingInput = Union[str, Dict[str, Any], List[Union[str, Dict[str, Any]]]]
 _AUDIO_KEYS = ("audio", "audio_url", "input_audio")
+_MEDIA_KEYS = ("image", "image_url", "video", "video_url", *_AUDIO_KEYS)
 logger = logging.getLogger(__name__)
 
 
@@ -88,7 +89,8 @@ def _normalize_content_item(
         if value is None:
             raise ValueError(f"{model_name} video input cannot be empty.")
         item["type"] = "video"
-        item["video"] = value
+        # Materialization replaces frame URLs in place. Keep the originals for retries.
+        item["video"] = value.copy() if isinstance(value, list) else value
         return item
     if content_type == "text" or "text" in item:
         text = item.get("text", "")
@@ -176,14 +178,7 @@ def normalize_embedding_messages(
     for key, value in sample.items():
         if key in _AUDIO_KEYS and not allow_audio:
             raise ValueError(f"{model_name} does not support audio input.")
-        if key not in (
-            "text",
-            "image",
-            "image_url",
-            "video",
-            "video_url",
-            *_AUDIO_KEYS,
-        ):
+        if key != "text" and key not in _MEDIA_KEYS:
             continue
         values = value if key != "text" and isinstance(value, list) else [value]
         for one_value in values:
@@ -221,6 +216,40 @@ def normalize_embedding_inputs(
         )
         for sample in samples
     ]
+
+
+def truncate_embedding_message_text(
+    sample: Dict[str, Any], truncate_text: Callable[[str], str]
+) -> Dict[str, Any]:
+    """Visit text in message order while leaving validation to the adapter."""
+
+    def truncate_message(message: Any) -> Any:
+        if not isinstance(message, dict):
+            return message
+        content = message.get("content")
+        if isinstance(content, str):
+            return {**message, "content": truncate_text(content)}
+        if isinstance(content, list):
+            items = [
+                (
+                    {**item, "text": truncate_text(item["text"])}
+                    if isinstance(item, dict)
+                    and isinstance(item.get("text"), str)
+                    and item.get("type") not in _MEDIA_KEYS
+                    and not any(key in item for key in _MEDIA_KEYS)
+                    else item
+                )
+                for item in content
+            ]
+            return {**message, "content": items}
+        return message
+
+    if "messages" in sample:
+        messages = sample["messages"]
+        if isinstance(messages, list):
+            return {**sample, "messages": [truncate_message(msg) for msg in messages]}
+        return sample
+    return truncate_message(sample)
 
 
 def iter_message_media(

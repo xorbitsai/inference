@@ -424,11 +424,13 @@ class BatchCoordinator:
                     if remaining <= 0:
                         break
                     self._cv.wait(timeout=remaining)
-            first = self._pending.pop(0)
+            # Keep every call in _pending until the group is returned, so a
+            # failure in this method still finds all of them (see _run).
+            first = self._pending[0]
             group = [first]
             rest: List[_PendingCall] = []
             rows = first.rows
-            for call in self._pending:
+            for call in self._pending[1:]:
                 if not call.fusible:
                     rest.append(call)
                 elif (
@@ -486,9 +488,26 @@ class BatchCoordinator:
             for call in group:
                 call.event.set()
 
+    def _fail_pending(self, exc: BaseException) -> None:
+        # Close under the lock submit() takes: a later call runs its forward
+        # directly instead of queueing behind a collector that is gone.
+        with self._cv:
+            self._closed = True
+            pending, self._pending = self._pending, []
+        for call in pending:
+            call.error = exc
+            call.event.set()
+
     def _run(self) -> None:
         while True:
-            group = self._collect()
+            try:
+                group = self._collect()
+            except BaseException as exc:  # noqa: BLE001 - propagate to every waiter
+                self._fail_pending(exc)
+                logger.exception(
+                    "Image batch collection failed, disabling fusion on this coordinator"
+                )
+                return
             if not group:
                 return
             self._run_group(group)

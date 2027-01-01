@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, List, Optional
 from ...core.exceptions import InvalidAudioInputError, InvalidModelRequestError
 from ...device_utils import get_available_device, is_device_available
 from ...utils import dependency_import_guard
+from .utils import decode_audio
 
 if TYPE_CHECKING:
     from .core import AudioModelFamilyV2
@@ -58,6 +59,16 @@ class FunASRModel:
     @property
     def model_ability(self):
         return self._model_spec.model_ability
+
+    @staticmethod
+    def _with_audio_duration(response: dict, audio: bytes) -> dict:
+        try:
+            response["duration"] = len(decode_audio(audio, 16000)) / 16000
+        except InvalidAudioInputError:
+            # FunASR can also read audio without FFmpeg. Keep the length of the
+            # speech, which is all that the timestamps tell.
+            logger.debug("Cannot decode the audio to report its duration")
+        return response
 
     @staticmethod
     def _empty_transcription_response(response_format: str):
@@ -159,8 +170,13 @@ class FunASRModel:
         )
         kwargs.update(self._kwargs)
         if self._realtime_enabled:
-            if self._model_spec.model_name != "Fun-ASR-Nano-2512":
-                raise ValueError("Realtime FunASR adapter currently supports Nano only")
+            if self._model_spec.model_name not in (
+                "Fun-ASR-Nano-2512",
+                "Fun-ASR-MLT-Nano-2512",
+            ):
+                raise ValueError(
+                    "Realtime FunASR requires Fun-ASR-Nano or Fun-ASR-MLT-Nano"
+                )
             try:
                 from funasr.models.fsmn_vad_streaming.dynamic_vad import (  # noqa: F401
                     DynamicStreamingVAD,
@@ -210,14 +226,18 @@ class FunASRModel:
         if not audio:
             raise InvalidAudioInputError("Invalid audio file: audio is empty.")
         if response_format not in ("json", "verbose_json"):
-            raise ValueError(f"Unsupported response format: {response_format}")
+            raise InvalidModelRequestError(
+                f"Unsupported response format: {response_format}"
+            )
+        if temperature != 0:
+            raise InvalidModelRequestError("`temperature` is not supported for FunASR")
+        if timestamp_granularities is not None:
+            raise InvalidModelRequestError(
+                "`timestamp_granularities` is not supported for FunASR"
+            )
 
         from funasr.utils.postprocess_utils import rich_transcription_postprocess
 
-        if temperature != 0:
-            raise RuntimeError("`temperature`is not supported for FunASR")
-        if timestamp_granularities is not None:
-            raise RuntimeError("`timestamp_granularities`is not supported for FunASR")
         if prompt is not None:
             logger.warning(
                 "Prompt for funasr transcriptions will be ignored: %s", prompt
@@ -244,7 +264,10 @@ class FunASRModel:
                 logger.info(
                     "FunASR detected no speech for model_uid=%s", self._model_uid
                 )
-                return self._empty_transcription_response(response_format)
+                response = self._empty_transcription_response(response_format)
+                if response_format == "json":
+                    return response
+                return self._with_audio_duration(response, audio)
             if not isinstance(result[0], dict):
                 raise RuntimeError(f"Invalid result[0] from FunASR: {result[0]}")
             if "text" not in result[0]:
@@ -256,7 +279,9 @@ class FunASRModel:
             elif response_format == "verbose_json":
                 verbose = result[0]
                 verbose["text"] = text
-                return self.convert_to_openai_format(verbose)
+                return self._with_audio_duration(
+                    self.convert_to_openai_format(verbose), audio
+                )
             raise AssertionError(
                 f"Unexpected validated response format: {response_format}"
             )

@@ -92,6 +92,40 @@ def test_stop_continues_after_access_denied(monkeypatch, force):
     (child.kill if force else child.terminate).assert_called_once_with()
 
 
+@pytest.mark.asyncio
+async def test_local_process_scan_preserves_concurrent_registration(
+    monkeypatch, tmp_path
+):
+    from ..local_host import LocalHost
+
+    host = LocalHost(MagicMock(), {}, MagicMock(path=str(tmp_path / "settings.json")))
+    loop = asyncio.get_running_loop()
+    started = asyncio.Event()
+    resume = threading.Event()
+    owner = host.owner
+    owner.descendants[123] = 100
+    owner.workers[123] = 100
+
+    def scan(workers, known):
+        assert threading.current_thread() is not main
+        loop.call_soon_threadsafe(started.set)
+        assert resume.wait(5)
+        assert known == workers == {123: 100}
+        return {123: 100, 456: 200}
+
+    main = threading.current_thread()
+    monkeypatch.setattr(owner, "_scan", scan)
+    monkeypatch.setattr(owner, "alive", lambda *args: True)
+    checking = asyncio.create_task(host.check())
+    try:
+        await asyncio.wait_for(started.wait(), 3)
+        owner.workers[123] = owner.descendants[123] = 101
+    finally:
+        resume.set()
+        await checking
+    assert owner.descendants == {123: 101, 456: 200}
+
+
 def test_process_scan_rechecks_user_only_for_new_identity(monkeypatch):
     owner = ProcessOwner()
     child = MagicMock(pid=123)

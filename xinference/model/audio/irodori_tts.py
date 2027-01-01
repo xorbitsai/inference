@@ -19,6 +19,8 @@ import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional
 
+from ...core.exceptions import InvalidModelRequestError
+
 if TYPE_CHECKING:
     from .core import AudioModelFamilyV2
 
@@ -168,7 +170,9 @@ class IrodoriTTSModel:
         **kwargs,
     ):
         if stream:
-            raise ValueError("Irodori-TTS does not support streaming generation.")
+            raise InvalidModelRequestError(
+                "Irodori-TTS does not support streaming generation."
+            )
         if self._runtime is None or self._sampling_request_cls is None:
             raise RuntimeError("Irodori-TTS model is not loaded.")
         if speed != 1.0:
@@ -250,7 +254,7 @@ class IrodoriTTSModel:
             )
             if prompt_speech is not None:
                 if has_file_reference:
-                    raise ValueError(
+                    raise InvalidModelRequestError(
                         "prompt_speech cannot be combined with Irodori-TTS reference paths."
                     )
                 request_kwargs["ref_wav"] = self._write_temporary_file(
@@ -258,7 +262,7 @@ class IrodoriTTSModel:
                 )
             if prompt_latent is not None:
                 if prompt_speech is not None or has_file_reference:
-                    raise ValueError(
+                    raise InvalidModelRequestError(
                         "prompt_latent cannot be combined with other Irodori-TTS reference inputs."
                     )
                 request_kwargs["ref_latent"] = self._write_temporary_file(

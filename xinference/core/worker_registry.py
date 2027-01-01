@@ -18,6 +18,7 @@ import asyncio
 import functools
 import logging
 import time
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Dict, Optional, Set
 
@@ -88,6 +89,7 @@ class WorkerOwnership:
         self.pending: dict = {}
         self.completed: dict = {}
         self._locks: dict = {}
+        self.registrations: Dict[asyncio.Task, Set[str]] = {}
         if self.store is not None:
             data = self.store.load({"version": 1})
             if not isinstance(data, dict) or data.get("version") != 1:
@@ -153,6 +155,18 @@ class WorkerOwnership:
     def lock(self, address):
         return self._locks.setdefault(address, asyncio.Lock())
 
+    @asynccontextmanager
+    async def registration(self, address):
+        # Track the snapshot even while queued behind another registration.
+        # A UID reclaimed during this call invalidates only that model's rows.
+        task = asyncio.current_task()
+        self.registrations[task] = set()
+        try:
+            async with self.lock(address):
+                yield
+        finally:
+            del self.registrations[task]
+
     def check(self, address, incarnation, registration=False):
         if address in self.retired and (
             incarnation is None or incarnation in self.retired[address]
@@ -197,7 +211,8 @@ def worker_message(*, registration=False, forward_incarnation=False):
         @functools.wraps(method)
         async def checked(self, worker_address, *args, incarnation=None, **kwargs):
             registry = self._ownership_registry()
-            async with registry.lock(worker_address):
+            lock = registry.registration if registration else registry.lock
+            async with lock(worker_address):
                 registry.check(worker_address, incarnation, registration)
                 if registration and registry.protected(worker_address):
                     state = registry.pending[worker_address]
@@ -222,7 +237,39 @@ def worker_message(*, registration=False, forward_incarnation=False):
                     if previous is not None and previous != incarnation:
                         registry.retired.setdefault(worker_address, set()).add(previous)
                     registry.incarnations[worker_address] = incarnation
-                return result
+            # A provider may have deferred routes until the new inventory and
+            # its incarnation are both committed. Never hold the registry lock
+            # across a notification or reject an already-committed registration.
+            if registration and incarnation:
+                control = getattr(self, "_controller_control", None)
+                if control and callable(
+                    getattr(control.authority, "worker_inventory_applied", None)
+                ):
+
+                    async def notify():
+                        try:
+                            # Registration also commits during fencing and
+                            # reconciliation. Let the provider own delivery
+                            # retries. Route publication checks active authority.
+                            if registry.incarnations.get(worker_address) == incarnation:
+                                await control.invoke(
+                                    "worker_inventory_applied",
+                                    worker_address,
+                                    timeout=max(
+                                        60, control.worker_registration_timeout
+                                    ),
+                                )
+                        except Exception:
+                            logger.warning(
+                                "Worker inventory notification failed for %s",
+                                worker_address,
+                                exc_info=True,
+                            )
+
+                    # The Worker sends heartbeats on the same loop that awaits
+                    # add_worker. Track the hook for pause without holding its reply.
+                    control.fence.lifecycle.start_background(notify())
+            return result
 
         return checked
 
@@ -267,7 +314,20 @@ class SupervisorHandoffMixin(SupervisorRelaunchMixin):
             )
             return await asyncio.wrap_future(future)
         registry = self._ownership_registry()
-        async with registry.lock(address):
+        lock = registry.lock(address)
+        control = getattr(self, "_controller_control", None)
+        extended = control is not None and control.worker_registration_timeout > 60
+        if lock.locked() and extended:
+            # A multi-minute registration must not stall the serial health
+            # scan. Reconsider this address with fresh ownership next sweep.
+            return False
+        async with lock:
+            # The scan runs on a different loop. Its removal can arrive
+            # after the same metadata generation committed fresh liveness.
+            if extended:
+                status = self._worker_status.get(address)
+                if status is not None and status.failure_remaining_count > 0:
+                    return False
             if (
                 (
                     self._worker_address_to_worker.get(address) is not None

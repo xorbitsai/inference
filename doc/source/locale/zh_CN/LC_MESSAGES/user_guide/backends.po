@@ -192,6 +192,10 @@ msgid ""
 "the default backend for models in PyTorch format."
 msgstr "Transformers 支持绝大部分新出的模型。是 Pytorch 格式模型默认使用的引擎。"
 
+#: ../../source/user_guide/backends.rst:113
+msgid "The Transformers engine does not support the ``seed``, ``presence_penalty``, ``frequency_penalty``, ``logprobs``, ``response_format`` and ``guided_*`` request parameters. It ignores them and logs a warning the first time each one is used."
+msgstr "Transformers 引擎不支持请求参数 ``seed``、``presence_penalty``、``frequency_penalty``、``logprobs``、``response_format``、``guided_*``。引擎会忽略这些参数，并在每个参数首次使用时记录一条警告日志。"
+
 #: ../../source/user_guide/backends.rst:120
 msgid "vLLM"
 msgstr "vLLM"
@@ -591,6 +595,10 @@ msgstr ""
 " Gemma3, Phi3, DeepSeek, GLM MoE, MiniMax M2, GPT-OSS, Hunyuan, EXAONE, "
 "Nemotron, SeedOSS, Starcoder2。微调模型和自定义模型使用相同的架构匹配规则。"
 
+#: ../../source/user_guide/backends.rst:340
+msgid "On ordinary TRT-LLM 1.2.1 replicas, Xinference uses CUDA graph padding for decode batches of 33 to 128 requests with the default attention and sampling backends. This can increase throughput at the cost of extra GPU memory during warmup. Set ``cuda_graph_config={}`` to use TRT's defaults or ``cuda_graph_config=None`` to disable graphs. Explicit graph settings, speculative decoding, KV connectors, and separate prefill and decode replicas keep their existing behavior."
+msgstr "使用默认注意力和采样后端时，Xinference 会在 TRT-LLM 1.2.1 的普通副本上对包含 33 到 128 个请求的解码批次启用 CUDA 图填充。这可以提高吞吐量，但预热时可能需要额外显存。设置 ``cuda_graph_config={}`` 可使用 TRT 的默认配置，设置 ``cuda_graph_config=None`` 可关闭 CUDA 图。显式图配置、推测解码、KV 连接器及预填充和解码分离的副本均保持原有行为。"
+
 #: ../../source/user_guide/backends.rst:344
 msgid ""
 "The example launches two independent replicas with a shared 512 MiB "
@@ -776,11 +784,13 @@ msgstr ""
 msgid ""
 "Keep ``pp_size=1`` with SGLang 0.5.23 and LMCache 0.5.6 or 0.5.8. With "
 "two pipeline stages, generation can stall while the connector waits for a"
-" pipeline collective. Xavier shared caching also requires ``pp_size=1``."
+" pipeline collective. On SGLang 0.5.23, Xavier shared caching supports "
+"``pp_size>1``. For KV handoff, use the same weights, TP size and PP layer "
+"partition on every replica."
 msgstr ""
 "SGLang 0.5.23 搭配 LMCache 0.5.6 或 0.5.8 时，请保持 "
-"``pp_size=1``。使用两个流水线阶段时，连接器等待流水线集合通信，可能导致生成卡住。Xavier 共享缓存也要求 "
-"``pp_size=1``。"
+"``pp_size=1``。使用两个流水线阶段时，连接器等待流水线集合通信，可能导致生成卡住。在 SGLang 0.5.23 上，Xavier "
+"共享缓存支持 ``pp_size>1``。交接 KV 缓存时，所有副本的权重、TP 大小和各 PP 阶段的分层方式须一致。"
 
 #: ../../source/user_guide/backends.rst:321
 msgid ""

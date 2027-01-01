@@ -21,10 +21,6 @@ remote references before attempting egress. Preinstall those exact source
 revisions in a custom runtime image when the corresponding model is needed
 air-gapped.
 
-For MiniCPM5-15B-A2.5B, the bundled mirror supports the Transformers recipe.
-Its vLLM recipe needs the CUDA 13.2 nightly wheel page, and its SGLang recipe
-needs a GitHub source ZIP. Both recipes require online virtualenv installation.
-
 ## How the build works
 
 1. **`generate_package_lists.py`** loads `ENGINE_VIRTUALENV_PACKAGES` and the
@@ -49,15 +45,41 @@ needs a GitHub source ZIP. Both recipes require online virtualenv installation.
    `xinference/deploy/docker/requirements-runtime.txt`, then locks each engine
    set with `uv pip compile`, and fetches the fully-pinned locks with
    `pip download --no-deps` — one coherent resolution per engine, so unpinned
-   specs cannot fan out into many versions. Model pins are fetched constrained
-   to the shared locks (with a recorded unconstrained fallback on conflicts),
-   direct wheel URLs are downloaded with their dependencies, and sdist-only
-   downloads are built into wheels. Unsupported direct references are recorded
-   and skipped by the downloader.
+   specs cannot fan out into many versions. Each model pin gets a separate
+   wheel-only resolution against the shared constraints. Two model stacks
+   use narrower constraints to avoid pulling in extra Torch builds. SGLang
+   ranges that allow the highest version explicitly pinned by a model on
+   all platforms try that version first. DeepDoc's GPU extra tries the
+   runtime Torch pin alone so it can resolve its older dependencies.
+   Both uv and pip keep the original requirement, including its extras,
+   and retry on conflicts. If only unconstrained retries introduce the newest
+   Torch version, the downloader tries the next highest version already
+   selected. It keeps the smaller plan only when every affected pin resolves
+   with the same root wheel and all replacement wheels are already planned
+   from the same indexes. The resolver reuses build-local copies of the
+   small CUDA index directories and falls back to live indexes if copying
+   fails. When multiple PyTorch CUDA indexes offer the same version, the
+   image's CUDA channel takes priority. This keeps ARM64 wheels with identical
+   filenames aligned with the engine downloads. Downloads use the original
+   indexes. Up to four workers fetch
+   batches of unique wheels, keeping distinct versions and sources separate.
+   Pins without a complete wheel plan go through the original pip resolver
+   with their own extras and indexes. When the shared constraints fail, pip
+   retries with only an upper bound on Torch based on the highest downloaded
+   version, then without constraints if needed. The build report lists
+   successful Torch-constrained retries in `torch_constrained_fallbacks`.
+   Direct wheel URLs are downloaded with
+   their dependencies, and source archives are built into wheels. Unsupported
+   direct references are recorded and skipped by the downloader.
    Hash mismatches are retried with pip's cache disabled, up to three attempts
    in total. Persistent hash mismatches fail the build. Source archive fallbacks
    preserve requested extras when fetching the built wheel's dependencies,
    including when the same base wheel is already in the mirror.
+   For Linux arm64, the mirror builds `minicpmo-utils` 1.0.5 and 1.0.6
+   from their source releases with a `+xinference.1` local version suffix
+   when selected. These builds use `decord2==3.4.0` for the `decord` module
+   on Linux arm64 because `decord==0.6.0` only ships Linux x86-64 wheels.
+   The MiniCPM-o `[all]` extra still includes the speech dependencies.
 3. **`selfcheck.py`** (a dedicated build stage) re-resolves every
    shared runtime constraint, index-compatible engine set, pin and direct wheel
    against the baked mirror alone (`--disable-fallback`). The selfcheck server
@@ -68,7 +90,8 @@ needs a GitHub source ZIP. Both recipes require online virtualenv installation.
 
 The generation manifest and download report are baked into the image under
 `/data/manifest/` for debugging (`report.json` lists total size, packages with
-multiple versions, and any sdists that could not be built into wheels).
+multiple versions, model pins that needed pip resolution, and any sdists
+that could not be built into wheels).
 
 ## Building locally
 
@@ -89,7 +112,7 @@ image build and offline selfcheck remain required for releases.
 Run the same quick check from the repository root:
 
 ```bash
-python -m pip install pydantic packaging orjson pytest \
+python -m pip install pydantic packaging orjson pytest uv \
   'pypiserver[cache]==2.3.2' watchdog==7.1.1
 python -m pytest -q --confcutdir=xinference/deploy/docker/pypiserver/tests \
   xinference/deploy/docker/pypiserver/tests
@@ -114,12 +137,12 @@ Build args: `PLATFORM` (amd64/arm64), `CUDA_SUFFIX` (default cu130), and
 `xinference/deploy/docker/requirements-runtime.txt`, which is also consumed by
 the slim GPU runtime Dockerfile.
 
-CI (`.github/workflows/build-pypiserver-image.yaml`) builds both architectures;
-published runs merge them into a multi-arch manifest. Release tags publish both
-`:<tag>` and `:latest`. A manual run builds without publishing by default; set
-`push_to_dockerhub` to publish the requested `image_tag`. Manual runs never
-replace `:latest`, and the first authenticated push creates the Docker Hub
-repository if it does not exist yet.
+CI (`.github/workflows/build-pypiserver-image.yaml`) builds both architectures.
+By default, manual runs test layer compression and image export without
+publishing or retaining an image artifact. To publish a multi-arch manifest
+for the requested `image_tag`, set `push_to_dockerhub`. Only release tags
+publish both `:<tag>` and `:latest`. The first authenticated push creates the
+Docker Hub repository if it does not exist yet.
 
 ## Verifying offline behavior end to end
 

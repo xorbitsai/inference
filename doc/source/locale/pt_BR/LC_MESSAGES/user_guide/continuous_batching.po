@@ -289,6 +289,10 @@ msgid "``enable_chunked_prefill`` (default ``true``): set to ``false`` to use th
 msgstr "defina como ``false`` para usar o batching por passos anterior."
 
 #: ../../source/user_guide/continuous_batching.rst:102
+msgid "``enable_direct_prefill`` (default ``true``) lets eligible single-request prefill chunks append directly to reserved KV storage. Set it to ``false`` if your model changes cached keys or values in place."
+msgstr "``enable_direct_prefill`` (padrão ``true``) permite acrescentar blocos de pré-preenchimento compatíveis de uma única solicitação diretamente ao espaço reservado no cache KV. Defina como ``false`` se o modelo modificar as chaves ou os valores no próprio cache."
+
+#: ../../source/user_guide/continuous_batching.rst:102
 msgid "``enable_decode_cache`` (default ``true``): keep a persistent dense decode cache so decode steps do not rebuild the batch cache every token (auto-disabled for sliding-window models; lower memory/latency trade-off only)."
 msgstr "mantém um cache de decodificação denso persistente para que os passos de decodificação não reconstruam o cache de lote a cada token (desativado automaticamente para modelos de janela deslizante; apenas menor trade-off de memória/latência)."
 

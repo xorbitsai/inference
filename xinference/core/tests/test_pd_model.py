@@ -9,10 +9,14 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 import xoscar as xo
 
-from ..exceptions import InvalidModelRequestError
+from ..exceptions import InvalidModelRequestError, RequestIdConflictError
 from ..pd_model import PDModelActor, RoundRobinSchedulingPolicy
 from ..replica_config import ReplicaConfig, validate_pd_replica_configs
 from ..rpc_context import actor_call, get_current_rpc_metadata, rpc_context
+
+
+def test_pd_model_actor_does_not_support_execution_handle():
+    assert PDModelActor.supports_execution_handle(None) is False
 
 
 def test_round_robin_updates():
@@ -505,6 +509,7 @@ async def test_failure_releases_cache(router, failure):
     with pytest.raises(type(error)):
         await actor._infer("chat", [], {"max_tokens": 32}, request_id="r")
     assert not actor._request_set
+    assert not actor._prefill_load and not actor._decode_load
     prefill.free_model_cache.assert_not_awaited()
 
 
@@ -763,6 +768,75 @@ async def test_aborted_prefill_does_not_start_decode(router):
     with pytest.raises(asyncio.CancelledError):
         await task
     decode.chat.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("blocked", ["abort_request", "release_trt_pd_request"])
+async def test_pd_reserves_id_while_remote_cleanup_is_pending(router, blocked):
+    actor, prefill, decode = router
+    actor._model_engine = "trt-llm"
+    prefill.release_trt_pd_request = AsyncMock()
+    entered, resume = asyncio.Event(), asyncio.Event()
+
+    async def pause(*args, **kwargs):
+        entered.set()
+        await resume.wait()
+        return "DONE"
+
+    getattr(prefill, blocked).side_effect = pause
+    decode.generate.return_value = AsyncMock()
+    stream = await actor._infer("generate", "old", {}, request_id="r")
+    abort = asyncio.create_task(actor.abort_request("r", block_duration=0))
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        await asyncio.wait_for(stream.aclose(), 2)
+        decode.decrease_serve_count.assert_awaited_once()
+        with pytest.raises(RequestIdConflictError):
+            await actor._infer("generate", "new", {}, request_id="r")
+    finally:
+        resume.set()
+        await abort
+    prefill.release_trt_pd_request.assert_awaited_once()
+    assert not actor._request_set and not actor._request_owners
+    decode.generate.return_value = b"done"
+    assert await actor._infer("generate", "new", {}, request_id="r") == b"done"
+
+
+@pytest.mark.asyncio
+async def test_late_prefill_reclaims_only_its_own_handoff(router, monkeypatch):
+    actor, prefill, decode = router
+    peer = AsyncMock()
+    monkeypatch.setattr(xo, "actor_ref", AsyncMock(return_value=peer))
+    started, finish = asyncio.Event(), asyncio.Event()
+
+    async def run_prefill(prompt, *args, **kwargs):
+        if prompt == "old":
+            started.set()
+            await finish.wait()
+        return {
+            "_pd_kv_transfer_params": {
+                "do_remote_prefill": True,
+                "xavier_direct": {"ticket": prompt, "rank": 0, "address": "host"},
+            }
+        }
+
+    prefill.generate.side_effect = run_prefill
+    old = asyncio.create_task(actor._infer("generate", "old", {}, request_id="r"))
+    await started.wait()
+    await actor.abort_request("r", block_duration=0)
+    decode.generate.return_value = AsyncMock()
+    new = await actor._infer("generate", "new", {}, request_id="r")
+    try:
+        finish.set()
+        with pytest.raises(asyncio.CancelledError):
+            await old
+        decode.generate.assert_awaited_once()
+        peer.abandon_direct_gpu_v1.assert_awaited_once_with("old")
+        assert actor._direct_transfers["r"]["ticket"] == "new"
+    finally:
+        await new.aclose()
+    peer.abandon_direct_gpu_v1.assert_awaited_with("new")
+    assert not actor._request_set and not actor._direct_transfers
 
 
 @pytest.mark.asyncio
@@ -1147,15 +1221,52 @@ async def test_prefill_failure_closes_already_returned_decode_stream(
     assert not actor._request_set and not actor._direct_transfers
 
 
+async def _recover_trt_prefill(actor, prefill):
+    from ..supervisor import SupervisorActor
+    from ..worker import WorkerActor
+
+    supervisor = SupervisorActor()
+    supervisor._pd_model_mapping = {"pd": actor}
+    supervisor._pd_roles = {"pd": {0: "prefill"}}
+    worker = MagicMock(_control_fence=None)
+    worker.get_supervisor_ref = AsyncMock(return_value=supervisor)
+    worker.launch_builtin_model = AsyncMock(return_value="replacement:1234")
+    worker.wait_for_load = AsyncMock()
+    replacement = MagicMock(
+        generate=AsyncMock(return_value=prefill.generate.return_value),
+        abort_request=AsyncMock(return_value="DONE"),
+    )
+    worker._model_uid_to_model = {"pd-rep0": replacement}
+    await WorkerActor.recover_model(
+        worker,
+        dict(
+            model_uid="pd-rep0",
+            model_engine="TRT-LLM",
+            _xavier_cache_config=dict(
+                role="prefill", heterogeneous=True, rank=1, address="host", uid="cache"
+            ),
+        ),
+    )
+    assert actor.get_prefill_actor("pd-rep0") is replacement
+    return replacement
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("failed", [False, True])
+@pytest.mark.parametrize("recovered", [False, True])
 async def test_cross_engine_router_releases_trt_source_owner(
-    router, monkeypatch, failed
+    router, monkeypatch, failed, recovered
 ):
-    monkeypatch.setattr(xo, "actor_ref", AsyncMock(return_value=AsyncMock()))
+    monkeypatch.setattr("xinference.core.pd_model.XINFERENCE_PD_LOAD_ROUTING", True)
+    transfer = AsyncMock()
+    transfer.source.return_value = {"address": "host", "uid": "source"}
+    monkeypatch.setattr(xo, "actor_ref", AsyncMock(return_value=transfer))
     actor, prefill, decode = router
     actor._model_engine = "heterogeneous"
-    await actor.add_prefill_actor("p", prefill, model_engine="TRT-LLM")
+    await actor.remove_prefill_actor("p")
+    await actor.add_prefill_actor("pd-rep0", prefill, model_engine="TRT-LLM")
+    if recovered:
+        prefill = await _recover_trt_prefill(actor, prefill)
     prefill.release_trt_pd_request = AsyncMock()
     if failed:
         decode.generate.side_effect = RuntimeError("transfer failed")
@@ -1165,7 +1276,103 @@ async def test_cross_engine_router_releases_trt_source_owner(
         await actor._infer("generate", "prompt", {}, request_id="trt")
     prefill.release_trt_pd_request.assert_awaited_once()
     assert prefill.release_trt_pd_request.call_args.args == ("trt",)
+    assert not actor._pd_load
     assert not actor._trt_prefill_requests and not actor._request_set
+
+
+@pytest.mark.asyncio
+async def test_late_unpin_cannot_release_reused_trt_request(router):
+    actor, prefill, decode = router
+    actor._model_engine = "trt-llm"
+    prefill.release_trt_pd_request = AsyncMock()
+
+    async def chunks():
+        yield b"chunk"
+
+    async def start():
+        decode.generate.return_value = chunks()
+        return await actor._infer(
+            "generate", "prompt", {"stream": True}, request_id="r"
+        )
+
+    old = await start()
+    await actor.abort_request("r", block_duration=0)
+    new = await start()
+    try:
+        await old.aclose()
+        await actor.free_prefill_model_cache("r")
+        prefill.release_trt_pd_request.assert_awaited_once()
+        assert "r" in actor._request_set
+        assert await anext(new) == b"chunk"
+        await actor.__pre_destroy__()
+        assert prefill.release_trt_pd_request.await_count == 2
+        assert not actor._request_set and not actor._request_owners
+    finally:
+        await new.aclose()
+    assert prefill.release_trt_pd_request.await_count == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("recovered", [False, True])
+@pytest.mark.parametrize("finish", [False, True])
+async def test_late_stream_cleanup_preserves_reused_pd_request(
+    router, monkeypatch, recovered, finish
+):
+    monkeypatch.setattr("xinference.core.pd_model.XINFERENCE_PD_LOAD_ROUTING", True)
+    directory = AsyncMock()
+    directory.source.return_value = None
+    monkeypatch.setattr(xo, "actor_ref", AsyncMock(return_value=directory))
+    actor, prefill, decode = router
+    actor._model_engine = "heterogeneous"
+    await actor.remove_prefill_actor("p")
+    await actor.add_prefill_actor("pd-rep0", prefill, model_engine="TRT-LLM")
+    prefill.release_trt_pd_request = AsyncMock()
+
+    async def chunks():
+        yield b"first"
+        yield b"last"
+
+    async def start():
+        decode.generate.return_value = chunks()
+        stream = await actor.generate("prompt", {"stream": True}, request_id="r")
+        stream._actor_ref = actor
+        stream._gc_destroy = False
+        assert await anext(stream) == b"first"
+        return stream
+
+    old = await start()
+    await actor.abort_request("r", block_duration=0)
+    prefill.release_trt_pd_request.assert_awaited_once()
+    if recovered:
+        prefill = await _recover_trt_prefill(actor, prefill)
+        prefill.release_trt_pd_request = AsyncMock()
+    prefill.release_trt_pd_request.reset_mock()
+    decode.abort_request.reset_mock()
+    new = await start()
+    handoff = actor._direct_transfers["r"]
+    try:
+        # The old SSE response may disconnect after an explicit zero-block abort.
+        assert await actor.abort_request("r", stream_uid=old._uid) == "NO_OP"
+        if finish:
+            assert [chunk async for chunk in old] == [b"last"]
+        else:
+            await old.destroy()
+        await actor.free_prefill_model_cache("r")
+        decode.decrease_serve_count.assert_awaited_once()
+        decode.abort_request.assert_not_awaited()
+        prefill.release_trt_pd_request.assert_not_awaited()
+        assert actor._direct_transfers["r"] is handoff
+        assert actor._pd_load["r"] == (prefill, decode, 0)
+        assert not actor._prefill_load and actor._decode_load == {decode: 1}
+        with pytest.raises(RequestIdConflictError):
+            await actor._infer("generate", "duplicate", {}, request_id="r")
+    finally:
+        await new.destroy()
+    prefill.release_trt_pd_request.assert_awaited_once()
+    assert decode.decrease_serve_count.await_count == 2
+    assert not actor._request_set and not actor._trt_prefill_requests
+    assert not actor._pd_load and not actor._direct_transfers
+    assert not actor._prefill_load and not actor._decode_load
 
 
 @pytest.mark.asyncio
@@ -1274,3 +1481,91 @@ async def test_pd_request_validators_raise_client_errors(router, config, detail)
     prefill.generate.assert_not_awaited()
     decode.generate.assert_not_awaited()
     assert not actor._request_set
+
+
+@pytest.mark.asyncio
+async def test_sglang_releases_pressure_before_decode_completes(router, monkeypatch):
+    monkeypatch.setattr("xinference.core.pd_model.XINFERENCE_PD_LOAD_ROUTING", True)
+    actor, prefill, decode = router
+    actor._model_engine = "sglang"
+    decode_started = asyncio.Event()
+    prefill_finished = asyncio.Event()
+
+    async def run_prefill(*args, **kwargs):
+        await decode_started.wait()
+        assert actor._pd_load["r"] == (prefill, decode, 1)
+        prefill_finished.set()
+        return {}
+
+    async def run_decode(*args, **kwargs):
+        decode_started.set()
+        await prefill_finished.wait()
+        assert actor._pd_load["r"] == (prefill, decode, 0)
+        return {"choices": []}
+
+    prefill.generate.side_effect = run_prefill
+    decode.generate.side_effect = run_decode
+    await asyncio.wait_for(
+        actor._infer("generate", "prompt", {"max_tokens": 32}, request_id="r"), 2
+    )
+    assert not actor._pd_load
+
+
+@pytest.mark.asyncio
+async def test_role_pressure_is_independent_and_cleared_on_release(monkeypatch):
+    monkeypatch.setattr("xinference.core.pd_model.XINFERENCE_PD_LOAD_ROUTING", True)
+
+    class NoScan(dict):
+        def values(self):
+            pytest.fail("replica selection scanned the live requests")
+
+    router = PDModelActor("pair")
+    router._pd_load = NoScan()
+    router._prefill_replicas = {"a": "p1", "b": "p2"}
+    router._decode_replicas = {"c": "d1", "d": "d2"}
+    router._prefill_policy = RoundRobinSchedulingPolicy(["p1", "p2"])
+    router._decode_policy = RoundRobinSchedulingPolicy(["d1", "d2"])
+    router._request_set.update(["a", "b", "c"])
+    router._record_pair("a", "p1", "d2")
+    router._record_pair("b", "p2", "d2")
+    router._record_pair("c", "p1", "d1")
+    assert router._select_pair() == ("p2", "d1")
+    router._prefill_done("a", "p1", "d2")
+    router._prefill_done("c", "p1", "d1")
+    assert router._select_pair() == ("p1", "d1")
+    for name in ["a", "b", "c"]:
+        await router.free_prefill_model_cache(name)
+    assert not router._pd_load
+    assert not router._prefill_load and not router._decode_load
+
+
+@pytest.mark.asyncio
+async def test_pd_load_tracks_draining_actors_across_replacement(monkeypatch):
+    monkeypatch.setattr("xinference.core.pd_model.XINFERENCE_PD_LOAD_ROUTING", True)
+    router = PDModelActor("pd")
+    p = xo.ActorRef("host:1", "p")
+    d = xo.ActorRef("host:2", "d")
+    await router.add_prefill_actor("p", p)
+    await router.add_decode_actor("d", d)
+    old = router._start_request("old")
+    router._record_pair("old", p, d)
+
+    # A replacement can reuse a replica UID while the old prefill is draining.
+    replacement = xo.ActorRef("host:3", "p")
+    other = xo.ActorRef("host:4", "other-d")
+    await router.add_prefill_actor("p", replacement)
+    await router.add_prefill_actor("other-p", xo.ActorRef("host:5", "other-p"))
+    await router.add_decode_actor("other-d", other)
+    assert router._select_pair() == (replacement, other)
+
+    current = router._start_request("current")
+    router._record_pair("current", replacement, d)
+    await router._finish_request("old", old)
+    assert router._prefill_load == {replacement: 1}
+    assert router._decode_load == {d: 1}
+    router._prefill_done("current", replacement, d)
+    router._prefill_done("current", replacement, d)
+    assert not router._prefill_load
+    assert router._decode_load == {d: 1}
+    await router._finish_request("current", current)
+    assert not router._prefill_load and not router._decode_load

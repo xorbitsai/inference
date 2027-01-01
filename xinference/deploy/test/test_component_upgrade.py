@@ -882,8 +882,20 @@ def test_torch_backend_follows_the_installed_build(version, expected):
 
 @pytest.mark.asyncio
 @pytest.mark.platform_slow
+@pytest.mark.parametrize(
+    "repeat,extension",
+    [
+        ("none", ""),
+        ("dependency-extra", ""),
+        ("engine-extra", ""),
+        ("none", "upgrade_test_transport:create"),
+        ("dependency-extra", "upgrade_test_transport:create"),
+        # No installed distribution owns this module, so no pin can move.
+        ("dependency-extra", "upgrade_test_unowned:create"),
+    ],
+)
 async def test_worker_upgrade_updates_only_required_runtime_dependencies(
-    tmp_path, monkeypatch, package_index
+    tmp_path, monkeypatch, package_index, repeat, extension
 ):
     from ... import constants
 
@@ -903,11 +915,11 @@ async def test_worker_upgrade_updates_only_required_runtime_dependencies(
         "XINFERENCE_EXTENSIONS": "",
     }
 
-    def add_wheel(name, version, requires=(), extras=()):
+    def add_wheel(name, version, requires=(), extras=(), code=b""):
         files = (
             {"xinference/__init__.py": f"__version__ = {version!r}\n".encode()}
             if name == "xinference"
-            else {f"{name}.py": b""}
+            else {f"{name}.py": code}
         )
         filename = write_wheel(root, name, version, files, requires, extras=extras)
         package = root / name.replace("_", "-")
@@ -916,9 +928,29 @@ async def test_worker_upgrade_updates_only_required_runtime_dependencies(
             links.write(f'<a href="../{filename}">{filename}</a>\n')
 
     for version in ("1.0", "2.0"):
-        add_wheel("upgrade_test_transport", version)
+        # The transport can also provide a configured extension.
+        add_wheel(
+            "upgrade_test_transport",
+            version,
+            code=b"from types import SimpleNamespace\n\n\n"
+            b"def create():\n"
+            b"    return SimpleNamespace(name='transport', api_version=1)\n",
+        )
         add_wheel("upgrade_test_stable", version)
-    add_wheel("modelscope", "1.36.3", ["upgrade-test-transport>=1.0"])
+    if repeat == "dependency-extra":
+        # An unvisited extra of a dependency that only repeats a core
+        # requirement must not protect that requirement's source pin.
+        add_wheel(
+            "modelscope",
+            "1.36.3",
+            [
+                "upgrade-test-transport>=1.0",
+                'upgrade-test-transport>=1.0; extra == "hub"',
+            ],
+            ("hub",),
+        )
+    else:
+        add_wheel("modelscope", "1.36.3", ["upgrade-test-transport>=1.0"])
     add_wheel("modelscope", "1.40.3", ["upgrade-test-transport>=2.0"])
     add_wheel("upgrade_test_addon", "1.0", ["upgrade-test-transport<3"])
 
@@ -935,7 +967,13 @@ async def test_worker_upgrade_updates_only_required_runtime_dependencies(
                 modelscope,
                 "upgrade-test-stable>=1.0",
                 engine,
-                'upgrade-test-engine; extra == "engine"',
+                # An engine extra that repeats the base requirement exactly must
+                # still keep the installed engine pinned.
+                (
+                    f'{engine}; extra == "engine"'
+                    if repeat == "engine-extra"
+                    else 'upgrade-test-engine; extra == "engine"'
+                ),
             ],
             ("engine",),
         )
@@ -959,9 +997,6 @@ async def test_worker_upgrade_updates_only_required_runtime_dependencies(
         env=upgrade._environment(env),
         capture_output=True,
     )
-    candidate = await upgrade.prepare_upgrade(
-        "5.1.0", "worker", source, "5.0.0", env, lambda **fields: None
-    )
 
     def versions(python):
         return subprocess.check_output(
@@ -977,11 +1012,38 @@ async def test_worker_upgrade_updates_only_required_runtime_dependencies(
             text=True,
         ).split()
 
+    upgrades = tmp_path / "home/upgrades"
+    if extension:
+        # A distribution that provides a configured extension keeps its source
+        # pin, even when a core dependency could otherwise move it.
+        env["XINFERENCE_EXTENSIONS"] = extension
+        if extension.startswith("upgrade_test_transport:"):
+            subprocess.run(
+                [
+                    source,
+                    "-I",
+                    "-c",
+                    "import upgrade_test_transport as module; "
+                    "assert module.create().name == 'transport'",
+                ],
+                check=True,
+            )
+        before = set(upgrades.iterdir())
+        with pytest.raises(RuntimeError):
+            await upgrade.prepare_upgrade(
+                "5.1.0", "worker", source, "5.0.0", env, lambda **fields: None
+            )
+        assert set(upgrades.iterdir()) == before
+        assert versions(source) == ["5.0.0", "1.36.3", "1.0", "1.0", "1.0", "1.0"]
+        return
+
+    candidate = await upgrade.prepare_upgrade(
+        "5.1.0", "worker", source, "5.0.0", env, lambda **fields: None
+    )
     assert versions(candidate) == ["5.1.0", "1.40.3", "2.0", "1.0", "1.0", "1.0"]
     assert versions(source) == ["5.0.0", "1.36.3", "1.0", "1.0", "1.0", "1.0"]
 
     events = []
-    upgrades = tmp_path / "home/upgrades"
     before = set(upgrades.iterdir())
     with pytest.raises(RuntimeError, match="upgrade-test-engine"):
         await upgrade.prepare_upgrade(

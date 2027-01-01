@@ -172,6 +172,30 @@ def prepare_latents_with_noise(raw_prepare_latents: Callable, noise: torch.Tenso
 class DiffusionModel(SDAPIDiffusionModelMixin):
     _LIGHTNING_ADAPTER_NAME = "xinference_lightning"
 
+    @staticmethod
+    def _check_n(n: int) -> None:
+        """Reject a non-positive or non-integer ``n`` as a client error."""
+        if isinstance(n, bool) or not isinstance(n, int) or n < 1:
+            raise InvalidModelRequestError("n must be a positive integer")
+
+    @staticmethod
+    def _check_scalar_seed(seed: Any) -> None:
+        # torch.Generator.manual_seed accepts signed and unsigned 64-bit seeds.
+        if seed is None or isinstance(seed, (list, tuple)):
+            return
+        if (
+            isinstance(seed, bool)
+            or not isinstance(seed, int)
+            or not -(2**63) <= seed < 2**64
+        ):
+            raise InvalidModelRequestError(
+                "seed must be an integer between -9223372036854775808 and 18446744073709551615"
+            )
+
+    @staticmethod
+    def preflight_batching(kwargs: Dict[str, Any]) -> None:
+        ImageBatchingConfig.from_launch_kwargs(kwargs.copy())
+
     def __init__(
         self,
         model_uid: str,
@@ -462,6 +486,15 @@ class DiffusionModel(SDAPIDiffusionModelMixin):
                 self._model.load_lora_weights(
                     lora_model.local_path, **self._lora_load_kwargs
                 )
+            if len(self._lora_model) > 1:
+                # Each load deactivates the adapters loaded before it, and
+                # fuse_lora() skips inactive adapters.
+                loaded = self._model.get_list_adapters().values()
+                names = self._lora_fuse_kwargs.get("adapter_names") or sorted(
+                    {name for adapters in loaded for name in adapters}
+                )
+                if names:
+                    self._model.set_adapters(names)
             self._model.fuse_lora(**self._lora_fuse_kwargs)
             logger.info(f"Successfully loaded the LoRA for model {self._model_uid}.")
 
@@ -1202,6 +1235,8 @@ class DiffusionModel(SDAPIDiffusionModelMixin):
         response_format: str = "url",
         **kwargs,
     ):
+        self._check_n(n)
+        self._check_scalar_seed(kwargs.get("seed"))
         width, height = parse_image_size(size)
         generate_kwargs = self._model_spec.default_generate_config.copy()  # type: ignore
         generate_kwargs.update({k: v for k, v in kwargs.items() if v is not None})
@@ -1440,6 +1475,8 @@ class DiffusionModel(SDAPIDiffusionModelMixin):
         response_format: str = "url",
         **kwargs,
     ):
+        self._check_n(n)
+        self._check_scalar_seed(kwargs.get("seed"))
         generate_kwargs = (
             self._model_spec.default_generate_config or {}  # type: ignore
         ).copy()
@@ -1563,6 +1600,8 @@ class DiffusionModel(SDAPIDiffusionModelMixin):
         ability = "inpainting"
         if ability not in self._abilities:
             raise RuntimeError(f"{self._model_uid} does not support inpainting")
+        self._check_n(n)
+        self._check_scalar_seed(kwargs.get("seed"))
 
         generate_kwargs = (
             self._model_spec.default_generate_config or {}  # type: ignore
@@ -1591,6 +1630,13 @@ class DiffusionModel(SDAPIDiffusionModelMixin):
             else:
                 # /v1/images/edits sends an empty size to keep the input's size.
                 kwargs["width"], kwargs["height"] = image.size
+
+        # Match the VAE's input channels, e.g. an RGBA or grayscale PNG
+        # upload must become RGB for a 3-channel VAE.
+        if self._model_expects_four_channel_input(model):
+            image = self._ensure_four_channel_image(image, model)
+        else:
+            image = self._ensure_three_channel_image(image)
 
         if padding_image_to_multiple := kwargs.pop("padding_image_to_multiple", None):
             # Model like SD3 inpainting requires image's height and width is times of 16

@@ -336,7 +336,10 @@ def validate_reload_patch(engine: str, patch: Dict[str, Any]) -> None:
 
 
 def _watcher_command(
-    parent_pid: int, command: list[str], python_executable: Optional[str] = None
+    parent_pid: int,
+    command: list[str],
+    python_executable: Optional[str] = None,
+    directory: Optional[Path] = None,
 ) -> list[str]:
     # Running with -m imports xinference.model.llm before the watcher can start.
     # That loads engine registries and heavyweight libraries such as torch even
@@ -345,16 +348,15 @@ def _watcher_command(
         python_executable or sys.executable,
         str(Path(__file__).resolve()),
         str(parent_pid),
+        str(directory) if directory else "",
         *command,
     ]
 
 
 class WeightCacheDaemon:
-    """Keep GPU weights alive across engine restarts within one ModelActor.
+    """Keep GPU weights alive until their owning process releases them.
 
-    The actor and its GPU reservation outlive reload. Full model stop releases
-    the engine's IPC mappings before terminating the daemon. A parent watcher
-    also releases the daemon group if the actor process dies unexpectedly.
+    A watcher also tears down the daemon group if its owner exits unexpectedly.
     """
 
     def __init__(self, engine: str, model_path: str, config: Dict[str, Any]):
@@ -403,7 +405,9 @@ class WeightCacheDaemon:
             config["model"] = self.model_path
             config["weight-cache-socket-dir"] = str(self.directory)
             command = ["-m", "vllm.entrypoints.cli.main", "preload"]
-            ranks = int(config.get("tensor_parallel_size", 1))
+            ranks = int(config.get("tensor_parallel_size", 1)) * int(
+                config.get("pipeline_parallel_size", 1)
+            )
         else:
             config["model_path"] = self.model_path
             config["weight_cache_mode"] = "off"
@@ -418,16 +422,17 @@ class WeightCacheDaemon:
                 "--timeout",
                 str(timeout),
             ]
-            ranks = int(config.get("tp_size", 1))
+            ranks = int(config.get("tp_size", 1)) * int(config.get("pp_size", 1))
             for name, suffix in (
                 ("SGLANG_WEIGHT_CACHE_SOCKET_TEMPLATE", ".sock"),
                 ("SGLANG_WEIGHT_CACHE_READY_TEMPLATE", ".ready"),
             ):
-                self._saved_env[name] = os.environ.get(name)
                 env[name] = str(self.directory / ("{device_uuid}" + suffix))
-                # This subprocess serves one ModelActor. Engine children inherit
-                # the same private socket namespace as the standalone daemon.
-                os.environ[name] = env[name]
+                if environment is None:
+                    # A legacy in-process owner also launches the engine.
+                    # Managed owners never change their own environment.
+                    self._saved_env[name] = os.environ.get(name)
+                    os.environ[name] = env[name]
             # SGLang's config merger emits keys directly as CLI flags.
             config = {key.replace("_", "-"): value for key, value in config.items()}
         # JSON is a YAML subset, preserving nested engine configs and booleans.
@@ -448,6 +453,7 @@ class WeightCacheDaemon:
                     os.getpid(),
                     [*command, "--config", str(config_path)],
                     python_executable,
+                    self.directory,
                 ),
                 env=env,
                 stdout=self._log,
@@ -619,6 +625,7 @@ class BorrowedWeightCache(WeightCacheDaemon):
 class WeightCachedModel:
     _enable_weight_cache: bool = False
     _weight_cache: Optional[WeightCacheDaemon] = None
+    _borrow_weights: Optional[Callable[..., BorrowedWeightCache]] = None
     _weight_cache_engine: str
     _model_config: Any
     _n_worker: int
@@ -668,13 +675,27 @@ class WeightCachedModel:
         if sys.platform != "linux" or not torch.cuda.is_available():
             return "Weight caching requires Linux with CUDA or ROCm"
         if (
+            engine == "sglang"
+            and config.get("_xavier_cache_config") is not None
+            and not getattr(self, "_kv_handoff", False)
+        ):
+            return (
+                "SGLang Xavier weight caching requires a compatible shared GPU KV pool"
+            )
+        if (
             self._n_worker != 1
-            or config.get("pipeline_parallel_size", config.get("pp_size", 1)) != 1
+            or (
+                config.get("pipeline_parallel_size", config.get("pp_size", 1)) != 1
+                and not getattr(self, "_kv_handoff", False)
+            )
             or config.get("data_parallel_size", config.get("dp_size", 1)) != 1
             or config.get("nnodes", 1) != 1
-            or getattr(self, "_xavier_config", None) is not None
+            or (
+                getattr(self, "_xavier_config", None) is not None
+                and not (engine == "vllm" and getattr(self, "_kv_handoff", False))
+            )
             or getattr(self, "_nixl_config", None) is not None
-            or config.get("_xavier_cache_config") is not None
+            or (engine != "sglang" and config.get("_xavier_cache_config") is not None)
             or config.get("_nixl_config") is not None
             or config.get("kv_transfer_config")
             or config.get("disaggregation_mode", "null") not in ("null", None)
@@ -725,9 +746,14 @@ class WeightCachedModel:
             daemon_config = copy.deepcopy(config)
             # This is an engine process routing option, not a weight layout.
             daemon_config.pop("distributed_executor_backend", None)
-            daemon = WeightCacheDaemon(engine, self.model_path, daemon_config)
-            daemon.start()
-            self._weight_cache = daemon
+            if self._borrow_weights is not None:
+                self._weight_cache = self._borrow_weights(
+                    engine, self.model_path, daemon_config
+                )
+            else:
+                daemon = WeightCacheDaemon(engine, self.model_path, daemon_config)
+                daemon.start()
+                self._weight_cache = daemon
         assert self._weight_cache is not None
         config.update(self._weight_cache.client_config())
         # Publish a separate immutable snapshot. load() continues mutating the
@@ -748,6 +774,21 @@ class WeightCachedModel:
 
     def _reload_parameters(self) -> Dict[str, str]:
         parameters = dict(RELOAD_FIELDS[self._weight_cache_engine])
+        handoff = getattr(self, "_kv_handoff", None)
+        if handoff is False:
+            parameters = dict(HOT_RELOAD_FIELDS)
+        elif handoff:
+            allowed = {
+                "vllm": ("max_num_seqs", "max_num_batched_tokens", "reasoning_content"),
+                "sglang": (
+                    "max_running_requests",
+                    "max_prefill_tokens",
+                    "chunked_prefill_size",
+                    "schedule_conservativeness",
+                    "reasoning_content",
+                ),
+            }[self._weight_cache_engine]
+            parameters = {k: v for k, v in parameters.items() if k in allowed}
         abilities = getattr(getattr(self, "model_family", None), "model_ability", [])
         image_field = IMAGE_LIMIT_FIELDS[self._weight_cache_engine]
         limits = self._reload_config.get(image_field)
@@ -784,7 +825,12 @@ class WeightCachedModel:
                 "reasoning_content", self.reasoning_parser.reasoning_content
             )
         return {
-            "enabled": self._enable_weight_cache,
+            "enabled": self._enable_weight_cache and getattr(self, "_kv_handoff", True),
+            **(
+                {"kv_cache_handoff": True}
+                if getattr(self, "_kv_handoff", False)
+                else {}
+            ),
             "engine": self._weight_cache_engine,
             "model_config": config,
             "parameters": parameters,
@@ -816,10 +862,18 @@ class WeightCachedModel:
                 )
         config = {**copy.deepcopy(self._reload_config), **copy.deepcopy(patch)}
         parameters = self._reload_parameters()
+        if getattr(self, "_kv_handoff", False) and set(patch) - parameters.keys():
+            if self._weight_cache_engine == "sglang":
+                raise ValueError("Unsupported execution setting for SGLang KV handoff")
+            raise ValueError(
+                "KV handoff only supports changes to max_num_seqs, max_num_batched_tokens and supported parser settings"
+            )
         if "reasoning_content" in patch and "reasoning_content" not in parameters:
             raise ValueError("This model does not support reasoning-content parsing")
         if self._is_hot_patch(patch):
             return config
+        if getattr(self, "_kv_handoff", None) is False:
+            raise ValueError("vLLM engine replacement requires a shared GPU KV pool")
         if self._weight_cache is None:
             raise ValueError(
                 "Launch this model with enable_weight_cache=true before reloading"
@@ -870,6 +924,7 @@ class WeightCachedModel:
             from sglang.srt.server_args import ServerArgs
 
             candidate.pop("launch_timeout", None)
+            candidate.pop("_xavier_cache_config", None)
             ServerArgs(model_path=self.model_path, **candidate)
         return config
 
@@ -883,6 +938,12 @@ class WeightCachedModel:
             self._reload_config = config
             progress("ready")
             return
+        if getattr(self, "_kv_handoff", False):
+            # Older Workers can still call the destructive, same-process path.
+            label = "SGLang" if self._weight_cache_engine == "sglang" else "vLLM"
+            raise ValueError(
+                f"{label} engine replacement requires a Worker supporting KV handoff"
+            )
         previous = copy.deepcopy(self._reload_config)
 
         def load(config: Dict[str, Any]) -> None:
@@ -915,8 +976,6 @@ class WeightCachedModel:
 
 
 def _process_group_alive(pgid: int, exclude_pid: Optional[int] = None) -> bool:
-    import psutil
-
     try:
         os.killpg(pgid, 0)
     except ProcessLookupError:
@@ -925,19 +984,25 @@ def _process_group_alive(pgid: int, exclude_pid: Optional[int] = None) -> bool:
         # Darwin can report EPERM for an orphaned group containing only
         # zombies. Inspect live members before treating it as still running.
         pass
+    return any(_live_group_members(pgid, exclude_pid))
+
+
+def _live_group_members(pgid: int, exclude_pid: Optional[int]):
+    import psutil
+
     # Zombies have released GPU memory but can keep killpg(pgid, 0) alive until
     # reaped by init. The watcher itself must not count as a surviving rank.
     for process in psutil.process_iter(["pid", "status"]):
         try:
             if (
-                process.pid != exclude_pid
+                process.pid > 0
+                and process.pid != exclude_pid
                 and process.info["status"] != psutil.STATUS_ZOMBIE
                 and os.getpgid(process.pid) == pgid
             ):
-                return True
+                yield process
         except (ProcessLookupError, psutil.NoSuchProcess):
             continue
-    return False
 
 
 def _terminate_process_group(
@@ -948,7 +1013,18 @@ def _terminate_process_group(
 ) -> None:
     for sig in (signal.SIGTERM, signal.SIGKILL):
         try:
-            os.killpg(pgid, sig)
+            if sig == signal.SIGKILL and exclude_pid is not None:
+                # The watcher leads this group. It must survive escalation to
+                # wait for IPC leases and remove the dead owner's directory.
+                import psutil
+
+                for member in _live_group_members(pgid, exclude_pid):
+                    try:
+                        member.kill()
+                    except psutil.NoSuchProcess:
+                        continue
+            else:
+                os.killpg(pgid, sig)
         except ProcessLookupError:
             return
         except PermissionError:
@@ -965,7 +1041,7 @@ def _terminate_process_group(
     raise RuntimeError("Weight cache process group did not terminate")
 
 
-def _run_watched(parent_pid: int, command: list) -> int:
+def _run_watched(parent_pid: int, directory: str, command: list) -> int:
     stopping = False
 
     def request_stop(signum, frame):
@@ -973,6 +1049,16 @@ def _run_watched(parent_pid: int, command: list) -> int:
         stopping = True
 
     signal.signal(signal.SIGTERM, request_stop)
+    # Publish liveness before any rank can allocate GPU memory. Even if the
+    # owner dies before exporting the descriptor, the Worker can see this lease.
+    registry = os.environ.pop("_XINFERENCE_WEIGHT_REGISTRY", None)
+    if registry:
+        import fcntl
+
+        lease_file = open(registry, "ab")
+        fcntl.flock(lease_file, fcntl.LOCK_SH)
+        if os.getppid() != parent_pid:
+            return 1
     child = subprocess.Popen([sys.executable, *command])
     try:
         while child.poll() is None and not stopping:
@@ -982,8 +1068,27 @@ def _run_watched(parent_pid: int, command: list) -> int:
     finally:
         _terminate_process_group(os.getpgrp(), exclude_pid=os.getpid(), reap=child.poll)
         child.wait(timeout=5)
+        if (
+            directory
+            and Path(directory).name.startswith("xinfw-")
+            and os.getppid() != parent_pid
+        ):
+            # SIGKILL bypasses the owner's TemporaryDirectory finalizer. A
+            # live importer may still need its private KV records.
+            import fcntl
+            import shutil
+            from contextlib import ExitStack, suppress
+
+            root = Path(directory)
+            with ExitStack() as stack:
+                for pool in ("kv", "sglang-kv"):
+                    for path in (root / pool).glob("*.ipc"):
+                        with suppress(FileNotFoundError):
+                            lease = stack.enter_context(path.open("rb"))
+                            fcntl.flock(lease, fcntl.LOCK_EX)
+                shutil.rmtree(root, ignore_errors=True)
     return child.returncode
 
 
 if __name__ == "__main__":
-    sys.exit(_run_watched(int(sys.argv[1]), sys.argv[2:]))
+    sys.exit(_run_watched(int(sys.argv[1]), sys.argv[2], sys.argv[3:]))

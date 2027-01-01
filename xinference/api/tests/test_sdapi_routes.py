@@ -19,6 +19,7 @@ from ...core.supervisor_upgrade import SupervisorGateway
 from ..restful_api import RESTfulAPI
 from ..routers.images import register_routes
 from ..schemas import SDAPIControlNetDetect, SDAPIImg2imgRequst, SDAPITxt2imgRequst
+from .deep_json import too_deeply_nested
 
 
 def request(payload=None, query=b""):
@@ -332,3 +333,63 @@ async def test_actor_abort_reports_cancelled_task_when_model_returns_noop():
     finally:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["sdapi_txt2img", "sdapi_img2img"])
+@pytest.mark.parametrize("extra", ["[1]", "1", "not json", "too deep"])
+async def test_sdapi_rejects_bad_kwargs_before_the_model(api, route, extra):
+    actor = SimpleNamespace(uid="sd", txt2img=AsyncMock(), img2img=AsyncMock())
+    api._get_supervisor_ref.return_value.get_model = AsyncMock(return_value=actor)
+    if extra == "too deep":
+        extra = too_deeply_nested().decode()
+    payload = {"model": "sd", "kwargs": extra}
+    if route == "sdapi_img2img":
+        payload["init_images"] = ["image"]
+    with pytest.raises(HTTPException) as exc:
+        await getattr(api, route)(request(payload))
+    assert exc.value.status_code == 400
+    actor.txt2img.assert_not_called()
+    actor.img2img.assert_not_called()
+    api._report_error_event.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_sdapi_merges_object_kwargs(api):
+    actor = SimpleNamespace(uid="sd", txt2img=AsyncMock(return_value='{"images": []}'))
+    api._get_supervisor_ref.return_value.get_model = AsyncMock(return_value=actor)
+    result = await api.sdapi_txt2img(
+        request({"model": "sd", "kwargs": json.dumps({"guidance_rescale": 0.5})})
+    )
+    assert result.status_code == 200
+    assert actor.txt2img.call_args.kwargs["guidance_rescale"] == 0.5
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["sdapi_txt2img", "sdapi_img2img"])
+async def test_sdapi_internal_fields_are_not_expanded_to_model(api, route):
+    actor = SimpleNamespace(
+        uid="sd",
+        txt2img=AsyncMock(return_value='{"images": []}'),
+        img2img=AsyncMock(return_value='{"images": []}'),
+    )
+    api._get_supervisor_ref.return_value.get_model = AsyncMock(return_value=actor)
+    internal = {
+        "inference_execution_handle": "exec-handle",
+        "_priority_request_id": "priority-request",
+        "_request_priority": 9,
+        "_chat_reservation_id": "reservation",
+    }
+    payload = {
+        "model": "sd",
+        "kwargs": json.dumps({"guidance_rescale": 0.5, **internal}),
+    }
+    if route == "sdapi_img2img":
+        payload["init_images"] = ["image"]
+    result = await getattr(api, route)(request(payload))
+    assert result.status_code == 200
+    method = actor.txt2img if route == "sdapi_txt2img" else actor.img2img
+    forwarded = method.call_args.kwargs
+    assert "kwargs" not in forwarded
+    assert forwarded["guidance_rescale"] == 0.5
+    assert not set(internal).intersection(forwarded)

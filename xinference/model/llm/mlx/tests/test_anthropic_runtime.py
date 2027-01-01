@@ -800,7 +800,9 @@ async def test_fallback_decode_and_close_do_not_block_actor_loop(stream):
     from unittest.mock import AsyncMock
 
     model = control_model()
-    model._batch_model = SimpleNamespace(generate=AsyncMock(return_value=("batch", {})))
+    model._batch_model = SimpleNamespace(
+        generate=AsyncMock(return_value=("batch", {}, "stop"))
+    )
     owner = threading.get_ident()
     workers = []
     ticks = []
@@ -1356,6 +1358,7 @@ def test_serial_stop_usage_and_kv_tokens_stay_aligned(
     model._prompt_cache = core.PromptCache() if mode == "standard" else None
     model._tokenizer = SimpleNamespace(
         encode=lambda text: prompt if text == "prompt" else prompt + generated + [42],
+        decode=lambda tokens, **kwargs: "x" * len(tokens),
         eos_token_id=99,
         eos_token_ids={98, 99},
     )
@@ -1578,6 +1581,7 @@ async def test_interrupted_serial_cache_is_discarded_before_next_request(
     model._cleanup_memory = lambda: None
     model._tokenizer = SimpleNamespace(
         encode=lambda text: prompt if text == "prompt" else prompt + [42],
+        decode=lambda tokens, **kwargs: "x" * len(tokens),
         eos_token_id=99,
     )
     previous_cache = model._prompt_cache

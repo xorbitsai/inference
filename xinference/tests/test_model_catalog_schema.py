@@ -286,6 +286,22 @@ def test_multiple_audio_engine_variants_in_one_file(tmp_path):
     validate(tmp_path, "audio", [first, second])
 
 
+def test_grouped_audio_requires_valid_engine_and_sources(tmp_path):
+    record = model_record("audio")
+    spec = {"engine": "vLLM", "model_src": record.pop("model_src")}
+    record["model_specs"] = [spec]
+    validate(tmp_path, "audio", [record])
+    for bad_spec in (
+        {"model_src": spec["model_src"]},
+        {**spec, "engine": "unsupported"},
+        {**spec, "model_src": {"huggingface": {"model_id": "org/demo", "typo": 1}}},
+        {**spec, "virtualenv": {"packages": "vllm"}},
+    ):
+        record["model_specs"] = [bad_spec]
+        with pytest.raises(ValueError):
+            validate(tmp_path, "audio", [record])
+
+
 def test_audio_gguf_requires_per_source_quantizations_and_template(tmp_path):
     record = model_record("audio")
     record.update(model_format="ggufv2", engine="llama.cpp")
@@ -301,12 +317,15 @@ def test_audio_gguf_requires_per_source_quantizations_and_template(tmp_path):
             validate(tmp_path, "audio", [record])
 
 
-@pytest.mark.parametrize("kind", ["image", "world"])
+@pytest.mark.parametrize("kind", ["audio", "image", "world"])
 def test_direct_and_grouped_sources_are_mutually_exclusive(tmp_path, kind):
     record = model_record(kind)
     source = record.pop("model_src")
     variant = {"model_src": source}
-    if kind == "world":
+    if kind == "audio":
+        variant["engine"] = "vLLM"
+        record["model_format"] = "pytorch"
+    elif kind == "world":
         record["model_family"] = record.pop("model_name")
         variant["model_name"] = "demo-1B"
     else:

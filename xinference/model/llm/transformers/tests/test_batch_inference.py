@@ -14,9 +14,11 @@
 # limitations under the License.
 
 import asyncio
+from concurrent.futures import Future
 from copy import deepcopy
+from importlib import import_module
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 import torch
@@ -82,6 +84,68 @@ def test_chat_batch_renders_tool_call_turn_without_content(model_name, content):
     assert "TOOL_RESULT_42" in prompt
 
 
+def test_chat_model_batch_keeps_generate_prompt_raw():
+    from ... import BUILTIN_LLM_FAMILIES
+    from ..core import PytorchChatModel
+
+    model = object.__new__(PytorchChatModel)
+    model.model_family = next(
+        f for f in BUILTIN_LLM_FAMILIES if f.model_name == "qwen2.5-instruct"
+    )
+    model.reasoning_parser = None
+    model._tokenizer = None
+    model._context_length = 8192
+
+    # /v1/completions on a chat model sends a plain prompt string through the
+    # same batch as chat requests.
+    generate = InferenceRequest("Once upon a time", None, True, "generate", {})
+    chat = InferenceRequest(
+        [{"role": "user", "content": "Once upon a time"}], None, True, "chat", {}
+    )
+    for request in (generate, chat):
+        request.sanitized_generate_config = {"max_tokens": 16, "stream_interval": 1}
+    model.prepare_batch_inference([generate, chat])
+
+    assert generate.error_msg is None
+    assert not generate.stopped
+    assert generate.full_prompt is None
+    assert chat.error_msg is None
+    assert "<|im_start|>user\nOnce upon a time<|im_end|>" in chat.full_prompt
+
+
+def test_chatglm_batch_keeps_generate_prompt_raw():
+    from ... import BUILTIN_LLM_FAMILIES
+    from ..chatglm import ChatglmPytorchChatModel
+
+    model = object.__new__(ChatglmPytorchChatModel)
+    model.model_family = next(
+        f for f in BUILTIN_LLM_FAMILIES if f.model_name == "glm4-chat"
+    )
+    model.reasoning_parser = None
+    model._tokenizer = None
+    model._context_length = 8192
+
+    # /v1/completions on a chat model sends a plain prompt string through the
+    # same batch as chat requests.
+    generate = InferenceRequest("Once upon a time", None, True, "generate", {})
+    chat = InferenceRequest(
+        [{"role": "user", "content": "Once upon a time"}], None, True, "chat", {}
+    )
+    for request in (generate, chat):
+        request.sanitized_generate_config = {"max_tokens": 16, "stream_interval": 1}
+    model.prepare_batch_inference([generate, chat])
+
+    assert generate.error_msg is None
+    assert not generate.stopped
+    assert generate.prompt == "Once upon a time"
+    assert generate.full_prompt is None
+    assert chat.error_msg is None
+    assert not chat.stopped
+    assert isinstance(chat.prompt, list)
+    assert chat.prompt[-1]["content"] == "Once upon a time"
+    assert "Once upon a time" in chat.full_prompt
+
+
 @pytest.mark.parametrize(
     "temperature,repetition_penalty,top_p,top_k",
     [
@@ -106,6 +170,14 @@ def test_get_token_from_batched_logits(
     )
 
     assert token == 3
+
+
+@pytest.mark.parametrize("penalty, expected", [(0.0, 0), (0.8, 1), (1.0, 0), (1.1, 0)])
+def test_repetition_penalty_below_one_rewards_seen_tokens(penalty, expected):
+    # Token 1 occurs in the prompt. Only a penalty below one boosts it past 0.
+    logits = torch.tensor([[[4.5, 4.0, 0.0, 0.0]]])
+    token = _get_token_from_logits(_make_request(), 0, logits, 0.0, penalty, 1.0, -1)
+    assert token == expected
 
 
 def test_top_p_applies_to_the_tokens_top_k_keeps():
@@ -157,6 +229,27 @@ def test_logits_processor_matches_transformers_order(
 
     assert torch.equal(torch.isinf(processed), torch.isinf(reference))
     assert torch.allclose(torch.softmax(processed, -1), torch.softmax(reference, -1))
+
+
+@pytest.mark.parametrize("top_p", [1.0, 0.95])
+def test_get_token_from_fp16_logits_with_small_temperature(top_p: float):
+    # Only the second request's last position can produce token 2 or 3.
+    logits = torch.zeros((2, 2, 4), dtype=torch.float16)
+    logits[..., :2] = 1.0
+    logits[1, -1, 2:] = 8.0
+
+    token = _get_token_from_logits(_make_request(), 1, logits, 1e-4, 1.0, top_p, -1)
+    assert token in (2, 3)
+
+
+def test_get_token_from_fp16_logits_greedy_with_small_temperature():
+    # top_p=0 is greedy, but the temperature still scales the scores. Both
+    # 8.0 / 1e-4 and 7.9 / 1e-4 pass the fp16 maximum, so fp16 scores tie.
+    logits = torch.tensor([[[8.0, 7.9, 0.0, -1.0]]], dtype=torch.float16)
+
+    token = _get_token_from_logits(_make_request(), 0, logits, 1e-4, 1.0, 0.0, -1)
+
+    assert token == 0
 
 
 def _make_legacy_cache(batch_size: int, seq_len: int):
@@ -215,7 +308,9 @@ class _TokenStreamRuntime:
         return {"input_ids": torch.ones((len(prompts), 1), dtype=torch.long)}
 
 
-def _load_token_stream_model(monkeypatch, tmp_path, model_class, model_config):
+def _load_token_stream_model(
+    monkeypatch, tmp_path, model_class, model_config, load=True
+):
     family = SimpleNamespace(
         model_name="test",
         model_family=None,
@@ -251,7 +346,8 @@ def _load_token_stream_model(monkeypatch, tmp_path, model_class, model_config):
     monkeypatch.setattr(model, "build_decode_kwargs", runtime.build_decode_kwargs)
     if hasattr(model, "chat"):
         monkeypatch.setattr(model, "_get_full_prompt", lambda *args: "prompt")
-    model.load()
+    if load:
+        model.load()
     return model
 
 
@@ -489,6 +585,66 @@ def test_stop_strings_use_earliest_match(monkeypatch, stream, stop, suffix):
     assert request.finish_reason == "stop"
 
 
+@pytest.mark.parametrize(
+    "stop,expected,finish_reason",
+    [("22", "5", "stop"), ("23", "5222", "length"), (["9", "222"], "5", "stop")],
+)
+def test_stream_holds_back_partial_stop_strings(
+    monkeypatch, stop, expected, finish_reason
+):
+    # The tokens decode to "5222"; streamed chunks must not contain the start
+    # of a stop string that completes on a later token.
+    request = _make_token_limit_request(4, stream=True, stop=stop)
+
+    _run_step(monkeypatch, request, decode_round=5)
+
+    chunks = [chunk for chunk in request.completion if isinstance(chunk, dict)]
+    assert "".join(chunk["choices"][0]["text"] for chunk in chunks) == expected
+    assert request.finish_reason == finish_reason
+
+
+def test_stream_opens_once_while_stop_prefix_is_held(monkeypatch):
+    # "5", "52" and "522" are all held as prefixes of the stop string, so no
+    # text is sent before it completes; the stream must still open only once.
+    request = _make_token_limit_request(4, stream=True, stop="522")
+
+    _run_step(monkeypatch, request, decode_round=5)
+
+    assert request.completion.count("<bos_stream>") == 1
+    chunks = [chunk for chunk in request.completion if isinstance(chunk, dict)]
+    assert "".join(chunk["choices"][0]["text"] for chunk in chunks) == ""
+    assert request.finish_reason == "stop"
+
+
+class _Fp16TokenStreamModel(_TokenStreamModel):
+    def __call__(self, **kwargs):
+        out = super().__call__(**kwargs)
+        out.logits = out.logits.half()
+        return out
+
+
+def test_legacy_batch_keeps_the_neighbours_of_a_small_temperature_request():
+    # fp16 logits of 100 / 1e-4 are past the fp16 maximum. The three requests
+    # share one batch, and a failed sample fails every request in it.
+    requests = [_make_token_limit_request(3, stream=False) for _ in range(3)]
+    for request, temperature in zip(requests, (1e-4, 0.8, 0.0)):
+        request.sanitized_generate_config["temperature"] = temperature
+    runtime = _TokenStreamRuntime()
+
+    batch_utils.batch_inference_one_step(
+        runtime,
+        requests,
+        runtime.model_uid,
+        _Fp16TokenStreamModel(),
+        _TokenStreamTokenizer(),
+    )
+
+    assert [bool(request.error_msg) for request in requests] == [False] * 3
+    for request in requests:
+        assert request.finish_reason == "length"
+        assert request.completion[0]["choices"][0]["text"] == "522"
+
+
 def _chunk(text):
     return {
         "id": "test",
@@ -565,3 +721,269 @@ def test_chat_batch_formats_each_request_with_its_own_reasoning_context(
 
     assert split(zero) == ("", "It is 4.")
     assert split(default) == ("Two plus two.", "It is 4.")
+
+
+def _assert_legacy_stop(
+    request: InferenceRequest,
+    text: str,
+    completion_tokens: int,
+    stop_sequence: str | None = None,
+) -> None:
+    assert request.finish_reason == "stop"
+    completion = request.completion
+    if request.stream:
+        assert completion[0] == "<bos_stream>"
+        assert completion.count("<bos_stream>") == 1
+        assert completion[-2] == "<eos_stream>"
+        assert completion.count("<eos_stream>") == 1
+        assert completion[-1]["choices"] == []
+        chunks = completion[1:-2]
+    else:
+        assert len(completion) == 1
+        chunks = completion
+
+    choices = [chunk["choices"][0] for chunk in chunks]
+    assert "".join(choice["text"] for choice in choices) == text
+    assert [c["finish_reason"] for c in choices if c["finish_reason"]] == ["stop"]
+    assert choices[-1]["finish_reason"] == "stop"
+    assert choices[-1].get("stop_sequence") == stop_sequence
+    assert completion[-1]["usage"] == {
+        "prompt_tokens": 14,
+        "completion_tokens": completion_tokens,
+        "total_tokens": 14 + completion_tokens,
+    }
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["non-stream", "stream"])
+@pytest.mark.parametrize("max_tokens", [3, 1])
+@pytest.mark.parametrize("source", ["caller", "eos"])
+def test_legacy_stop_id_includes_prefill_token(monkeypatch, stream, max_tokens, source):
+    request = _make_token_limit_request(max_tokens, stream=stream, include_usage=stream)
+    if source == "eos":
+        monkeypatch.setattr(_TokenStreamTokenizer, "eos_token_id", 5)
+    else:
+        request.sanitized_generate_config["stop_token_ids"] = [5]
+
+    _run_step(monkeypatch, request, decode_round=3)
+
+    _assert_legacy_stop(request, "", int(stream))
+    assert request.visible_new_tokens_count == 1
+    assert request.new_tokens == [5, 2, 2, 2]
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["non-stream", "stream"])
+@pytest.mark.parametrize(
+    "stop_ids, text, stop_sequence", [([], "User", ":"), ([5], "", None)]
+)
+def test_legacy_stop_string_includes_prefill_token(
+    monkeypatch, stream, stop_ids, text, stop_sequence
+):
+    # The second token completes "er:,", which starts before the first match.
+    request = _make_token_limit_request(
+        3, stream=stream, include_usage=stream, stop=[":", "er:,"]
+    )
+    request.sanitized_generate_config["stop_token_ids"] = stop_ids
+    monkeypatch.setattr(
+        _TokenStreamTokenizer,
+        "decode",
+        lambda self, tokens, **kwargs: "".join(
+            "User:" if token == 5 else "," for token in tokens
+        ),
+    )
+
+    _run_step(monkeypatch, request, decode_round=3)
+
+    _assert_legacy_stop(request, text, int(stream), stop_sequence)
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["non-stream", "stream"])
+@pytest.mark.parametrize("stop, text", [(None, "5"), ("52", "")])
+def test_legacy_stop_id_on_second_token(monkeypatch, stream, stop, text):
+    # On later tokens a simultaneous string match still sets the text boundary.
+    request = _make_token_limit_request(
+        3, stream=stream, include_usage=stream, stop=stop
+    )
+    request.sanitized_generate_config["stop_token_ids"] = [2]
+
+    _run_step(monkeypatch, request, decode_round=3)
+
+    _assert_legacy_stop(request, text, 1 + int(stream), stop)
+
+
+@pytest.mark.asyncio
+async def test_legacy_prefill_stop_keeps_batch_peer(monkeypatch, tmp_path):
+    from transformers import LlamaConfig
+
+    from ....scheduler.batch import BatchScheduler
+    from ..core import PytorchChatModel
+
+    model = _load_token_stream_model(
+        monkeypatch,
+        tmp_path,
+        PytorchChatModel,
+        {"enable_chunked_prefill": False, "max_num_seqs": 2, "context_length": 64},
+    )
+    model._model.config = LlamaConfig(num_hidden_layers=1)
+    scheduler = model._batch_scheduler
+    assert isinstance(scheduler, BatchScheduler)
+    peer = Future()
+    await scheduler.add_request(
+        "peer",
+        peer,
+        "generate",
+        {"max_tokens": 40, "temperature": 0.0, "repetition_penalty": 1.0},
+    )
+    await scheduler.step()
+
+    stream_queue = asyncio.Queue()
+    await scheduler.add_request(
+        [{"role": "user", "content": "hi"}],
+        stream_queue,
+        "chat",
+        {
+            "stream": True,
+            "stream_options": {"include_usage": True},
+            "max_tokens": 3,
+            "temperature": 0.0,
+            "repetition_penalty": 1.0,
+            "stop_token_ids": [5],
+        },
+    )
+    model._model.reset_mock()
+    await scheduler.step()
+
+    async def drain_stream():
+        return [chunk async for chunk in model._queue_to_async_generator(stream_queue)]
+
+    chunks = await asyncio.wait_for(drain_stream(), timeout=5)
+    choices = [chunk["choices"][0] for chunk in chunks if chunk["choices"]]
+    assert [c["finish_reason"] for c in choices if c["finish_reason"]] == ["stop"]
+    assert [c["delta"]["role"] for c in choices if "role" in c["delta"]] == [
+        "assistant"
+    ]
+    assert "".join(c["delta"].get("content") or "" for c in choices) == ""
+    assert chunks[-1]["choices"] == []
+    assert chunks[-1]["usage"]["completion_tokens"] == 1
+
+    batch_sizes = [
+        call.kwargs["input_ids"].shape[0] for call in model._model.call_args_list
+    ]
+    assert batch_sizes == [1] + [2] * 16
+    assert not peer.done()
+    await scheduler.step()
+    result = peer.result(timeout=0)
+    assert result["choices"][0]["finish_reason"] == "length"
+    assert result["choices"][0]["text"] == "5" + "2" * 39
+
+
+def _model_actor(monkeypatch, model):
+    from .....core.model import ModelActor
+    from ..core import logger
+
+    model.model_family.to_description = lambda: {}
+    actor = ModelActor("supervisor", "worker", model, "test-0")
+    actor._model_state, actor.record_metrics = "ready", AsyncMock()
+    warning = Mock()
+    monkeypatch.setattr(logger, "warning", warning)
+    return actor, warning
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("max_num_seqs", [1, 16])
+async def test_ignored_params_warn_direct_and_batched(
+    monkeypatch, tmp_path, max_num_seqs
+):
+    from ..gemma4 import Gemma4ChatModel
+
+    model = _load_token_stream_model(
+        monkeypatch, tmp_path, Gemma4ChatModel, {"max_num_seqs": max_num_seqs}
+    )
+    assert (model._batch_scheduler is None) == (max_num_seqs == 1)
+    monkeypatch.setattr(model, "build_direct_chat_result", Mock(return_value={}))
+    actor, warning = _model_actor(monkeypatch, model)
+    messages = [{"role": "user", "content": "hi"}]
+    try:
+        for config in (
+            {"seed": None, "logprobs": False, "presence_penalty": 0.0},
+            {"response_format": {"type": "text"}},
+            {"seed": 0, "response_format": {"type": "json_object"}},
+            {"seed": 1, "logprobs": 0, "guided_decoding_backend": "outlines"},
+        ):
+            await actor.chat(
+                messages, {"max_tokens": 2, "repetition_penalty": 1.0, **config}
+            )
+    finally:
+        model.stop()
+    assert [call.args[-1] for call in warning.call_args_list] == [
+        "response_format, seed",
+        "guided_decoding_backend, logprobs",
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "module, name",
+    [
+        ("chatglm", "ChatglmPytorchChatModel"),
+        ("gpt_oss", "GPTOSSPytorchChatModel"),
+        ("multimodal.glm4v", "Glm4VModel"),
+        ("multimodal.minicpmv26", "MiniCPMV26Model"),
+        ("multimodal.minicpmv45", "MiniCPMV45Model"),
+        ("multimodal.minicpmv46", "MiniCPMV46Model"),
+        ("multimodal.minicpmv47", "MiniCPMV47Model"),
+        ("multimodal.qwen2_vl", "Qwen2VLChatModel"),
+    ],
+)
+async def test_ignored_params_warn_for_overriding_models(
+    monkeypatch, tmp_path, module, name
+):
+    model_class = getattr(import_module(f"...{module}", __name__), name)
+    model = _load_token_stream_model(monkeypatch, tmp_path, model_class, {}, load=False)
+    monkeypatch.setattr(model, "chat", AsyncMock(return_value={}))
+    monkeypatch.setattr(model, "generate", AsyncMock(return_value={}))
+    actor, warning = _model_actor(monkeypatch, model)
+    await actor.chat([], {"seed": 1})
+    await actor.generate("prompt", {"presence_penalty": 1.5})
+    assert [call.args[-1] for call in warning.call_args_list] == [
+        "seed",
+        "presence_penalty",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_ignored_response_format_warns_for_completions(monkeypatch, tmp_path):
+    from .....api.restful_api import RESTfulAPI
+    from ..core import PytorchModel
+
+    model = _load_token_stream_model(
+        monkeypatch, tmp_path, PytorchModel, {}, load=False
+    )
+    generate = AsyncMock(return_value="{}")
+    monkeypatch.setattr(model, "generate", generate)
+    actor, warning = _model_actor(monkeypatch, model)
+    ref = SimpleNamespace(
+        uid=b"m-0",
+        is_vllm_backend=AsyncMock(return_value=False),
+        generate=actor.generate,
+    )
+    supervisor = SimpleNamespace(
+        get_model=AsyncMock(return_value=ref),
+        describe_model=AsyncMock(return_value={"model_engine": "transformers"}),
+    )
+    api = object.__new__(RESTfulAPI)
+    api._get_supervisor_ref = AsyncMock(return_value=supervisor)
+    api._set_trace_model = api._set_trace_model_type = Mock()
+    api._check_model_access = Mock()
+    api._report_error_event = AsyncMock()
+
+    counts = []
+    for kind in ("text", "json_object", "json_object"):
+        body = {"model": "m", "prompt": "hi", "response_format": {"type": kind}}
+        request = SimpleNamespace(
+            json=AsyncMock(return_value=body), headers={}, state=SimpleNamespace()
+        )
+        await api.create_completion(request)
+        assert "response_format" not in generate.await_args.args[1]
+        counts.append(warning.call_count)
+    assert counts == [0, 1, 1]
+    assert warning.call_args.args[-1] == "response_format"

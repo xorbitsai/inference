@@ -36,10 +36,12 @@ from .reasoning_controls import (
 )
 from .reasoning_parser import (
     KimiK3ReasoningParser,
+    MuseReasoningParser,
     ReasoningParser,
     SeedOssReasoningParser,
 )
 from .tool_parsers import TOOL_PARSERS
+from .tool_parsers.muse_tool_parser import is_muse_family
 
 if TYPE_CHECKING:
     from .llm_family import LLMFamilyV2, LLMSpecV1
@@ -65,6 +67,7 @@ def _template_zero_budget(model: Any) -> bool:
 class LLM(abc.ABC):
     _auto_yarn_env: Optional[str] = None
     supports_cache_salt = False
+    supports_full_duplex = False
     allow_batch = False
     supports_tool_controls = False
     supports_parallel_tool_controls = True
@@ -104,7 +107,7 @@ class LLM(abc.ABC):
         self.model_spec = model_family.model_specs[0]
         self.quantization = model_family.model_specs[0].quantization
         self.model_path = model_path
-        self.reasoning_parser = None
+        self.reasoning_parser: Optional[ReasoningParser] = None
         self.tool_parser = None
         if args:
             raise ValueError(f"Unrecognized positional arguments: {args}")
@@ -160,7 +163,9 @@ class LLM(abc.ABC):
         prepare_prompt = getattr(self, "_prepare_reasoning_prompt", None)
         if prepare_prompt is not None:
             prompt = prepare_prompt(prompt, config)
-        return len(tokenizer.encode(prompt))
+        from .utils import drop_repeated_bos
+
+        return len(tokenizer.encode(drop_repeated_bos(prompt, tokenizer)))
 
     def _reasoning_effort_capability(self):
         resolver = getattr(self.model_family, "get_reasoning_effort", None)
@@ -505,6 +510,8 @@ class LLM(abc.ABC):
     def match(
         cls, llm_family: "LLMFamilyV2", llm_spec: "LLMSpecV1", quantization: str
     ) -> bool:
+        if ("full_duplex" in llm_family.model_ability) != cls.supports_full_duplex:
+            return False
         lib_result = cls.check_lib()
         if lib_result != True:
             return False
@@ -527,18 +534,22 @@ class LLM(abc.ABC):
                 "enable_thinking cannot be disabled for non hybrid model, will be ignored"
             )
         abilities = self.model_family.model_ability or []
-        if self.model_family.model_name == "Kimi-K3":
-            self.reasoning_parser = KimiK3ReasoningParser(  # type: ignore
-                reasoning_content
-            )
+        if is_muse_family(self.model_family):
+            self.reasoning_parser = MuseReasoningParser(reasoning_content)
+            return
+        if self.model_family.model_name in ("Kimi-K3", "Kimi-K3.1-Pro"):
+            self.reasoning_parser = KimiK3ReasoningParser(reasoning_content)
             return
         # Seed-OSS writes its own start tag, and thinking_budget=0 closes reasoning
         # in the prompt, so a missing tag means there is no reasoning.
         seed_oss = self.model_family.reasoning_start_tag == "<seed:think>"
-        auto_insert_start_tag = "hybrid" not in abilities and not seed_oss
+        auto_insert_start_tag = (
+            "hybrid" not in abilities
+            or getattr(self.model_family, "tool_parser", None) == "hy4"
+        ) and not seed_oss
         # Initialize reasoning parser if model has reasoning ability
         parser_class = SeedOssReasoningParser if seed_oss else ReasoningParser
-        self.reasoning_parser = parser_class(  # type: ignore
+        self.reasoning_parser = parser_class(
             reasoning_content,
             self.model_family.reasoning_start_tag,  # type: ignore
             self.model_family.reasoning_end_tag,  # type: ignore
@@ -548,7 +559,7 @@ class LLM(abc.ABC):
                 getattr(self.model_family, "model_family", None)
                 or self.model_family.model_name
             )
-            != "glm-5.3",
+            not in ("glm-5.3", "glm-5.4", "MiniMax-M2.7"),
         )
 
     def prepare_parse_tool_calls(self):
@@ -750,13 +761,27 @@ def create_llm_model_instance(
         )
     logger.debug(f"Launching {model_uid} with {llm_cls.__name__}")
 
+    if kwargs.get("n_worker", 1) != 1 and llm_cls.supports_full_duplex:
+        raise ValueError("Native full-duplex sessions require one worker per replica")
+    if (
+        getattr(llm_cls, "requires_serving_bundle", False)
+        and not model_path
+        and not cache_only
+    ):
+        raise ValueError(
+            f"{model_engine} requires an exported {model_name} serving bundle via model_path"
+        )
     validate_launch = getattr(llm_cls, "validate_launch", None)
-    if callable(validate_launch) and not cache_only:
+    validate_config = getattr(llm_cls, "validate_launch_config", None)
+    if not cache_only and (callable(validate_launch) or callable(validate_config)):
         from ..utils import virtualenv_discovery_var
 
         token = virtualenv_discovery_var.set(bool(enable_virtual_env))
         try:
-            validate_launch(llm_family)
+            if callable(validate_launch):
+                validate_launch(llm_family)
+            if callable(validate_config):
+                validate_config(llm_family, kwargs)
         finally:
             virtualenv_discovery_var.reset(token)
 

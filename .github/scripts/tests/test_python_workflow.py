@@ -53,7 +53,7 @@ def classified_test(path, content):
 
 
 class TestPythonWorkflow(unittest.TestCase):
-    def commands(self, platform, version="3.10", suite="platform"):
+    def commands(self, platform, version="3.11", suite="platform"):
         step = next(
             step
             for step in JOBS["build_test_job"]["steps"]
@@ -141,6 +141,8 @@ class TestPythonWorkflow(unittest.TestCase):
         platform = JOBS["platform_test_job"]["strategy"]["matrix"]
         self.assertEqual(platform["os"], ["macos-latest", "windows-latest"])
         self.assertEqual(platform["python-version"], ["3.14"])
+        metal = JOBS["metal_test_job"]["strategy"]["matrix"]
+        self.assertEqual(metal["python-version"], ["3.11"])
 
     HEAD = "b" * 40
     TEST_SHA = "c" * 40
@@ -317,7 +319,7 @@ class TestPythonWorkflow(unittest.TestCase):
             "check_runs": [
                 {
                     "id": 1,
-                    "name": "lint (ubuntu-latest, 3.10)",
+                    "name": "lint (ubuntu-latest, 3.11)",
                     "status": lint_status,
                     "conclusion": lint_conclusion,
                     "app": {"slug": app},
@@ -465,12 +467,12 @@ class TestPythonWorkflow(unittest.TestCase):
         pairs = {
             "full_matrix_linux_test_job": (
                 "build_test_job",
-                ["3.10", "3.11", "3.12", "3.13"],
+                ["3.11", "3.12", "3.13"],
                 "needs.changes.outputs.docs_only != 'true'",
             ),
             "full_matrix_platform_test_job": (
                 "platform_test_job",
-                ["3.10"],
+                ["3.11"],
                 "needs.changes.outputs.platform == 'true'",
             ),
         }
@@ -500,6 +502,8 @@ class TestPythonWorkflow(unittest.TestCase):
         paths = [
             "README.md",
             "README_zh_CN.md",
+            "READMES/README_ar.md",
+            "READMES/README_zh_TW.md",
             "doc/source/models/model_abilities/video.rst",
             "doc/source/locale/zh_CN/LC_MESSAGES/models/video.po",
             "doc/source/locale/models/video.pot",
@@ -517,6 +521,7 @@ class TestPythonWorkflow(unittest.TestCase):
         for path in (
             "xinference/api/restful_api.py",
             "frontend/README.md",
+            "READMES/README_update.py",
             "doc/source/conf.py",
             "doc/source/gen_docs.py",
             "doc/build_i18n.py",
@@ -550,7 +555,7 @@ class TestPythonWorkflow(unittest.TestCase):
         lint = JOBS["lint"]
         self.assertEqual(lint["needs"], ["changes"])
         self.assertEqual(lint["strategy"]["matrix"]["os"], ["ubuntu-latest"])
-        self.assertEqual(lint["strategy"]["matrix"]["python-version"], ["3.10"])
+        self.assertEqual(lint["strategy"]["matrix"]["python-version"], ["3.11"])
         heavy = False
         for step in lint["steps"]:
             if step["name"] == "Install lint and workflow test dependencies":
@@ -962,18 +967,19 @@ class TestPythonWorkflow(unittest.TestCase):
             for suite in ("platform", "full"):
                 with self.subTest(platform=platform, suite=suite):
                     self.assertEqual(
-                        self.commands(platform, "3.10", suite),
+                        self.commands(platform, "3.11", suite),
                         self.commands(platform, "3.14", suite),
                     )
         for command in self.commands("windows-latest", suite="full"):
             self.assertNotIn("-m", command)
 
     def test_linux_explicit_targets_are_passed_unchanged(self):
-        for version in ("3.10", "3.14"):
+        for version in ("3.11", "3.14"):
             for suite in ("platform", "full"):
                 with self.subTest(version=version, suite=suite):
                     linux = self.commands("ubuntu-latest", version, suite)
                     self.assertEqual(len(linux), 2)
+                    self.assertEqual("--cov=xinference" in linux[0], version == "3.11")
                     self.assertEqual(linux[1][-len(LINUX_PATHS) :], LINUX_PATHS)
         for target in LINUX_PATHS:
             self.assertTrue((ROOT / target.split("::", 1)[0]).exists(), target)
@@ -1090,7 +1096,7 @@ class TestPythonWorkflow(unittest.TestCase):
             if step.get("name") == "Install dependencies"
         )
         for platform in ("windows-latest", "macos-latest"):
-            for version in ("3.10", "3.14"):
+            for version in ("3.11", "3.14"):
                 with (
                     self.subTest(platform=platform, version=version),
                     tempfile.TemporaryDirectory() as directory,

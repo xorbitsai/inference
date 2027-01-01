@@ -141,8 +141,9 @@ def _normalize_messages(
     *,
     budget: Optional[ContentBudget] = None,
     model: str = "",
+    require_prompt: bool = True,
 ) -> List[Dict[str, Any]]:
-    if not isinstance(raw_messages, list) or not raw_messages:
+    if not isinstance(raw_messages, list) or (require_prompt and not raw_messages):
         raise _invalid("Please specify at least one message")
 
     system_parts: List[str] = []
@@ -299,11 +300,15 @@ def _normalize_messages(
 
     if system_parts:
         normalized.insert(0, {"role": "system", "content": "\n".join(system_parts)})
-    if not normalized or normalized[-1].get("role") not in {
-        "user",
-        "assistant",
-        "tool",
-    }:
+    if require_prompt and (
+        not normalized
+        or normalized[-1].get("role")
+        not in {
+            "user",
+            "assistant",
+            "tool",
+        }
+    ):
         raise _invalid("Please specify the prompt")
     return normalized
 
@@ -389,13 +394,19 @@ def _parse_cache_control(
     controls: List[Dict[str, Any]] = []
     boundaries: List[Any] = []
     system = raw_body.get("system")
+    raw_messages = raw_body.get("messages") or []
+    inline_system_messages = [
+        message for message in raw_messages if message.get("role") == "system"
+    ]
     prefix_system = system
     prefix_tools = None
     for index, tool in enumerate(raw_body.get("tools") or []):
         if tool.get("cache_control") is not None:
             controls.append(tool["cache_control"])
             prefix_tools = _normalize_tools(raw_body["tools"][: index + 1])
-            boundaries.append((tool["cache_control"], system, None, prefix_tools))
+            boundaries.append(
+                (tool["cache_control"], system, inline_system_messages, prefix_tools)
+            )
     system_blocks = system if isinstance(system, list) else []
     for index, block in enumerate(system_blocks):
         if isinstance(block, dict) and block.get("cache_control") is not None:
@@ -404,29 +415,43 @@ def _parse_cache_control(
             # Chat templates may place tools after the system text. Do not
             # extend such a template's prefix past the marked system block.
             prefix_tools = []
-            boundaries.append(
-                (block["cache_control"], prefix_system, None, prefix_tools)
-            )
+            boundaries.append((block["cache_control"], prefix_system, [], prefix_tools))
     prefix = None
-    for index, message in enumerate(raw_body.get("messages") or []):
+    for index, message in enumerate(raw_messages):
         content = message.get("content")
         for block_index, block in enumerate(
             content if isinstance(content, list) else []
         ):
             if isinstance(block, dict) and block.get("cache_control") is not None:
                 controls.append(block["cache_control"])
-                prefix = [
-                    *raw_body["messages"][:index],
-                    {**message, "content": content[: block_index + 1]},
-                ]
+                if message.get("role") == "system":
+                    prefix = [
+                        *(
+                            item
+                            for item in raw_messages[:index]
+                            if item.get("role") == "system"
+                        ),
+                        {**message, "content": content[: block_index + 1]},
+                    ]
+                    prefix_tools = []
+                else:
+                    prefix = [
+                        *raw_messages[:index],
+                        {**message, "content": content[: block_index + 1]},
+                        *(
+                            item
+                            for item in raw_messages[index + 1 :]
+                            if item.get("role") == "system"
+                        ),
+                    ]
+                    prefix_tools = None
                 prefix_system = system
-                prefix_tools = None
                 boundaries.append(
                     (block["cache_control"], prefix_system, prefix, prefix_tools)
                 )
     if raw_body.get("cache_control") is not None:
         controls.append(raw_body["cache_control"])
-        prefix = raw_body.get("messages")
+        prefix = raw_messages
         prefix_system = system
         prefix_tools = None
         boundaries.append(
@@ -455,12 +480,6 @@ def _parse_cache_control(
     ):
         if has_images:
             prefix_messages = []
-        elif boundary is None:
-            prefix_messages = (
-                [{"role": "system", "content": _text_from_blocks(boundary_system)}]
-                if boundary_system
-                else []
-            )
         else:
             prefix_messages = _normalize_messages(
                 boundary_system,
@@ -468,6 +487,7 @@ def _parse_cache_control(
                 tool_names,
                 budget=budget,
                 model=raw_body["model"].strip(),
+                require_prompt=False,
             )
         checkpoint: Dict[str, Any] = {"messages": prefix_messages, "ttl": ttl}
         if boundary_tools is not None:
@@ -788,6 +808,14 @@ def _anthropic_usage(usage: Dict[str, Any]) -> Dict[str, Any]:
     return result
 
 
+def _reasoning_content(payload: Dict[str, Any]) -> Optional[str]:
+    for key in ("reasoning_content", "reasoning"):
+        value = payload.get(key)
+        if isinstance(value, str) and value:
+            return value
+    return None
+
+
 def openai_to_anthropic(
     openai_response: Dict[str, Any],
     model: str,
@@ -803,8 +831,8 @@ def openai_to_anthropic(
         finish_reason = choice.get("finish_reason") or "stop"
         stop_sequence = choice.get("stop_sequence", stop_sequence)
         message = choice.get("message") or {}
-        reasoning = message.get("reasoning_content")
-        if include_thinking and isinstance(reasoning, str) and reasoning:
+        reasoning = _reasoning_content(message)
+        if include_thinking and reasoning:
             content_blocks.append(
                 {
                     "type": "thinking",
@@ -893,7 +921,9 @@ async def anthropic_stream_events(
     output_tokens = 0
     total_usage: Dict[str, Any] = {"prompt_tokens": input_tokens}
     thinking_text = ""
-    tool_buffers: Dict[int, Dict[str, Any]] = {}
+    tool_buffers: Dict[int, List[Dict[str, Any]]] = {}
+    tool_calls_by_id: Dict[tuple[int, str], Dict[str, Any]] = {}
+    latest_tool_call: Dict[int, Dict[str, Any]] = {}
 
     def block_stop(index: int) -> Dict[str, str]:
         return {
@@ -959,22 +989,31 @@ async def anthropic_stream_events(
                 yield item
 
         async for chunk in remaining_chunks():
-            if "error" in chunk:
-                error = chunk.get("error") or {}
+            error = chunk.get("error")
+            if error is not None:
+                error_type = (
+                    error.get("type") if isinstance(error, dict) else None
+                ) or "api_error"
+                error_message = (
+                    error.get("message") if isinstance(error, dict) else str(error)
+                ) or "Upstream stream failed"
                 yield {
                     "event": "error",
                     "data": json.dumps(
                         anthropic_error_response(
-                            error.get("type", "api_error"),
-                            error.get("message", "Upstream stream failed"),
+                            error_type,
+                            error_message,
                             request_id,
                         )
                     ),
                 }
                 return
 
-            usage = chunk.get("usage") or {}
-            total_usage.update(usage)
+            raw_usage = chunk.get("usage")
+            usage = raw_usage if isinstance(raw_usage, dict) else {}
+            for key, val in usage.items():
+                if val is not None:
+                    total_usage[key] = val
             output_tokens = int(usage.get("completion_tokens") or output_tokens)
             choices = chunk.get("choices") or []
             if not choices:
@@ -982,8 +1021,8 @@ async def anthropic_stream_events(
 
             choice = choices[0]
             delta = choice.get("delta") or {}
-            reasoning = delta.get("reasoning_content")
-            if include_thinking and isinstance(reasoning, str) and reasoning:
+            reasoning = _reasoning_content(delta)
+            if include_thinking and reasoning:
                 if active_kind != "thinking":
                     if active_index is not None:
                         for event in finish_block(active_index):
@@ -1052,16 +1091,30 @@ async def anthropic_stream_events(
                     source_index = int(tool_call.get("index") or 0)
                 except (TypeError, ValueError):
                     source_index = 0
-                state = tool_buffers.setdefault(
-                    source_index,
-                    {"id": None, "name": "", "argument_fragments": []},
-                )
-                if tool_call.get("id"):
-                    state["id"] = tool_call["id"]
+                raw_id = tool_call.get("id")
+                upstream_id = raw_id if isinstance(raw_id, str) and raw_id else None
+                # Parallel calls can share an index (often 0). An explicit ID
+                # resumes the matching call at that index, while a missing or
+                # empty ID continues the latest call seen for that index.
+                state = latest_tool_call.get(source_index)
+                if upstream_id and state is not None and state["id"]:
+                    state = tool_calls_by_id.get((source_index, upstream_id))
+                if state is None:
+                    state = {"id": None, "name": "", "argument_fragments": []}
+                    tool_buffers.setdefault(source_index, []).append(state)
+                latest_tool_call[source_index] = state
+                if upstream_id:
+                    # Keep the first explicit ID if later fragments repeat it,
+                    # and bind late IDs so subsequent fragments can resume.
+                    if not state["id"]:
+                        state["id"] = upstream_id
+                    tool_calls_by_id[(source_index, upstream_id)] = state
                 function = tool_call.get("function") or {}
-                if function.get("name"):
+                if function.get("name") and not state["name"]:
                     state["name"] = function["name"]
                 arguments = function.get("arguments")
+                if isinstance(arguments, dict) and arguments:
+                    arguments = json.dumps(arguments, ensure_ascii=False)
                 if isinstance(arguments, str) and arguments:
                     state["argument_fragments"].append(arguments)
 
@@ -1079,39 +1132,39 @@ async def anthropic_stream_events(
             yield event
 
     for source_index in sorted(tool_buffers):
-        state = tool_buffers[source_index]
-        block_index = next_index
-        next_index += 1
-        yield {
-            "event": "content_block_start",
-            "data": json.dumps(
-                {
-                    "type": "content_block_start",
-                    "index": block_index,
-                    "content_block": {
-                        "type": "tool_use",
-                        "id": state["id"] or f"toolu_{uuid.uuid4().hex}",
-                        "name": state["name"],
-                        "input": {},
-                    },
-                }
-            ),
-        }
-        for arguments in state["argument_fragments"]:
+        for state in tool_buffers[source_index]:
+            block_index = next_index
+            next_index += 1
             yield {
-                "event": "content_block_delta",
+                "event": "content_block_start",
                 "data": json.dumps(
                     {
-                        "type": "content_block_delta",
+                        "type": "content_block_start",
                         "index": block_index,
-                        "delta": {
-                            "type": "input_json_delta",
-                            "partial_json": arguments,
+                        "content_block": {
+                            "type": "tool_use",
+                            "id": state["id"] or f"toolu_{uuid.uuid4().hex}",
+                            "name": state["name"],
+                            "input": {},
                         },
                     }
                 ),
             }
-        yield block_stop(block_index)
+            for arguments in state["argument_fragments"]:
+                yield {
+                    "event": "content_block_delta",
+                    "data": json.dumps(
+                        {
+                            "type": "content_block_delta",
+                            "index": block_index,
+                            "delta": {
+                                "type": "input_json_delta",
+                                "partial_json": arguments,
+                            },
+                        }
+                    ),
+                }
+            yield block_stop(block_index)
 
     stop_sequence = _sanitize_stop_sequence(
         stop_sequence, stop_sequences, finish_reason

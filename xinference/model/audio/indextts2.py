@@ -18,6 +18,7 @@ import os
 import sys
 from typing import TYPE_CHECKING, Optional
 
+from ...core.exceptions import InvalidAudioInputError, InvalidModelRequestError
 from ..utils import set_all_random_seed
 
 if TYPE_CHECKING:
@@ -32,8 +33,8 @@ _SPEED_FACTOR_MAX = 2.0
 def _validate_speed_factor(name: str, value: float) -> float:
     try:
         normalized_value = float(value)
-    except (TypeError, ValueError):
-        raise ValueError(
+    except (TypeError, ValueError, OverflowError):
+        raise InvalidModelRequestError(
             f"{name} must be between {_SPEED_FACTOR_MIN} and "
             f"{_SPEED_FACTOR_MAX}, got {value!r}"
         ) from None
@@ -42,7 +43,7 @@ def _validate_speed_factor(name: str, value: float) -> float:
         math.isfinite(normalized_value)
         and _SPEED_FACTOR_MIN <= normalized_value <= _SPEED_FACTOR_MAX
     ):
-        raise ValueError(
+        raise InvalidModelRequestError(
             f"{name} must be between {_SPEED_FACTOR_MIN} and "
             f"{_SPEED_FACTOR_MAX}, got {value!r}"
         )
@@ -156,9 +157,7 @@ class Indextts2:
         stream: bool = False,
         **kwargs,
     ):
-        from io import BytesIO
-
-        import soundfile
+        from .utils import encode_soundfile_audio
 
         # Streaming support is now implemented
 
@@ -185,7 +184,7 @@ class Indextts2:
         if prompt_speech is None:
             # IndexTTS2 requires reference audio for voice cloning
             # We'll provide a helpful error message with usage examples
-            raise ValueError(
+            raise InvalidAudioInputError(
                 "IndexTTS2 requires a reference audio for voice cloning.\n"
                 "Please provide a short audio sample (3-10 seconds) as 'prompt_speech' parameter.\n"
                 "Example usage:\n"
@@ -225,8 +224,9 @@ class Indextts2:
             # torchaudio.save. torchaudio.save routes through TorchCodec, whose
             # FFmpeg shared libraries are missing / ABI-mismatched in some images
             # (see #5201), which made /v1/audio/speech fail at the save step even
-            # though inference had already succeeded. soundfile below performs the
-            # actual encoding, so the on-disk WAV round-trip is not needed.
+            # though inference had already succeeded. encode_soundfile_audio
+            # below performs the actual encoding, so the on-disk WAV round-trip
+            # is not needed.
             if self._is_v2_5:
                 sample_rate, audio = self._model.infer(
                     spk_audio_prompt=temp_prompt_path,
@@ -255,16 +255,12 @@ class Indextts2:
                     use_emo_text=use_emo_text,
                 )
 
+            # Encode before returning a stream so an unsupported format or
+            # sample rate is reported before the response starts.
+            complete_audio = encode_soundfile_audio(audio, sample_rate, response_format)
             if stream:
                 # Streaming mode - return generator that yields chunks
                 def audio_stream_generator():
-                    with BytesIO() as out:
-                        with soundfile.SoundFile(
-                            out, "w", sample_rate, 1, format=response_format.upper()
-                        ) as f:
-                            f.write(audio)
-                        complete_audio = out.getvalue()
-
                     # Yield the complete audio in chunks
                     chunk_size = 8192  # 8KB chunks
                     for i in range(0, len(complete_audio), chunk_size):
@@ -273,14 +269,7 @@ class Indextts2:
                 return audio_stream_generator()
             else:
                 # Non-streaming mode - return bytes directly
-                with BytesIO() as out:
-                    with soundfile.SoundFile(
-                        out, "w", sample_rate, 1, format=response_format.upper()
-                    ) as f:
-                        f.write(audio)
-                    result = out.getvalue()
-
-                return result
+                return complete_audio
         finally:
             # Clean up temp files
             try:

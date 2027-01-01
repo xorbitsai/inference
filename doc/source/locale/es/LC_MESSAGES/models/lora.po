@@ -105,3 +105,23 @@ msgid "When using GPU, both LoRA and its base model occupy the same devices."
 msgstr ""
 "Al usar GPU, el modelo LoRA y su modelo base están en el mismo dispositivo y"
 " no afectan a otros modelos."
+
+#: ../../source/models/lora.rst:86
+msgid ""
+"On the Transformers engine, Ling-3.0-flash, ``glm-edge-chat`` and the "
+"``pytorch`` format of the text models from GLM-4 to GLM-4.7 always use "
+"the first LoRA, even if ``lora_name`` names another one. With "
+"``max_num_seqs=1``, this also applies to Gemma 4 and Ling-3.0-tiny."
+msgstr ""
+"Con el motor Transformers, Ling-3.0-flash, ``glm-edge-chat`` y el formato"
+" ``pytorch`` de los modelos de texto de GLM-4 a GLM-4.7 siempre usan el "
+"primer LoRA, aunque ``lora_name`` indique otro. Con ``max_num_seqs=1``, "
+"esto también se aplica a Gemma 4 y Ling-3.0-tiny."
+
+#: ../../source/models/lora.rst:88
+msgid ""
+"On the Transformers engine, ``enable_prefix_cache`` has no effect if a "
+"model has more than one LoRA."
+msgstr ""
+"Con el motor Transformers, ``enable_prefix_cache`` no tiene efecto si un "
+"modelo tiene más de un LoRA."

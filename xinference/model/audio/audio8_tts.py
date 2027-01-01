@@ -136,7 +136,10 @@ class Audio8TTSModel:
             raise InvalidModelRequestError("do_sample must be a boolean.")
         from ..utils import resolve_media_seed
 
-        seed = resolve_media_seed(kwargs.pop("seed", None))
+        try:
+            seed = resolve_media_seed(kwargs.pop("seed", None))
+        except ValueError as exc:
+            raise InvalidModelRequestError(str(exc)) from exc
         if seed is not None:
             import torch
 

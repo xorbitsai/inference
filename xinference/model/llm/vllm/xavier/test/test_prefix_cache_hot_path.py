@@ -66,6 +66,22 @@ def bind_store_requests(connector, module, *requests):
     return metadata
 
 
+@pytest.mark.parametrize("salt", [None, "org"])
+def test_admission_uses_connector_snapshot_addresses(connector, salt):
+    from ...prefill_cache import SnapshotPrefix
+
+    ids = list(range(65))
+    connector._block_size = 16
+    hashes = connector._build_xavier_hashes(ids[:-1], salt)
+    assert SnapshotPrefix(ids, salt)._build(16) == [key for key, _ in hashes]
+    # Leave one token for logits even on an exact block boundary.
+    assert SnapshotPrefix(ids[:-1], salt)._build(16) == [key for key, _ in hashes[:-1]]
+    actor = SimpleNamespace(_kv_schema_v1=None)
+    assert TransferActor.get_snapshot_block_size_v1(actor) is None
+    actor._kv_schema_v1 = (16, {}, "auto")
+    assert TransferActor.get_snapshot_block_size_v1(actor) == 16
+
+
 @pytest.mark.parametrize("remaining", [0, 1, 15, 16])
 def test_local_prefix_tail_skips_lookup(connector, remaining):
     connector._query_remote_blocks = AsyncMock(return_value={})

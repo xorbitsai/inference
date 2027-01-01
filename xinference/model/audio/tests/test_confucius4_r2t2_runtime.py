@@ -15,13 +15,18 @@
 # CI: linux
 
 import sys
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
+from typing import AsyncIterator
 from unittest.mock import Mock
 
 import numpy as np
 import pytest
 
+from ....core.realtime.runtime import RealtimeRuntime
 from ....thirdparty import confucius4_r2t2
+from .. import confucius4_r2t2 as r2t2
+from ..core import match_audio
 
 
 class _QwenASR:
@@ -147,3 +152,118 @@ def test_native_streaming_prefix_and_tail(
         assert (prompt, tokens) == (prefix, budget)
         np.testing.assert_array_equal(audio, pcm[:samples].astype(np.float32) / 32768)
     assert capsys.readouterr().out == ""
+
+
+_ENGLISH_HEADER = ("language", " English", "<asr_text>")
+_CANTONESE_HEADER = ("language", " Canton", "ese", "<asr_text>")
+
+
+@pytest.fixture(
+    params=[r2t2.VLLMR2T2AudioModel, r2t2.LlamaR2T2AudioModel],
+    ids=["vLLM", "llama.cpp"],
+)
+def token_budget_adapter(request, runtime, monkeypatch, header: tuple[str, ...]):
+    from ....thirdparty.confucius4_r2t2.llama import LlamaEngineAdapter
+    from ....thirdparty.confucius4_r2t2.r2t2_asr import R2T2ASRModel
+
+    calls: list[tuple[int, int]] = []
+
+    def generate_once(
+        audio: np.ndarray, prompt: str, max_tokens: int
+    ) -> dict[str, str]:
+        calls.append((len(audio), max_tokens))
+        tokens = ("I",) if prompt.endswith("<asr_text>") else (*header, "I")
+        return {"text": "".join(tokens[:max_tokens])}
+
+    def generate(prompts, sampling_params, use_tqdm):
+        (prompt,) = prompts
+        audio = prompt["multi_modal_data"]["audio"][0]
+        result = generate_once(audio, prompt["prompt"], sampling_params.max_tokens)
+        return [SimpleNamespace(outputs=[SimpleNamespace(**result)])]
+
+    processor = SimpleNamespace(tokenizer=SimpleNamespace(encode=list, decode="".join))
+    model_class = request.param
+    if model_class is r2t2.VLLMR2T2AudioModel:
+        monkeypatch.setitem(
+            sys.modules, "vllm", SimpleNamespace(SamplingParams=SimpleNamespace)
+        )
+        sdk = R2T2ASRModel("vllm", SimpleNamespace(generate=generate), processor)
+        model_name = "Confucius4-R2T2"
+    else:
+        native = SimpleNamespace(generate_once=generate_once)
+        sdk = runtime(LlamaEngineAdapter(native, 4), processor)
+        model_name = "Confucius4-R2T2-GGUF"
+
+    @asynccontextmanager
+    async def create(parameters: dict) -> AsyncIterator[r2t2.R2T2Session]:
+        model = model_class("uid", "/models", match_audio(model_name))
+        model._model = sdk
+        realtime = RealtimeRuntime(model, "uid", "uid-rep0")
+        session = model.create_realtime_session(
+            {
+                "task": "audio.transcription",
+                "input": {"audio": r2t2.PCM_FORMAT},
+                "parameters": parameters,
+            },
+            realtime,
+        )
+        try:
+            yield session
+        finally:
+            await session.close("test")
+            await realtime.stop()
+
+    return create, calls
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sample_offset", [0, -1], ids=["exact", "tail"])
+@pytest.mark.parametrize(
+    "parameters, budget, header",
+    [
+        pytest.param(
+            {"language": "auto", "chunk_size_ms": 80}, 7, _ENGLISH_HEADER, id="auto-80"
+        ),
+        pytest.param(
+            {"language": "auto", "chunk_size_ms": 159},
+            7,
+            _ENGLISH_HEADER,
+            id="auto-159",
+        ),
+        pytest.param(
+            {"language": "en", "chunk_size_ms": 159},
+            3,
+            _ENGLISH_HEADER,
+            id="english-159",
+        ),
+        pytest.param({}, 8, _CANTONESE_HEADER, id="default-auto"),
+        pytest.param({"chunk_size_ms": 239}, 8, _CANTONESE_HEADER, id="auto-239"),
+        pytest.param({"chunk_size_ms": 240}, 5, _CANTONESE_HEADER, id="auto-240"),
+        pytest.param({"language": "en"}, 4, _ENGLISH_HEADER, id="default-english"),
+    ],
+)
+async def test_first_chunk_transcript(
+    token_budget_adapter, parameters, budget, sample_offset
+):
+    create, calls = token_budget_adapter
+    chunk_ms = parameters.get("chunk_size_ms", 160)
+    samples = 16 * (chunk_ms + 160) + sample_offset
+    async with create(parameters) as session:
+        await session.receive_input(b"\x01\x00" * samples)
+        assert len(calls) == int(sample_offset == 0)
+        await session.finish_input()
+        outputs = [item async for item in session.iter_outputs()]
+
+    assert outputs[-1]["is_final"]
+    assert outputs[-1]["text"] == "I"
+    assert calls == [(samples, budget)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("header", [_ENGLISH_HEADER])
+async def test_short_auto_chunk_keeps_adaptive_budget(token_budget_adapter):
+    create, calls = token_budget_adapter
+    async with create({"chunk_size_ms": 80}) as session:
+        await session.receive_input(b"\x01\x00" * (3840 + 1280))
+
+    assert calls[1:] == [(5120, 4)]

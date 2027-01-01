@@ -16,8 +16,10 @@
 """vLLM scheduler queue gauges: stat logger, VLLMModel samples, actor export."""
 
 import asyncio
+import sys
 import time
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from packaging.version import Version
@@ -79,7 +81,83 @@ def test_scheduler_load_accepts_legacy_and_keyword_callbacks():
 def _vllm_model(v1: bool) -> VLLMModel:
     model = object.__new__(VLLMModel)
     model._is_vllm_v1 = lambda: v1  # type: ignore[method-assign]
+    model._log_stats_future = None
     return model
+
+
+@pytest.mark.asyncio
+async def test_v1_flushes_stats_until_engine_stop(monkeypatch):
+    envs = SimpleNamespace(VLLM_LOG_STATS_INTERVAL=0.01)
+    monkeypatch.setitem(sys.modules, "vllm", SimpleNamespace(envs=envs))
+    model = _vllm_model(True)
+    model.set_loop(asyncio.get_running_loop())
+    model._loading_thread = model._check_health_task = None
+    flushed = asyncio.Event()
+    pending = [[1, 0, 0]]
+    attempts = 0
+
+    async def flush():
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise RuntimeError("transient logger failure")
+        pending.clear()
+        flushed.set()
+
+    engine = SimpleNamespace(
+        model_config=_stats(max_model_len=2048),
+        log_stats=True,
+        do_log_stats=flush,
+        shutdown=Mock(),
+    )
+    model._engine = engine
+    try:
+        await asyncio.to_thread(model.wait_for_load)
+        future = model._log_stats_future
+        await asyncio.to_thread(model.wait_for_load)
+        assert model._log_stats_future is future
+        await asyncio.wait_for(flushed.wait(), timeout=2)
+        assert not pending
+        flushed.clear()
+        pending.append([1, 1, 0])
+        await asyncio.wait_for(flushed.wait(), timeout=2)
+        assert not pending
+    finally:
+        await asyncio.to_thread(model._stop_engine)
+    assert future.cancelled()
+    assert model._log_stats_future is None
+    engine.shutdown.assert_called_once()
+
+    # Restart the same wrapper. Only the replacement may receive new ticks.
+    replacement_flushed = asyncio.Event()
+    model._engine = SimpleNamespace(
+        model_config=engine.model_config,
+        log_stats=True,
+        do_log_stats=AsyncMock(side_effect=replacement_flushed.set),
+        shutdown=Mock(),
+    )
+    previous_attempts = attempts
+    try:
+        await asyncio.to_thread(model.wait_for_load)
+        await asyncio.wait_for(replacement_flushed.wait(), timeout=2)
+        assert attempts == previous_attempts
+    finally:
+        await asyncio.to_thread(model._stop_engine)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "v1,enabled,has_hook",
+    [(False, True, True), (True, False, True), (True, True, False)],
+)
+async def test_skip_periodic_stats_for_unsupported_engines(v1, enabled, has_hook):
+    model = _vllm_model(v1)
+    model.set_loop(asyncio.get_running_loop())
+    model._engine = SimpleNamespace(log_stats=enabled)
+    if has_hook:
+        model._engine.do_log_stats = AsyncMock()
+    model._start_stats_logging()
+    assert model._log_stats_future is None
 
 
 @pytest.mark.parametrize(
@@ -342,3 +420,174 @@ async def test_replacement_without_scheduler_rpc_clears_previous_series():
     await actor._export_scheduler_metrics()
     assert ("vllm_num_requests_waiting", "set", "0", 0) in recorder.calls
     assert not actor.__dict__["_scheduler_metrics_series"]
+
+
+@pytest.mark.asyncio
+async def test_replica_prefill_gauges_are_not_duplicated_per_engine(monkeypatch):
+    actor, recorder = _actor([_sample(0, True), _sample(1, True)], serve_count=2)
+    actor._model.prefill_metrics = lambda: {"pending_prefill_tokens": 40960}
+    assert len(actor.get_scheduler_metrics()[1]) == 3
+    assert len(actor.get_scheduler_metrics()[1]) == 3
+    await _run_once(actor, monkeypatch)
+    values = [
+        (index, value)
+        for name, _, index, value in recorder.calls
+        if name == "vllm_pending_prefill_tokens"
+    ]
+    assert values[0] == ("replica", 40960)
+    assert values[-1] == ("replica", 0)
+    assert all(index == "replica" for index, _ in values)
+
+
+def test_prefill_recovery_requires_complete_recent_unblocked_samples(recovery_clock):
+    from ..llm.prefill import RECOVERY_SECONDS
+
+    model = VLLMModel.__new__(VLLMModel)
+    model._engine = SimpleNamespace(
+        vllm_config=SimpleNamespace(
+            parallel_config=SimpleNamespace(data_parallel_size=2)
+        )
+    )
+    one, two = VLLMSchedulerLoad(), VLLMSchedulerLoad()
+    one.update(0, 1)
+    one.kv_cache_usage = 0.2
+    model._scheduler_stats = {0: one}
+    assert model._prefill_pressure().peak_kv_usage is None
+    model._scheduler_stats[1] = two
+    two.update(0, 2)
+    assert model._prefill_pressure().peak_kv_usage is None
+    two.kv_cache_usage = 0.8
+    load = model._prefill_pressure()
+    assert load.peak_kv_usage == 0.8
+    assert load.running == 3
+    two.update(1, 2)
+    assert model._prefill_pressure().peak_kv_usage is None
+    two.update(0, 2)
+    recovery_clock.now += RECOVERY_SECONDS + 1
+    one.update(0, 1)
+    assert model._prefill_pressure().peak_kv_usage is None
+    assert model._prefill_pressure().kv_usage == 0.5
+
+
+@pytest.mark.asyncio
+async def test_prefill_recovery_metrics_export_once_per_replica(monkeypatch):
+    from ...core.metrics import PREFILL_GAUGES
+    from ..llm.prefill import EnginePressure, PrefillAdmission, PrefillPolicy
+
+    actor, recorder = _actor([_sample(0, True), _sample(1, True)])
+    gate = PrefillAdmission(PrefillPolicy(), lambda: EnginePressure(waiting=1))
+    gate._window(time.monotonic())
+    actor._model.prefill_metrics = gate.snapshot
+    actor._model._prefill = gate
+    monkeypatch.setattr(model_module.ModelActor, "is_vllm_backend", lambda _: True)
+    assert set(gate.snapshot()) | set(gate.xl_metrics()) == set(PREFILL_GAUGES)
+    async with gate.admit("xl", 589824) as observe:
+        assert "xl_prefill_started" not in actor.get_prefill_metrics()
+        await actor._export_scheduler_metrics()
+        observe(589824, 0)
+    assert ("vllm_xl_prefill_active", "set", "replica", 1) in recorder.calls
+    recorder.calls.clear()
+    await _run_once(actor, monkeypatch)
+    values = [
+        (index, value)
+        for name, _, index, value in recorder.calls
+        if name == "vllm_prefill_budget_backlog_cuts"
+    ]
+    assert values[0] == ("replica", 1)
+    assert values[-1] == ("replica", 0)
+    outputs = [
+        (i, v)
+        for name, _, i, v in recorder.calls
+        if name == "vllm_xl_prefill_first_outputs"
+    ]
+    assert outputs[-1] == ("replica", 0)
+    assert set(outputs[:-1]) == {("replica", 1)}
+    assert all(index == "replica" for index, _ in values)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("has_prefill", [True, False])
+async def test_replacement_preserves_public_actor_capacity_rejections(has_prefill):
+    from ..llm.large_prefill import LargePrefillClient
+    from ..llm.prefill import PrefillAdmission, PrefillPolicy
+
+    actor, recorder = _actor([])
+    actor._request_limits = 8
+    gate = actor._model._prefill = PrefillAdmission(PrefillPolicy())
+    gate._large_prefill = LargePrefillClient(AsyncMock())
+
+    async def replacement():
+        samples = [_sample(0, True), _sample(1, True)]
+        if has_prefill:
+            samples.append(
+                {
+                    "engine_index": -1,
+                    "fresh": True,
+                    "xl_prefill_blocked_actor": 0,
+                    "xl_prefill_started": 2,
+                }
+            )
+        return 0, samples
+
+    actor._serving_generation = SimpleNamespace(get_scheduler_metrics=replacement)
+    for _ in range(3):
+        assert actor.get_large_prefill_capacity() == 0
+    for _ in range(2):
+        await actor._export_scheduler_metrics()
+    assert [
+        (index, value)
+        for name, _, index, value in recorder.calls
+        if name == "vllm_xl_prefill_blocked_actor"
+    ] == [("replica", 3)] * 2
+    if has_prefill:
+        assert ("vllm_xl_prefill_started", "set", "replica", 2) in recorder.calls
+
+
+@pytest.mark.asyncio
+async def test_older_replacement_clears_missing_prefill_counters():
+    actor, recorder = _actor([])
+    actor._model.prefill_metrics = lambda: {"long_prefill_admissions": 5}
+    await actor._export_scheduler_metrics()
+    assert ("vllm_long_prefill_admissions", "set", "replica", 5) in recorder.calls
+
+    async def older_snapshot():
+        return 1, [{"engine_index": -1, "fresh": True, "pending_prefill_tokens": 123}]
+
+    actor._serving_generation = SimpleNamespace(get_scheduler_metrics=older_snapshot)
+    recorder.calls.clear()
+    await actor._export_scheduler_metrics()
+    assert ("vllm_long_prefill_admissions", "set", "replica", 0) in recorder.calls
+    assert ("vllm_pending_prefill_tokens", "set", "replica", 123) in recorder.calls
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("enabled", [True, False])
+async def test_prefill_only_engine_starts_replica_metrics_reporter(
+    monkeypatch, enabled
+):
+    from ..llm.prefill import PrefillMixin
+
+    actor, recorder = _actor([])
+    actor._model = PrefillMixin()
+    actor._model._init_prefill({"prefill_admission": enabled})
+    actor._request_limits = float("inf")
+    actor.record_metrics = AsyncMock()
+    actor._handle_pending_requests = AsyncMock()
+    monkeypatch.setattr(model_module, "SCHEDULER_METRICS_INTERVAL", 0)
+    async with actor._model._admit_prefill("running", 32000, "a"):
+        await actor.__post_create__()
+        try:
+            if not enabled:
+                assert "_scheduler_metrics_task" not in actor.__dict__
+                return
+            for _ in range(5):
+                await asyncio.sleep(0)
+            assert (
+                "vllm_pending_prefill_tokens",
+                "set",
+                "replica",
+                32000,
+            ) in recorder.calls
+        finally:
+            await actor._stop_scheduler_metrics()
+            await actor._handle_pending_requests_task

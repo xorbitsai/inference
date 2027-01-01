@@ -29,6 +29,7 @@ from fastapi import FastAPI
 from PIL import Image
 
 from ....api.restful_api import RESTfulAPI
+from ....core.exceptions import InvalidModelRequestError
 from ....core.model import ModelActor
 from .. import sensenova_u1
 from ..cache_manager import ImageCacheManager
@@ -463,6 +464,55 @@ async def test_variations_repeated_prompt_fields_are_still_refused(variations_cl
 
     response = await _post_variation(client, ["an apple", "a pear"])
 
-    assert response.status_code >= 400
+    # A bad request is the client's error: 400, not 500.
+    assert response.status_code == 400, response.text
     assert "requires a string prompt" in response.text
     assert not pipeline.prompts
+
+
+@pytest.mark.parametrize("size", ["64", "0*64", "60*64"])
+async def test_variations_invalid_size_is_a_client_error(variations_client, size):
+    client, pipeline = variations_client
+    image = io.BytesIO()
+    Image.new("RGB", (64, 64)).save(image, format="PNG")
+    async with client:
+        response = await client.post(
+            "/v1/images/variations",
+            data={
+                "model": "sensenova",
+                "prompt": "an apple",
+                "size": size,
+                "response_format": "b64_json",
+                "kwargs": json.dumps({"do_resize": False}),
+            },
+            files={"image": ("apple.png", image.getvalue(), "image/png")},
+        )
+
+    assert response.status_code == 400, response.text
+    assert not pipeline.prompts
+
+
+@pytest.mark.parametrize(
+    ("call", "match"),
+    [
+        (lambda: sensenova_u1.SenseNovaU1Model._parse_size("64"), "Invalid image size"),
+        (lambda: sensenova_u1.SenseNovaU1Model._parse_size(None), "Invalid image size"),
+        (
+            lambda: sensenova_u1.SenseNovaU1Model._validate_size(0, 64),
+            "must be positive",
+        ),
+        (lambda: sensenova_u1.SenseNovaU1Model._validate_size(60, 64), "multiples of"),
+        (
+            lambda: sensenova_u1.SenseNovaU1Model._resolve_input_max_pixels(1, 1),
+            "at least",
+        ),
+    ],
+)
+def test_request_checks_raise_invalid_model_request(call, match):
+    with pytest.raises(InvalidModelRequestError, match=match):
+        call()
+
+
+def test_text_to_image_requires_a_string_prompt():
+    with pytest.raises(InvalidModelRequestError, match="requires a string prompt"):
+        _loaded_model().text_to_image(["an apple"], size="64*64")

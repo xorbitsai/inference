@@ -60,23 +60,465 @@ msgstr "**responses_total_counter** （计数器）：发送的响应总数。"
 msgid "**status_codes_counter** (counter): Total number of response status codes"
 msgstr "**status_codes_counter** （计数器）：各响应状态码的总次数。"
 
-#: ../../source/user_guide/metrics.rst:28
+#: ../../source/user_guide/metrics.rst:25
+msgid "**xinference:api_key_request_duration_seconds** (histogram): API key request duration in seconds."
+msgstr "**xinference:api_key_request_duration_seconds** （直方图）：API Key 请求耗时，单位为秒。"
+
+#: ../../source/user_guide/metrics.rst:27
+msgid "**xinference:api_key_requests_total** (counter): Total API key requests."
+msgstr "**xinference:api_key_requests_total** （计数器）：API Key 请求总数。"
+
+#: ../../source/user_guide/metrics.rst:29
+msgid "**xinference:api_keys_active_total** (gauge): Number of active API keys."
+msgstr "**xinference:api_keys_active_total** （仪表值）：当前有效的 API Key 数量。"
+
+#: ../../source/user_guide/metrics.rst:31
+msgid "**xinference:api_keys_expired_total** (gauge): Number of expired API keys."
+msgstr "**xinference:api_keys_expired_total** （仪表值）：已过期的 API Key 数量。"
+
+#: ../../source/user_guide/metrics.rst:33
+msgid "**xinference:banned_ips_total** (gauge): Number of currently banned IPs."
+msgstr "**xinference:banned_ips_total** （仪表值）：当前被封禁的 IP 数量。"
+
+#: ../../source/user_guide/metrics.rst:35
+msgid "**xinference:banned_keys_total** (gauge): Number of currently banned (IP, Key) pairs."
+msgstr "**xinference:banned_keys_total** （仪表值）：当前被封禁的 (IP, Key) 组合数量。"
+
+#: ../../source/user_guide/metrics.rst:37 ../../source/user_guide/metrics.rst:158
+msgid "**xinference:build_info** (gauge): Xinference build information (value=1)."
+msgstr "**xinference:build_info** （仪表值）：Xinference 构建信息（值为 1）。"
+
+#: ../../source/user_guide/metrics.rst:39 ../../source/user_guide/metrics.rst:160
+msgid "**xinference:config_info** (gauge): Xinference configuration information (value=1)."
+msgstr "**xinference:config_info** （仪表值）：Xinference 配置信息（值为 1）。"
+
+#: ../../source/user_guide/metrics.rst:41
+msgid ""
+"**xinference:model_gpu_binding** (gauge): Per-replica GPU binding (one series per GPU per "
+"replica, value=1)."
+msgstr "**xinference:model_gpu_binding** （仪表值）：每个副本的 GPU 绑定（每个副本的每块 GPU 一条序列，值为 1）。"
+
+#: ../../source/user_guide/metrics.rst:43
+msgid ""
+"**xinference:model_gpu_memory_used_bytes** (gauge): Per-model GPU memory used in bytes (real-"
+"time, per process)."
+msgstr "**xinference:model_gpu_memory_used_bytes** （仪表值）：每个模型已用的 GPU 显存，单位为字节（实时，按进程统计）。"
+
+#: ../../source/user_guide/metrics.rst:45
+msgid "**xinference:model_info** (gauge): Running model info (value=1)."
+msgstr "**xinference:model_info** （仪表值）：运行中模型的信息（值为 1）。"
+
+#: ../../source/user_guide/metrics.rst:47
+msgid "**xinference:model_status** (gauge): Model lifecycle status (value=1)."
+msgstr "**xinference:model_status** （仪表值）：模型生命周期状态（值为 1）。"
+
+#: ../../source/user_guide/metrics.rst:49
+msgid ""
+"**xinference:model_unexpected_termination** (gauge): Replica currently down due to worker failure"
+" (value=1). Cleared on redeploy."
+msgstr "**xinference:model_unexpected_termination** （仪表值）：因 Worker 故障而当前不可用的副本（值为 1），重新部署后清除。"
+
+#: ../../source/user_guide/metrics.rst:51
+msgid "**xinference:models_loaded_total** (gauge): Number of loaded models by type."
+msgstr "**xinference:models_loaded_total** （仪表值）：按类型统计的已加载模型数量。"
+
+#: ../../source/user_guide/metrics.rst:53
+msgid "**xinference:supervisor_uptime_seconds** (gauge): Supervisor uptime in seconds."
+msgstr "**xinference:supervisor_uptime_seconds** （仪表值）：Supervisor 运行时长，单位为秒。"
+
+#: ../../source/user_guide/metrics.rst:55
+msgid ""
+"**xinference:token_router_agent_assignment_count** (gauge): Assignments owned by the Token Router"
+" Agent."
+msgstr "**xinference:token_router_agent_assignment_count** （仪表值）：Token Router Agent 负责的 Assignment 数量。"
+
+#: ../../source/user_guide/metrics.rst:57
+msgid ""
+"**xinference:token_router_agent_connectivity_status** (gauge): Token Router Agent connectivity "
+"state (one-hot)."
+msgstr "**xinference:token_router_agent_connectivity_status** （仪表值）：Token Router Agent 的连接状态（one-hot）。"
+
+#: ../../source/user_guide/metrics.rst:59
+msgid ""
+"**xinference:token_router_agent_heartbeat_age_seconds** (gauge): Seconds since the Token Router "
+"Agent heartbeat."
+msgstr "**xinference:token_router_agent_heartbeat_age_seconds** （仪表值）：距 Token Router Agent 上次心跳的秒数。"
+
+#: ../../source/user_guide/metrics.rst:61
+msgid "**xinference:token_router_agent_host_cpu_total** (gauge): Token Router Agent host CPU capacity."
+msgstr "**xinference:token_router_agent_host_cpu_total** （仪表值）：Token Router Agent 所在主机的 CPU 容量。"
+
+#: ../../source/user_guide/metrics.rst:63
+msgid ""
+"**xinference:token_router_agent_host_cpu_utilization** (gauge): Token Router Agent host CPU "
+"utilization (0-1)."
+msgstr ""
+"**xinference:token_router_agent_host_cpu_utilization** （仪表值）：Token Router Agent 所在主机的 CPU "
+"利用率（0-1）。"
+
+#: ../../source/user_guide/metrics.rst:65
+msgid ""
+"**xinference:token_router_agent_host_memory_available_bytes** (gauge): Token Router Agent host "
+"memory available in bytes."
+msgstr ""
+"**xinference:token_router_agent_host_memory_available_bytes** （仪表值）：Token Router Agent "
+"所在主机的可用内存，单位为字节。"
+
+#: ../../source/user_guide/metrics.rst:67
+msgid ""
+"**xinference:token_router_agent_host_memory_total_bytes** (gauge): Token Router Agent host memory"
+" total in bytes."
+msgstr "**xinference:token_router_agent_host_memory_total_bytes** （仪表值）：Token Router Agent 所在主机的总内存，单位为字节。"
+
+#: ../../source/user_guide/metrics.rst:69
+msgid ""
+"**xinference:token_router_agent_host_memory_used_bytes** (gauge): Token Router Agent host memory "
+"used in bytes."
+msgstr "**xinference:token_router_agent_host_memory_used_bytes** （仪表值）：Token Router Agent 所在主机的已用内存，单位为字节。"
+
+#: ../../source/user_guide/metrics.rst:71
+msgid "**xinference:token_router_agent_info** (gauge): Token Router Agent identity (value=1)."
+msgstr "**xinference:token_router_agent_info** （仪表值）：Token Router Agent 的身份信息（值为 1）。"
+
+#: ../../source/user_guide/metrics.rst:73
+msgid ""
+"**xinference:token_router_agent_management_state** (gauge): Token Router Agent management state "
+"(one-hot)."
+msgstr "**xinference:token_router_agent_management_state** （仪表值）：Token Router Agent 的管理状态（one-hot）。"
+
+#: ../../source/user_guide/metrics.rst:75
+msgid "**xinference:token_router_agent_max_instances** (gauge): Token Router Agent capacity."
+msgstr "**xinference:token_router_agent_max_instances** （仪表值）：Token Router Agent 的容量。"
+
+#: ../../source/user_guide/metrics.rst:77
+msgid ""
+"**xinference:token_router_agent_reported_available_slots** (gauge): Available Runtime slots "
+"reported by the Token Router Agent."
+msgstr ""
+"**xinference:token_router_agent_reported_available_slots** （仪表值）：Token Router Agent 上报的可用 Runtime"
+" 槽位数。"
+
+#: ../../source/user_guide/metrics.rst:79
+msgid ""
+"**xinference:token_router_agent_reported_running_instances** (gauge): Runtime instances reported "
+"by the Token Router Agent."
+msgstr ""
+"**xinference:token_router_agent_reported_running_instances** （仪表值）：Token Router Agent 上报的 Runtime"
+" 实例数。"
+
+#: ../../source/user_guide/metrics.rst:81
+msgid ""
+"**xinference:token_router_agent_schedulable** (gauge): Whether the Token Router Agent is eligible"
+" for new assignments."
+msgstr "**xinference:token_router_agent_schedulable** （仪表值）：Token Router Agent 是否可以接收新的 Assignment。"
+
+#: ../../source/user_guide/metrics.rst:83
+msgid ""
+"**xinference:token_router_assignment_config_revision** (gauge): Token Router Assignment expected "
+"configuration revision."
+msgstr "**xinference:token_router_assignment_config_revision** （仪表值）：Token Router Assignment 期望的配置版本。"
+
+#: ../../source/user_guide/metrics.rst:85
+msgid ""
+"**xinference:token_router_assignment_controllable** (gauge): Whether the associated Runtime can "
+"currently be controlled by its Agent."
+msgstr "**xinference:token_router_assignment_controllable** （仪表值）：关联的 Runtime 当前能否由其 Agent 控制。"
+
+#: ../../source/user_guide/metrics.rst:87
+msgid ""
+"**xinference:token_router_assignment_current** (gauge): Whether an associated Runtime matches the"
+" current Assignment generation."
+msgstr "**xinference:token_router_assignment_current** （仪表值）：关联的 Runtime 是否与当前 Assignment 的 generation 一致。"
+
+#: ../../source/user_guide/metrics.rst:89
+msgid ""
+"**xinference:token_router_assignment_desired_state** (gauge): Token Router Assignment desired "
+"state (one-hot)."
+msgstr "**xinference:token_router_assignment_desired_state** （仪表值）：Token Router Assignment 的期望状态（one-hot）。"
+
+#: ../../source/user_guide/metrics.rst:91
+msgid "**xinference:token_router_assignment_generation** (gauge): Token Router Assignment generation."
+msgstr "**xinference:token_router_assignment_generation** （仪表值）：Token Router Assignment 的 generation。"
+
+#: ../../source/user_guide/metrics.rst:93
+msgid "**xinference:token_router_assignment_info** (gauge): Token Router Assignment identity (value=1)."
+msgstr "**xinference:token_router_assignment_info** （仪表值）：Token Router Assignment 的身份信息（值为 1）。"
+
+#: ../../source/user_guide/metrics.rst:95
+msgid ""
+"**xinference:token_router_assignment_observed_state** (gauge): Token Router Assignment observed "
+"state (one-hot)."
+msgstr ""
+"**xinference:token_router_assignment_observed_state** （仪表值）：Token Router Assignment 的实际状态（one-"
+"hot）。"
+
+#: ../../source/user_guide/metrics.rst:97
+msgid ""
+"**xinference:token_router_assignment_runtime_ready** (gauge): Whether an associated Runtime "
+"reports ready."
+msgstr "**xinference:token_router_assignment_runtime_ready** （仪表值）：关联的 Runtime 是否报告就绪。"
+
+#: ../../source/user_guide/metrics.rst:99
+msgid ""
+"**xinference:token_router_config_synced_replicas** (gauge): Effective Runtime replicas "
+"synchronized to the current revision."
+msgstr "**xinference:token_router_config_synced_replicas** （仪表值）：已同步到当前配置版本的有效 Runtime 副本数。"
+
+#: ../../source/user_guide/metrics.rst:101
+msgid ""
+"**xinference:token_router_controllable_ready_replicas** (gauge): Effective Runtime replicas "
+"currently controllable through an Agent."
+msgstr "**xinference:token_router_controllable_ready_replicas** （仪表值）：当前可通过 Agent 控制的有效 Runtime 副本数。"
+
+#: ../../source/user_guide/metrics.rst:103
+msgid "**xinference:token_router_desired_replicas** (gauge): Desired Token Router replicas."
+msgstr "**xinference:token_router_desired_replicas** （仪表值）：期望的 Token Router 副本数。"
+
+#: ../../source/user_guide/metrics.rst:105
+msgid ""
+"**xinference:token_router_effective_ready_replicas** (gauge): Effective ready Token Router "
+"Runtime replicas."
+msgstr "**xinference:token_router_effective_ready_replicas** （仪表值）：有效且就绪的 Token Router Runtime 副本数。"
+
+#: ../../source/user_guide/metrics.rst:107
+msgid ""
+"**xinference:token_router_expected_revision** (gauge): Logical Token Router expected "
+"configuration revision."
+msgstr "**xinference:token_router_expected_revision** （仪表值）：逻辑 Token Router 期望的配置版本。"
+
+#: ../../source/user_guide/metrics.rst:109
+msgid ""
+"**xinference:token_router_runtime_acked_revision** (gauge): Configuration revision acknowledged "
+"by the Runtime."
+msgstr "**xinference:token_router_runtime_acked_revision** （仪表值）：Runtime 已确认的配置版本。"
+
+#: ../../source/user_guide/metrics.rst:111
+msgid ""
+"**xinference:token_router_runtime_config_synced** (gauge): Whether Runtime configuration and "
+"Assignment generation are current."
+msgstr "**xinference:token_router_runtime_config_synced** （仪表值）：Runtime 的配置和 Assignment generation 是否为最新。"
+
+#: ../../source/user_guide/metrics.rst:113
+msgid ""
+"**xinference:token_router_runtime_controllable** (gauge): Whether the Runtime is currently "
+"controllable through its Agent."
+msgstr "**xinference:token_router_runtime_controllable** （仪表值）：Runtime 当前能否通过其 Agent 控制。"
+
+#: ../../source/user_guide/metrics.rst:115
+msgid ""
+"**xinference:token_router_runtime_effective_ready** (gauge): Whether the Runtime is valid and "
+"effective for serving traffic."
+msgstr "**xinference:token_router_runtime_effective_ready** （仪表值）：Runtime 是否有效并可承接流量。"
+
+#: ../../source/user_guide/metrics.rst:117
+msgid ""
+"**xinference:token_router_runtime_expected_revision** (gauge): Configuration revision expected by"
+" the Supervisor."
+msgstr "**xinference:token_router_runtime_expected_revision** （仪表值）：Supervisor 期望的配置版本。"
+
+#: ../../source/user_guide/metrics.rst:119
+msgid ""
+"**xinference:token_router_runtime_heartbeat_age_seconds** (gauge): Seconds since the Token Router"
+" Runtime heartbeat."
+msgstr "**xinference:token_router_runtime_heartbeat_age_seconds** （仪表值）：距 Token Router Runtime 上次心跳的秒数。"
+
+#: ../../source/user_guide/metrics.rst:121
+msgid ""
+"**xinference:token_router_runtime_info** (gauge): Token Router Runtime identity and build "
+"information (value=1)."
+msgstr "**xinference:token_router_runtime_info** （仪表值）：Token Router Runtime 的身份和构建信息（值为 1）。"
+
+#: ../../source/user_guide/metrics.rst:123
+msgid "**xinference:token_router_runtime_status** (gauge): Token Router Runtime state (one-hot)."
+msgstr "**xinference:token_router_runtime_status** （仪表值）：Token Router Runtime 的状态（one-hot）。"
+
+#: ../../source/user_guide/metrics.rst:125
+msgid ""
+"**xinference:token_router_runtime_up** (gauge): Whether the Runtime is online in the Supervisor "
+"Registry."
+msgstr "**xinference:token_router_runtime_up** （仪表值）：Runtime 是否在 Supervisor 注册表中在线。"
+
+#: ../../source/user_guide/metrics.rst:127
+msgid "**xinference:token_router_status** (gauge): Logical Token Router status (one-hot)."
+msgstr "**xinference:token_router_status** （仪表值）：逻辑 Token Router 的状态（one-hot）。"
+
+#: ../../source/user_guide/metrics.rst:129
+msgid ""
+"**xinference:token_router_tokenizer_binding_generation** (gauge): Tokenizer Asset Binding "
+"generation."
+msgstr ""
+"**xinference:token_router_tokenizer_binding_generation** （仪表值）：Tokenizer Asset Binding 的 "
+"generation。"
+
+#: ../../source/user_guide/metrics.rst:131
+msgid ""
+"**xinference:token_router_tokenizer_binding_ready** (gauge): Whether the Tokenizer Asset Binding "
+"is ready."
+msgstr "**xinference:token_router_tokenizer_binding_ready** （仪表值）：Tokenizer Asset Binding 是否就绪。"
+
+#: ../../source/user_guide/metrics.rst:133
+msgid ""
+"**xinference:token_router_tokenizer_binding_state** (gauge): Tokenizer Asset Binding "
+"desired/observed state (value=1)."
+msgstr "**xinference:token_router_tokenizer_binding_state** （仪表值）：Tokenizer Asset Binding 的期望／实际状态（值为 1）。"
+
+#: ../../source/user_guide/metrics.rst:135
+msgid ""
+"**xinference:token_router_tokenizer_binding_synced** (gauge): Whether desired and observed "
+"Tokenizer Asset revisions are synchronized."
+msgstr "**xinference:token_router_tokenizer_binding_synced** （仪表值）：期望与实际的 Tokenizer Asset 版本是否一致。"
+
+#: ../../source/user_guide/metrics.rst:137
+msgid "**xinference:worker_cpu_utilization** (gauge): Worker CPU utilization (0-1)."
+msgstr "**xinference:worker_cpu_utilization** （仪表值）：Worker 的 CPU 利用率（0-1）。"
+
+#: ../../source/user_guide/metrics.rst:139
+msgid "**xinference:worker_gpu_memory_total_bytes** (gauge): Worker GPU total memory in bytes."
+msgstr "**xinference:worker_gpu_memory_total_bytes** （仪表值）：Worker 的 GPU 总显存，单位为字节。"
+
+#: ../../source/user_guide/metrics.rst:141
+msgid "**xinference:worker_gpu_memory_used_bytes** (gauge): Worker GPU memory used in bytes."
+msgstr "**xinference:worker_gpu_memory_used_bytes** （仪表值）：Worker 已用的 GPU 显存，单位为字节。"
+
+#: ../../source/user_guide/metrics.rst:143
+msgid "**xinference:worker_gpu_utilization_percent** (gauge): Worker GPU utilization (0-100)."
+msgstr "**xinference:worker_gpu_utilization_percent** （仪表值）：Worker 的 GPU 利用率（0-100）。"
+
+#: ../../source/user_guide/metrics.rst:145
+msgid "**xinference:worker_memory_total_bytes** (gauge): Worker total memory in bytes."
+msgstr "**xinference:worker_memory_total_bytes** （仪表值）：Worker 的总内存，单位为字节。"
+
+#: ../../source/user_guide/metrics.rst:147
+msgid "**xinference:worker_memory_used_bytes** (gauge): Worker memory used in bytes."
+msgstr "**xinference:worker_memory_used_bytes** （仪表值）：Worker 已用的内存，单位为字节。"
+
+#: ../../source/user_guide/metrics.rst:149
+msgid "**xinference:workers_total** (gauge): Number of online workers."
+msgstr "**xinference:workers_total** （仪表值）：在线 Worker 的数量。"
+
+#: ../../source/user_guide/metrics.rst:154
 msgid "Worker Metrics"
 msgstr "Worker 指标"
 
-#: ../../source/user_guide/metrics.rst:32
-msgid "**xinference:generate_tokens_per_s** (gauge): Generate throughput in tokens/s."
-msgstr "**xinference:generate_tokens_per_s** （仪表值）：生成吞吐量，单位为 token/秒。"
+#: ../../source/user_guide/metrics.rst:162
+msgid "**xinference:generate_tokens_total** (counter): Total number of generated tokens (LLM only)."
+msgstr "**xinference:generate_tokens_total** （计数器）：生成的 token 总数（仅 LLM）。"
 
-#: ../../source/user_guide/metrics.rst:34
-msgid "**xinference:input_tokens_total_counter** (counter): Total number of input tokens."
-msgstr "**xinference:input_tokens_total_counter** （计数器）：输入 token 总数。"
+#: ../../source/user_guide/metrics.rst:164
+msgid "**xinference:input_tokens_total_counter** (counter): Total number of input tokens (LLM only)."
+msgstr "**xinference:input_tokens_total_counter** （计数器）：输入 token 总数（仅 LLM）。"
 
-#: ../../source/user_guide/metrics.rst:36
-msgid "**xinference:output_tokens_total_counter** (counter): Total number of output tokens."
-msgstr "**xinference:output_tokens_total_counter** （计数器）：输出 token 总数。"
+#: ../../source/user_guide/metrics.rst:166
+msgid ""
+"**xinference:model_last_load_duration_seconds** (gauge): Duration of the last model load in "
+"seconds."
+msgstr "**xinference:model_last_load_duration_seconds** （仪表值）：最近一次模型加载的耗时，单位为秒。"
 
-#: ../../source/user_guide/metrics.rst:38
-msgid "**xinference:time_to_first_token_ms** (gauge): First token latency in ms."
-msgstr "**xinference:time_to_first_token_ms** （仪表值）：首个 token 的延迟，单位为毫秒。"
+#: ../../source/user_guide/metrics.rst:168
+msgid "**xinference:model_request_duration_seconds** (histogram): Model request duration in seconds."
+msgstr "**xinference:model_request_duration_seconds** （直方图）：模型请求耗时，单位为秒。"
+
+#: ../../source/user_guide/metrics.rst:170
+msgid "**xinference:model_request_errors_total** (counter): Total number of failed model requests."
+msgstr "**xinference:model_request_errors_total** （计数器）：失败的模型请求总数。"
+
+#: ../../source/user_guide/metrics.rst:172
+msgid "**xinference:model_request_limit** (gauge): Maximum concurrent request limit for the model."
+msgstr "**xinference:model_request_limit** （仪表值）：模型的最大并发请求数限制。"
+
+#: ../../source/user_guide/metrics.rst:174
+msgid "**xinference:model_request_total** (counter): Total number of model requests."
+msgstr "**xinference:model_request_total** （计数器）：模型请求总数。"
+
+#: ../../source/user_guide/metrics.rst:176
+msgid "**xinference:model_serve_count** (gauge): Number of requests currently being served."
+msgstr "**xinference:model_serve_count** （仪表值）：当前正在处理的请求数。"
+
+#: ../../source/user_guide/metrics.rst:178
+msgid "**xinference:output_tokens_total_counter** (counter): Total number of output tokens (LLM only)."
+msgstr "**xinference:output_tokens_total_counter** （计数器）：输出 token 总数（仅 LLM）。"
+
+#: ../../source/user_guide/metrics.rst:180
+msgid "**xinference:time_to_first_token_seconds** (histogram): Time to first token in seconds (LLM only)."
+msgstr "**xinference:time_to_first_token_seconds** （直方图）：首个 token 的延迟，单位为秒（仅 LLM）。"
+
+#: ../../source/user_guide/metrics.rst:182
+msgid ""
+"**xinference:vllm_active_long_prefill_tokens** (gauge): Estimated cold tokens admitted before "
+"first output."
+msgstr "**xinference:vllm_active_long_prefill_tokens** （仪表值）：已准入、尚未产生首个输出的未缓存 token 估计数。"
+
+#: ../../source/user_guide/metrics.rst:184
+msgid ""
+"**xinference:vllm_active_long_prefills** (gauge): Admitted large uncached prefills awaiting first"
+" token."
+msgstr "**xinference:vllm_active_long_prefills** （仪表值）：已准入、正在等待首个 token 的大型未缓存 prefill 数。"
+
+#: ../../source/user_guide/metrics.rst:186
+msgid ""
+"**xinference:vllm_kv_cache_usage_ratio** (gauge): Fraction of the vLLM KV cache in use, per "
+"engine core (0..1)."
+msgstr "**xinference:vllm_kv_cache_usage_ratio** （仪表值）：每个 engine core 的 vLLM KV cache 使用比例（0..1）。"
+
+#: ../../source/user_guide/metrics.rst:188
+msgid ""
+"**xinference:vllm_long_prompt_ttft_seconds** (gauge): Seconds from the last large uncached "
+"prefill submission to first token, including queue time."
+msgstr "**xinference:vllm_long_prompt_ttft_seconds** （仪表值）：从最近一次大型未缓存 prefill 提交到首个 token 的秒数，包含排队时间。"
+
+#: ../../source/user_guide/metrics.rst:190
+msgid ""
+"**xinference:vllm_num_requests_running** (gauge): Requests the vLLM scheduler is running, per "
+"engine core."
+msgstr "**xinference:vllm_num_requests_running** （仪表值）：每个 engine core 上 vLLM 调度器正在运行的请求数。"
+
+#: ../../source/user_guide/metrics.rst:192
+msgid ""
+"**xinference:vllm_num_requests_skipped_waiting** (gauge): Waiting requests the vLLM scheduler "
+"skipped this step, per engine core (0 when the vLLM version does not report it)."
+msgstr ""
+"**xinference:vllm_num_requests_skipped_waiting** （仪表值）：每个 engine core 上 vLLM 调度器在本步跳过的等待请求数（vLLM "
+"版本不上报时为 0）。"
+
+#: ../../source/user_guide/metrics.rst:194
+msgid ""
+"**xinference:vllm_num_requests_waiting** (gauge): Requests the vLLM scheduler has not started "
+"yet, per engine core (includes skipped ones, e.g. waiting for a structured output grammar)."
+msgstr ""
+"**xinference:vllm_num_requests_waiting** （仪表值）：每个 engine core 上 vLLM "
+"调度器尚未开始处理的请求数（包括被跳过的请求，例如等待结构化输出语法的请求）。"
+
+#: ../../source/user_guide/metrics.rst:196
+msgid ""
+"**xinference:vllm_oldest_prefill_wait_seconds** (gauge): Age of the oldest prompt awaiting "
+"admission."
+msgstr "**xinference:vllm_oldest_prefill_wait_seconds** （仪表值）：等待准入的最早 prompt 已等待的秒数。"
+
+#: ../../source/user_guide/metrics.rst:198
+msgid ""
+"**xinference:vllm_pending_prefill_tokens** (gauge): Estimated uncached input tokens queued or "
+"awaiting first output."
+msgstr "**xinference:vllm_pending_prefill_tokens** （仪表值）：排队中或等待首个输出的未缓存输入 token 估计数。"
+
+#: ../../source/user_guide/metrics.rst:200
+msgid ""
+"**xinference:vllm_prefill_budget_tokens** (gauge): Current long prefill budget, -1 when "
+"unrestricted."
+msgstr "**xinference:vllm_prefill_budget_tokens** （仪表值）：当前的长 prefill 预算，不受限制时为 -1。"
+
+#: ../../source/user_guide/metrics.rst:202
+msgid ""
+"**xinference:vllm_prefill_tokens_per_second** (gauge): Uncached prompt tokens reaching first "
+"output per second over 30s."
+msgstr "**xinference:vllm_prefill_tokens_per_second** （仪表值）：过去 30 秒内每秒到达首个输出的未缓存 prompt token 数。"
+
+#: ../../source/user_guide/metrics.rst:204
+msgid ""
+"**xinference:vllm_short_prompt_ttft_seconds** (gauge): Seconds from the last small uncached "
+"prefill submission to first token, including queue time."
+msgstr "**xinference:vllm_short_prompt_ttft_seconds** （仪表值）：从最近一次小型未缓存 prefill 提交到首个 token 的秒数，包含排队时间。"
+
+#: ../../source/user_guide/metrics.rst:206
+msgid "**xinference:vllm_waiting_long_prefills** (gauge): Large uncached prefills waiting for admission."
+msgstr "**xinference:vllm_waiting_long_prefills** （仪表值）：等待准入的大型未缓存 prefill 数。"
 

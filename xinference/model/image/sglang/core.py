@@ -29,13 +29,12 @@ from ....core.exceptions import InvalidModelRequestError
 from ....types import LoRA
 from ....utils import dependency_import_guard
 from ...lightning import resolve_request_lightning
-from ..minimax_h3 import MINIMAX_H3_IMAGE_NAME
-from ..utils import (
-    MAX_IMAGE_SEED,
-    handle_image_result,
-    parse_image_size,
-    resolve_image_seed_list,
+from ..minimax_h3 import (
+    MINIMAX_H3_IMAGE_NAME,
+    prepare_native_edit,
+    prepare_native_sampling,
 )
+from ..utils import handle_image_result, parse_image_size, resolve_image_seed_list
 
 if TYPE_CHECKING:
     from ..core import ImageModelFamilyV2
@@ -355,26 +354,7 @@ class SGLangDiffusionModel:
             raise InvalidModelRequestError(
                 "This SGLang model does not support image editing"
             )
-        if isinstance(prompt, list) and len(prompt) == 1:
-            prompt = prompt[0]
-        if not isinstance(prompt, str):
-            raise InvalidModelRequestError("MiniMax-H3-Image requires a string prompt")
-        # The REST edit endpoint sends whitespace when no negative prompt is supplied.
-        negative_prompt = kwargs.get("negative_prompt")
-        if isinstance(negative_prompt, str) and not negative_prompt.strip():
-            kwargs.pop("negative_prompt")
-        images = list(image) if isinstance(image, (list, tuple)) else [image]
-        references = kwargs.pop("reference_images", None)
-        if references is not None:
-            images.extend(
-                references if isinstance(references, (list, tuple)) else [references]
-            )
-        if not 1 <= len(images) <= 16 or not all(
-            isinstance(reference, Image.Image) for reference in images
-        ):
-            raise InvalidModelRequestError(
-                "MiniMax-H3-Image requires 1 to 16 reference images"
-            )
+        prompt, images = prepare_native_edit(image, prompt, kwargs)
         width, height = parse_image_size(size) if size else images[0].size
         return await self._generate_images(
             prompt, n, width, height, response_format, kwargs, images
@@ -412,51 +392,15 @@ class SGLangDiffusionModel:
         generate_config: Dict[str, Any] = (
             self._model_spec.default_generate_config or {}  # type: ignore
         ).copy()
+        if isinstance(n, bool) or not isinstance(n, int) or n < 1:
+            raise InvalidModelRequestError("n must be a positive integer")
         generate_config.update({k: v for k, v in kwargs.items() if v is not None})
-        seed = generate_config.get("seed")
         if self._is_minimax_h3:
-            if response_format not in ("url", "b64_json"):
-                raise InvalidModelRequestError(
-                    "response_format must be 'url' or 'b64_json'"
-                )
-            if not isinstance(prompt, str) or not prompt.strip():
-                raise InvalidModelRequestError("MiniMax-H3-Image requires a prompt")
-            if isinstance(n, bool) or not isinstance(n, int) or n < 1:
-                raise InvalidModelRequestError("n must be a positive integer")
-            if width <= 0 or height <= 0:
-                raise InvalidModelRequestError("Image dimensions must be positive")
-            if generate_config.get("negative_prompt") is not None:
-                raise InvalidModelRequestError(
-                    "MiniMax-H3-Image does not support negative_prompt"
-                )
-            steps = generate_config.get("num_inference_steps", 6)
-            if not isinstance(steps, int) or steps != 6:
-                raise InvalidModelRequestError(
-                    "MiniMax-H3-Image requires num_inference_steps=6"
-                )
-            for key in ("guidance_scale", "true_cfg_scale"):
-                scale = generate_config.get(key, 1)
-                if isinstance(scale, bool) or scale != 1:
-                    raise InvalidModelRequestError(f"MiniMax-H3-Image requires {key}=1")
-            # The native sampler generates one image per request.
-            if seed is None or (isinstance(seed, int) and seed == -1):
-                seed = []
-            elif not isinstance(seed, (list, tuple)):
-                if (
-                    isinstance(seed, bool)
-                    or not isinstance(seed, int)
-                    or not (0 <= seed <= MAX_IMAGE_SEED)
-                ):
-                    raise InvalidModelRequestError(
-                        f"Image seeds must be -1 or between 0 and {MAX_IMAGE_SEED}"
-                    )
-                seed = [(seed + index) % (MAX_IMAGE_SEED + 1) for index in range(n)]
-        try:
-            seeds = resolve_image_seed_list(seed, n)
-        except ValueError as exc:
-            if self._is_minimax_h3:
-                raise InvalidModelRequestError(str(exc)) from exc
-            raise
+            seeds = prepare_native_sampling(
+                prompt, n, width, height, response_format, generate_config
+            )
+        else:
+            seeds = resolve_image_seed_list(generate_config.get("seed"), n)
 
         configs = (
             [{**generate_config, "seed": seed} for seed in seeds]

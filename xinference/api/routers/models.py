@@ -280,7 +280,7 @@ def register_routes(api: "RESTfulAPI") -> None:
             ),
         )
     add_instance_route(
-        "/v1/models/{model_uid}/requests/{request_id}/abort",
+        "/v1/models/{model_uid}/requests/{request_id:path}/abort",
         api.abort_request,
         methods=["POST"],
         dependencies=([Security(auth, scopes=["models:read"])] if is_auth else None),

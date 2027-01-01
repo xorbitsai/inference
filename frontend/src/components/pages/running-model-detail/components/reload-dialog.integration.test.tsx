@@ -55,6 +55,8 @@ let imageLimits: Record<string, number> | undefined;
 let hotParameters: string[];
 let imageField: string;
 let canUpgradeEnvironment: boolean;
+let kvHandoff: boolean;
+let workerIncompatible: boolean;
 interface TestReloadStatus {
   status: string;
   stage?: string;
@@ -70,11 +72,15 @@ let initial: TestReloadStatus = { status: 'idle', stage: 'queued' };
 let final: TestReloadStatus = { status: 'ready' };
 let mixedParameters: string[];
 let sequenceLimit = 16;
+let engine: string | undefined;
 const originalGet = request.get,
   originalPost = request.post;
 beforeEach(() => {
   enabled = true;
+  engine = undefined;
   canUpgradeEnvironment = true;
+  kvHandoff = false;
+  workerIncompatible = false;
   polls = 0;
   closed = 0;
   refreshed = 0;
@@ -90,7 +96,12 @@ beforeEach(() => {
     if (url.split('?')[0].endsWith('/config'))
       return {
         enabled,
+        engine,
         can_upgrade_environment: canUpgradeEnvironment,
+        ...(kvHandoff ? { kv_cache_handoff: true } : {}),
+        ...(workerIncompatible
+          ? { kv_handoff_protocol: 5, kv_handoff_disabled_reason: 'worker_protocol' }
+          : {}),
         mixed_parameters: mixedParameters,
         model_config: Object.fromEntries(
           Object.entries({
@@ -175,8 +186,29 @@ it('submits typed changed fields and follows the asynchronous reload', async () 
   assert.equal(refreshed, 1);
   assert.equal(closed, 1);
 });
+it('hides the KV handoff warning for a parser-only patch', async () => {
+  kvHandoff = true;
+  await render();
+  assert.match(document.body.textContent || '', /runningModels.reload.handoffDescription/);
+  assert.match(document.body.textContent || '', /runningModels.reload.handoffEnvironmentHint/);
+  assert.doesNotMatch(document.body.textContent || '', /runningModels.reload.environmentHint/);
+  await act(async () => {
+    document.querySelector<HTMLButtonElement>('button[aria-label="reasoning_content"]')!.click();
+  });
+  assert.match(document.body.textContent || '', /runningModels.reload.reasoningHint/);
+  assert.doesNotMatch(document.body.textContent || '', /runningModels.reload.handoffDescription/);
+  assert.match(document.body.textContent || '', /runningModels.reload.description/);
+  await act(async () => {
+    document.querySelector<HTMLButtonElement>('button[aria-label="enforce_eager"]')!.click();
+  });
+  assert.match(document.body.textContent || '', /runningModels.reload.handoffDescription/);
+  assert.doesNotMatch(document.body.textContent || '', /runningModels.reload.reasoningHint/);
+});
+
 it('can upgrade the model environment without changing engine parameters', async () => {
   await render();
+  assert.match(document.body.textContent || '', /runningModels.reload.description/);
+  assert.match(document.body.textContent || '', /runningModels.reload.environmentHint/);
   const environment = document.querySelector('details')!;
   assert.equal(environment.open, false);
   await act(async () => environment.querySelector('summary')!.click());
@@ -224,6 +256,23 @@ it('disables reload when no parameters can be updated', async () => {
   assert.equal(document.querySelectorAll('input').length, 0);
   assert.equal(document.querySelector('[role="switch"]'), null);
   assert.doesNotMatch(document.body.textContent || '', /runningModels.reload.reasoningHint/);
+});
+it('explains the vLLM pool requirement while keeping parser updates available', async () => {
+  enabled = false;
+  engine = 'vLLM';
+  await render();
+  assert.match(document.body.textContent || '', /runningModels.reload.vllmDisabled/);
+  assert.ok(document.querySelector('button[aria-label="reasoning_content"]'));
+});
+it('points to the incompatible Worker when the retained vLLM actor has a current pool', async () => {
+  enabled = false;
+  engine = 'vllm';
+  workerIncompatible = true;
+  await render();
+  assert.match(document.body.textContent || '', /runningModels.reload.vllmWorkerIncompatible/);
+  assert.doesNotMatch(document.body.textContent || '', /runningModels.reload.vllmDisabled/);
+  assert.equal(document.querySelector('input[aria-label="max_num_seqs"]'), null);
+  assert.ok(document.querySelector('button[aria-label="reasoning_content"]'));
 });
 it('can update reasoning parsing without launch-time weight caching', async () => {
   enabled = false;

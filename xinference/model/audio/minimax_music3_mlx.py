@@ -16,6 +16,7 @@
 
 from typing import Any, Optional
 
+from ...core.exceptions import InvalidModelRequestError
 from ...utils import dependency_import_message
 from .minimax_music3 import MiniMaxMusic3Model
 from .utils import MLXModelThreadMixin
@@ -76,7 +77,9 @@ class MLXMiniMaxMusic3Model(MLXModelThreadMixin, MiniMaxMusic3Model):
             or not isinstance(steps, int)
             or not 1 <= steps <= 30
         ):
-            raise ValueError("MiniMax-Music3 `steps` must be an integer from 1 to 30.")
+            raise InvalidModelRequestError(
+                "MiniMax-Music3 `steps` must be an integer from 1 to 30."
+            )
         chunks = []
         sample_rate = None
         for result in self._model.generate(

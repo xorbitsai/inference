@@ -36,6 +36,7 @@ from ..schemas.router import (
     TokenRouterUpdate,
     normalize_token_router_backend_url,
 )
+from .providers import commit_local_claim
 
 if TYPE_CHECKING:
     from ..restful_api import RESTfulAPI
@@ -162,7 +163,8 @@ async def _parse_payload(request: Request, payload_model: Type[BaseModel]) -> Ba
         return payload_model.parse_obj(body)
     except ValidationError as exc:
         raise HTTPException(status_code=422, detail=exc.errors()) from exc
-    except (TypeError, ValueError) as exc:
+    except (TypeError, ValueError, RecursionError) as exc:
+        # A body nested past the decoder's depth limit raises RecursionError.
         raise HTTPException(
             status_code=422, detail="Request body must be valid JSON"
         ) from exc
@@ -350,10 +352,14 @@ async def create_router(
 ) -> JSONResponse:
     data = payload.dict()
     router_uid = data.pop("router_uid")
-    try:
-        result = await (await _supervisor(api)).create_token_router(
+
+    async def create() -> dict:
+        return await (await _supervisor(api)).create_token_router(
             router_uid, data, _username(user)
         )
+
+    try:
+        result = await commit_local_claim(api, payload.virtual_model_uid, create)
     except KeyError as exc:
         raise HTTPException(
             status_code=404, detail="Tokenizer asset not found"
@@ -378,10 +384,13 @@ async def update_router(
     api: "RESTfulAPI",
     user: Optional[dict],
 ) -> JSONResponse:
-    try:
-        result = await (await _supervisor(api)).update_token_router(
+    async def update() -> dict:
+        return await (await _supervisor(api)).update_token_router(
             router_uid, payload.dict(), _username(user)
         )
+
+    try:
+        result = await commit_local_claim(api, payload.virtual_model_uid, update)
     except KeyError as exc:
         detail = (
             "Token Router not found"
@@ -410,9 +419,27 @@ async def set_router_enabled(
     router_uid: str, enabled: bool, api: "RESTfulAPI", user: Optional[dict]
 ) -> JSONResponse:
     try:
-        result = await (await _supervisor(api)).set_token_router_enabled(
-            router_uid, enabled, _username(user)
-        )
+        supervisor = await _supervisor(api)
+        uid = None
+        if enabled and (api._gateway_models or api._provider_store):
+            current = await supervisor.get_token_router(router_uid)
+            if current is None:
+                raise HTTPException(404, "Token Router not found")
+            uid = current["virtual_model_uid"]
+
+        async def toggle() -> dict:
+            if uid and uid.startswith(("external:", "routed:")) and api._provider_store:
+                # The router may have been edited while waiting for its UID.
+                latest = await supervisor.get_token_router(router_uid)
+                if latest is None:
+                    raise HTTPException(404, "Token Router not found")
+                if latest["virtual_model_uid"] != uid:
+                    raise HTTPException(409, "Token Router model UID changed")
+            return await supervisor.set_token_router_enabled(
+                router_uid, enabled, _username(user)
+            )
+
+        result = await commit_local_claim(api, uid, toggle)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="Token Router not found") from exc
     except ValueError as exc:

@@ -5,7 +5,7 @@
 import ctypes
 import math
 from dataclasses import dataclass
-from typing import List, Sequence, Tuple, Union
+from typing import List, Optional, Sequence, Tuple, Union
 
 import numpy as np
 import torch
@@ -14,6 +14,23 @@ MAX_REQUEST_BYTES = 16 * 1024 * 1024
 # Same-host buffers may carry several messages' worth: no socket bounds them.
 MAX_SHARED_BUFFER_BYTES = 4 * MAX_REQUEST_BYTES
 MAX_REQUEST_BLOCKS = 64
+
+
+@dataclass
+class PackedRead:
+    """Whole snapshot rows. Only exchanged with a capable local actor."""
+
+    keys: List[int]
+    layout: Tuple[Tuple[str, Tuple[int, ...], torch.dtype], ...]
+    read_id: Optional[bytes] = None
+
+    @property
+    def row_bytes(self) -> int:
+        return sum(math.prod(shape) * dtype.itemsize for _, shape, dtype in self.layout)
+
+    @property
+    def nbytes(self) -> int:
+        return len(self.keys) * self.row_bytes
 
 
 @dataclass
@@ -152,9 +169,16 @@ def gather_host_rows(addresses: List[int], nbytes: int, out: torch.Tensor) -> No
     if stride == nbytes:
         np.take(source, index, axis=0, out=target, mode="clip")
     else:
-        # A take from a non-contiguous view first copies all of its rows,
-        # including memory between the blocks. Index only the blocks.
-        np.copyto(target, source[index])
+        # Rows a stride apart miss the fast path above: LMCache pages are
+        # 4 KiB aligned, and slab rows hold one layer of a wider row. A take
+        # from a non-contiguous view copies every row in its span, and a
+        # fancy index gathers the rows into a temporary first, which made
+        # restores copy twice into freshly faulted memory. Copy each run of
+        # consecutive rows from a strided view instead.
+        breaks = (np.flatnonzero(np.diff(index) != 1) + 1).tolist()
+        for begin, end in zip([0] + breaks, breaks + [len(addresses)]):
+            first = int(index[begin])
+            np.copyto(target[begin:end], source[first : first + end - begin])
 
 
 # memmove that keeps the GIL while it copies. Torch and NumPy copies release
@@ -168,6 +192,49 @@ _MEMMOVE = ctypes.PYFUNCTYPE(
 )
 
 HostBytes = Union[torch.Tensor, np.ndarray]
+
+# Torch copies fewer elements than this (its grain size) on the calling thread.
+_SERIAL_COPY_BYTES = 16 * (32768 - 1)
+# Below this, winning the GIL back costs more than holding it for the copy.
+_MIN_GIL_FREE_BYTES = 256 << 10
+
+
+def _raw_elements(address: int, nbytes: int) -> torch.Tensor:
+    return torch.frombuffer(
+        (ctypes.c_uint8 * nbytes).from_address(address), dtype=torch.complex128
+    )
+
+
+def copy_host_ranges(ranges: Sequence[Tuple[int, int, int]]) -> None:
+    """Copy ``(target, source, nbytes)`` ranges, giving up the GIL only once.
+
+    A copy per range gives the GIL up each time and must win it back from a
+    busy event loop. Holding it instead stops that loop for the whole copy. One
+    foreach call does neither. Its pieces stay under torch's grain size, so it
+    starts no OpenMP threads, whatever OMP_NUM_THREADS is. They are built one by
+    one because ``Tensor.split`` would give the GIL up on every call.
+    """
+    if sum(nbytes for _, _, nbytes in ranges) < _MIN_GIL_FREE_BYTES:
+        for target, source, nbytes in ranges:
+            _MEMMOVE(target, source, nbytes)
+        return
+    targets: List[torch.Tensor] = []
+    sources: List[torch.Tensor] = []
+    for target, source, nbytes in ranges:
+        # The complex128 copy kernel can fault on an unaligned view. Keep
+        # the other ranges in the batch on the GIL-free foreach path.
+        if (target | source) & 15:
+            _MEMMOVE(target, source, nbytes)
+            continue
+        whole = nbytes // 16 * 16
+        for start in range(0, whole, _SERIAL_COPY_BYTES):
+            size = min(_SERIAL_COPY_BYTES, whole - start)
+            targets.append(_raw_elements(target + start, size))
+            sources.append(_raw_elements(source + start, size))
+        if nbytes > whole:
+            _MEMMOVE(target + whole, source + whole, nbytes - whole)
+    if targets:
+        torch._foreach_copy_(targets, sources)
 
 
 def host_bytes_address(part: HostBytes) -> Tuple[int, int]:
@@ -185,30 +252,76 @@ def copy_host_rows(packed: HostBytes, count: int, nbytes: int) -> List[torch.Ten
     """Owned copies of the first ``count`` rows of ``nbytes`` in ``packed``.
 
     Every row gets storage of its own, so a store that evicts one row frees
-    its memory. The copies keep the GIL (see ``_MEMMOVE``).
+    its memory. The copies give the GIL up once (see ``copy_host_ranges``).
     """
     address, size = host_bytes_address(packed)
     if count * nbytes > size:
         raise ValueError("Invalid Xavier host row copy size")
-    rows = []
-    for index in range(count):
-        row = np.empty(nbytes, dtype=np.uint8)
-        _MEMMOVE(row.ctypes.data, address + index * nbytes, nbytes)
-        rows.append(torch.from_numpy(row))
-    return rows
+    rows = [np.empty(nbytes, dtype=np.uint8) for _ in range(count)]
+    copy_host_ranges(
+        [
+            (row.ctypes.data, address + index * nbytes, nbytes)
+            for index, row in enumerate(rows)
+        ]
+    )
+    return [torch.from_numpy(row) for row in rows]
 
 
-def write_host_bytes(address: int, size: int, parts: Sequence[HostBytes]) -> None:
-    """Copy contiguous host ``parts`` back to back into ``size`` bytes at
-    ``address``, keeping the GIL (see ``_MEMMOVE``). They must fill it exactly.
-    """
-    sources = [host_bytes_address(part) for part in parts]
-    if sum(nbytes for _, nbytes in sources) != size:
+def _write_host_runs(address: int, size: int, runs: Sequence[Tuple[int, int]]) -> None:
+    if sum(nbytes for _, nbytes in runs) != size:
         raise ValueError("Xavier host parts do not fill the destination")
     offset = 0
-    for source, nbytes in sources:
+    for source, nbytes in runs:
         _MEMMOVE(address + offset, source, nbytes)
         offset += nbytes
+
+
+def _gather_host_runs(out: torch.Tensor, runs: Sequence[Tuple[int, int]]) -> None:
+    """Copy ``runs`` back to back into ``out`` with few GIL hand-backs.
+
+    Consecutive runs of one size are one ``gather_host_rows`` call: a single
+    NumPy copy that gives the GIL back once, so copies into distinct buffers
+    run in parallel. A run of its own size is copied with ``_MEMMOVE``.
+    """
+    if sum(nbytes for _, nbytes in runs) != out.numel():
+        raise ValueError("Xavier host parts do not fill the destination")
+    offset = start = 0
+    while start < len(runs):
+        nbytes = runs[start][1]
+        end = start + 1
+        while end < len(runs) and runs[end][1] == nbytes:
+            end += 1
+        count = end - start
+        if count == 1 or nbytes == 0:
+            _write_host_runs(out.data_ptr() + offset, count * nbytes, runs[start:end])
+        else:
+            gather_host_rows(
+                [source for source, _ in runs[start:end]],
+                nbytes,
+                out[offset : offset + count * nbytes],
+            )
+        offset += count * nbytes
+        start = end
+
+
+def _host_runs(part: HostBytes) -> Optional[List[Tuple[int, int]]]:
+    """``(address, size)`` of each contiguous run of ``part`` in order, or None.
+
+    Besides contiguous tensors and arrays, this takes the row views that
+    ``contiguous_layer_rows`` borrows from packed snapshot slabs: rows of
+    contiguous bytes a fixed stride apart.
+    """
+    if isinstance(part, torch.Tensor):
+        if part.device.type != "cpu" or not part.is_contiguous():
+            return None
+        return [(part.data_ptr(), part.nbytes)]
+    if part.flags.c_contiguous:
+        return [(part.ctypes.data, part.nbytes)]
+    if part.ndim != 2 or part.strides[1] != part.itemsize or part.strides[0] < 0:
+        return None
+    base, stride = part.ctypes.data, part.strides[0]
+    width = part.shape[1] * part.itemsize
+    return [(base + row * stride, width) for row in range(part.shape[0])]
 
 
 def write_reads(sources, reads, out):
@@ -219,19 +332,26 @@ def write_reads(sources, reads, out):
     """
     if out.dtype != torch.uint8 or out.numel() != sum(read.nbytes for read in reads):
         raise ValueError("Invalid Xavier cross-layer payload size or dtype")
-    if (
-        out.device.type == "cpu"
-        and out.is_contiguous()
-        and not any(isinstance(part, np.ndarray) for part in sources)
-        and all(block.is_contiguous() for blocks in sources for block in blocks)
-    ):
-        # TP rows are often strided slices of LMCache pages. Copy each row
-        # straight into the leased buffer to avoid a full NumPy gather temporary.
-        write_host_bytes(
-            out.data_ptr(),
-            out.nbytes,
-            [block for blocks in sources for block in blocks],
-        )
+    runs: Optional[List[Tuple[int, int]]] = None
+    if out.device.type == "cpu" and out.is_contiguous():
+        runs = []
+        for blocks in sources:
+            for part in [blocks] if isinstance(blocks, np.ndarray) else blocks:
+                part_runs = _host_runs(part)
+                if part_runs is None:
+                    runs = None
+                    break
+                runs.extend(part_runs)
+            if runs is None:
+                break
+    if runs is not None:
+        # TP rows are often strided slices of LMCache pages, and restored
+        # layers arrive as row views of packed slabs. Copy the runs straight
+        # into the leased buffer in a few large copies: one NumPy copy per
+        # layer gives the GIL back each time and, in the busy actor, held
+        # restores to about 100 MB/s per leased buffer, while a GIL-holding
+        # copy per row serializes the buffers that fill in parallel.
+        _gather_host_runs(out, runs)
         return
     offset = 0
     for read, blocks in zip(reads, sources):

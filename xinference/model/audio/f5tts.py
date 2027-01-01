@@ -13,10 +13,13 @@
 # limitations under the License.
 import io
 import logging
+import math
 import os
 import re
-from io import BytesIO
+import tomllib
 from typing import TYPE_CHECKING, Optional, Union
+
+from ...core.exceptions import InvalidAudioInputError, InvalidModelRequestError
 
 if TYPE_CHECKING:
     from .core import AudioModelFamilyV2
@@ -179,14 +182,23 @@ class F5TTSModel:
         stream: bool = False,
         **kwargs,
     ):
-        import f5_tts
-        import soundfile
-        import tomli
+        # F5-TTS sizes the generated audio as reference length * text ratio
+        # / speed, so zero divides by zero and a negative speed gives a
+        # negative duration.
+        if (
+            isinstance(speed, bool)
+            or not isinstance(speed, (int, float))
+            or not math.isfinite(speed)
+            or speed <= 0
+        ):
+            raise InvalidModelRequestError("speed must be a positive number")
 
-        from .utils import apply_audio_seed
+        import f5_tts
+
+        from .utils import apply_audio_seed, encode_soundfile_audio
 
         if stream:
-            raise Exception("F5-TTS does not support stream generation.")
+            raise InvalidModelRequestError("F5-TTS does not support stream generation.")
 
         apply_audio_seed(kwargs)
 
@@ -198,13 +210,13 @@ class F5TTSModel:
             base = os.path.dirname(f5_tts.__file__)
             config = os.path.join(base, "infer/examples/basic/basic.toml")
             with open(config, "rb") as f:
-                config_dict = tomli.load(f)
+                config_dict = tomllib.load(f)
             ref_audio = os.path.join(base, config_dict["ref_audio"])
             prompt_text = config_dict["ref_text"]
         else:
             ref_audio = io.BytesIO(prompt_speech)
             if prompt_text is None:
-                raise ValueError("`prompt_text` cannot be empty")
+                raise InvalidAudioInputError("`prompt_text` cannot be empty")
 
         assert self._model is not None
         vocoder_name = self._kwargs.get("vocoder_name", "vocos")
@@ -218,9 +230,4 @@ class F5TTSModel:
         )
 
         # Save the generated audio
-        with BytesIO() as out:
-            with soundfile.SoundFile(
-                out, "w", sample_rate, 1, format=response_format.upper()
-            ) as f:
-                f.write(wav)
-            return out.getvalue()
+        return encode_soundfile_audio(wav, sample_rate, response_format)

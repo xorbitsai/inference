@@ -1,3 +1,4 @@
+# CI: linux
 # Copyright 2022-2026 XProbe Inc.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
@@ -17,7 +18,11 @@ from typing import Any, Dict, List
 
 import pytest
 
-from ..routers.admin import _search_audit_from_file, search_audit_logs
+from ..routers.admin import (
+    _list_audit_filter_options_from_file,
+    _search_audit_from_file,
+    search_audit_logs,
+)
 
 ENTRIES: List[Dict[str, Any]] = [
     {
@@ -324,3 +329,37 @@ async def test_es_mode_supports_mixed_audit_index_mappings(monkeypatch):
         assert query["case_insensitive"] is True
         # user-typed `*` is escaped rather than treated as a wildcard
         assert query["value"] == r"*Sense\*Voice*"
+
+
+@pytest.mark.asyncio
+async def test_time_range_without_offset_is_read_as_utc(audit_log):
+    body = await _search(
+        audit_log,
+        time_from="2026-08-03T16:24:15.500",
+        time_to="2026-08-03T16:25:00",
+    )
+    assert [hit["user"] for hit in body["hits"]] == ["admin"]
+
+
+@pytest.mark.asyncio
+async def test_time_range_mixes_relative_and_iso_bounds(audit_log):
+    body = await _search(audit_log, time_from="2026-08-03T16:24:00", time_to="now")
+    assert body["total"] == 2
+
+
+@pytest.mark.asyncio
+async def test_entry_time_without_offset_is_read_as_utc(audit_log):
+    audit_log.write_text(
+        json.dumps({**ENTRIES[0], "@timestamp": "2026-08-03T16:24:16"}) + "\n",
+        encoding="utf-8",
+    )
+    body = await _search(audit_log, time_from="now-36500d", time_to="now")
+    assert body["total"] == 1
+
+
+@pytest.mark.asyncio
+async def test_filter_options_accept_bounds_without_offset(audit_log):
+    resp = await _list_audit_filter_options_from_file(
+        time_from="2026-08-03T16:24:15.500", time_to="2026-08-03T16:25:00"
+    )
+    assert json.loads(resp.body)["user"] == ["admin"]

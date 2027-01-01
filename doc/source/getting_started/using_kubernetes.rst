@@ -63,7 +63,9 @@ Below are some common custom installation configurations.
 
     .. code-block:: bash
 
-      helm install xinference xinference/xinference -n xinference --version <helm_charts_version> --set config.worker_num=4 --set config.gpu_per_worker="4"
+      helm install xinference xinference/xinference -n xinference --version <helm_charts_version> --set config.worker_num=4 \
+        --set 'xinferenceWorker.worker.resources.requests.nvidia\.com/gpu=4' \
+        --set 'xinferenceWorker.worker.resources.limits.nvidia\.com/gpu=4'
 
 The above installation method is based on Helm ``--set`` option.
 For more complex custom installations, such as multiple workers with shared storage,

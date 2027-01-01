@@ -794,3 +794,65 @@ async def test_native_tts_default_voice_at_http_boundary(monkeypatch, voice):
         response = await client.post("/v1/audio/speech", json=body)
     assert response.status_code == 200 and response.content
     assert prompts[0]["additional_information"]["speaker"] == ["ryan"]
+
+
+@pytest.mark.parametrize(
+    "fields, multipart, expected",
+    [
+        *[
+            ({"seed": value}, False, None)
+            for value in ("not_a_number", -2, 2**31, True, 1.5, "7")
+        ],
+        ({"seed": 7}, False, 7),
+        ({"kwargs": '{"seed": 7}'}, False, 7),
+        ({"kwargs": '{"seed": "7"}'}, False, None),
+        ({"seed": 7, "kwargs": '{"seed": 1}'}, False, None),
+        ({"seed": "7"}, True, 7),
+        ({"seed": "1.5"}, True, None),
+    ],
+)
+async def test_speech_seed_validation(monkeypatch, fields, multipart, expected):
+    from unittest.mock import AsyncMock
+
+    import httpx
+    from fastapi import FastAPI, Request
+
+    calls = []
+
+    def generate(*args, **kwargs):
+        calls.append(kwargs["seed"])
+        return b"audio"
+
+    model = SimpleNamespace(
+        speech=generate,
+        model_family=SimpleNamespace(to_description=lambda: {"model_type": "audio"}),
+    )
+    actor = ModelActor("127.0.0.1:1", "127.0.0.1:2", model, "tts-rep0")
+    actor._model_state = "ready"
+    actor.record_metrics = AsyncMock()
+    monkeypatch.setattr(
+        restful_api_module, "require_model", AsyncMock(return_value=actor)
+    )
+    app = FastAPI()
+
+    @app.post("/v1/audio/speech")
+    async def speech(request: Request):
+        prompt = (await request.form())["prompt_speech"] if multipart else None
+        return await RESTfulAPI.create_speech(
+            cast(RESTfulAPI, _API()), request, prompt, None
+        )
+
+    body = {"model": "tts", "input": "Hello", **fields}
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app), base_url="http://test"
+    ) as client:
+        if multipart:
+            response = await client.post(
+                "/v1/audio/speech",
+                data=body,
+                files={"prompt_speech": ("a.wav", b"audio")},
+            )
+        else:
+            response = await client.post("/v1/audio/speech", json=body)
+    assert response.status_code == (400 if expected is None else 200)
+    assert calls == ([] if expected is None else [expected])

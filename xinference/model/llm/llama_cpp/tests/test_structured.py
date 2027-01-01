@@ -4,7 +4,8 @@ import importlib
 import importlib.util
 import json
 import sys
-from concurrent.futures import Future
+import threading
+from concurrent.futures import Future, ThreadPoolExecutor
 from enum import Enum
 from types import SimpleNamespace
 from typing import Any, Dict
@@ -324,6 +325,248 @@ def test_llamacpp_chat_moves_reasoning_content_to_content_when_thinking_disabled
     assert "reasoning_content" not in message
 
 
+def _server_split_chunk(delta, finish_reason=None):
+    return {
+        "choices": [{"finish_reason": finish_reason, "index": 0, "delta": delta}],
+        "created": 123,
+        "id": "chatcmpl-test",
+        "model": "test-model",
+        "object": "chat.completion.chunk",
+    }
+
+
+# llama-server (reasoning_format=deepseek, its default) already returns the
+# thinking in reasoning_content and only the answer in content.
+@pytest.mark.parametrize("auto_insert_start_tag", [True, False])
+@pytest.mark.parametrize("reasoning_content", [True, False])
+@pytest.mark.parametrize("stream", [False, True])
+def test_llamacpp_chat_keeps_reasoning_split_by_server(
+    stream, reasoning_content, auto_insert_start_tag
+):
+    if stream:
+        responses = [
+            _server_split_chunk({"role": "assistant", "content": None}),
+            _server_split_chunk({"reasoning_content": "Two plus two"}),
+            _server_split_chunk({"reasoning_content": " is four."}),
+            _server_split_chunk({"content": "The answer"}),
+            _server_split_chunk({"content": " is 4."}),
+            _server_split_chunk({}, "stop"),
+        ]
+    else:
+        responses = [
+            {
+                "choices": [
+                    {
+                        "finish_reason": "stop",
+                        "index": 0,
+                        "message": {
+                            "role": "assistant",
+                            "content": "The answer is 4.",
+                            "reasoning_content": "Two plus two is four.",
+                        },
+                    }
+                ],
+                "created": 123,
+                "id": "chatcmpl-test",
+                "model": "test-model",
+                "object": "chat.completion",
+                "usage": {
+                    "prompt_tokens": 10,
+                    "completion_tokens": 20,
+                    "total_tokens": 30,
+                },
+            }
+        ]
+    model = _new_fake_llamacpp_model(responses)
+    model.reasoning_parser = ReasoningParser(
+        reasoning_content=reasoning_content,
+        reasoning_start_tag="<think>",
+        reasoning_end_tag="</think>",
+        auto_insert_start_tag=auto_insert_start_tag,
+    )
+
+    response = model.chat(
+        [{"role": "user", "content": "What is 2+2?"}], {"stream": stream}
+    )
+
+    if stream:
+        content = reasoning = ""
+        for chunk in response:
+            for choice in chunk["choices"]:
+                content += choice["delta"].get("content") or ""
+                reasoning += choice["delta"].get("reasoning_content") or ""
+    else:
+        message = response["choices"][0]["message"]
+        content = message["content"]
+        reasoning = message.get("reasoning_content") or ""
+    assert content == "The answer is 4."
+    if reasoning_content:
+        assert reasoning == "Two plus two is four."
+
+
+def test_llamacpp_chat_still_parses_reasoning_left_in_content():
+    model = _new_fake_llamacpp_model(
+        [
+            _server_split_chunk({"role": "assistant", "content": None}),
+            _server_split_chunk({"content": "<think>"}),
+            _server_split_chunk({"content": "Two plus two is four."}),
+            _server_split_chunk({"content": "</think>"}),
+            _server_split_chunk({"content": "The answer is 4."}),
+            _server_split_chunk({}, "stop"),
+        ]
+    )
+    model.reasoning_parser = ReasoningParser(
+        reasoning_content=True,
+        reasoning_start_tag="<think>",
+        reasoning_end_tag="</think>",
+    )
+
+    content = reasoning = ""
+    for chunk in model.chat(
+        [{"role": "user", "content": "What is 2+2?"}], {"stream": True}
+    ):
+        for choice in chunk["choices"]:
+            content += choice["delta"].get("content") or ""
+            reasoning += choice["delta"].get("reasoning_content") or ""
+
+    assert content == "The answer is 4."
+    assert reasoning == "Two plus two is four."
+
+
+# llama-server does not promise that reasoning comes first. Once it sends
+# reasoning_content, the rest of the stream must not go through the parser.
+@pytest.mark.parametrize("auto_insert_start_tag", [True, False])
+def test_llamacpp_chat_stops_parsing_when_server_reasoning_arrives_late(
+    auto_insert_start_tag,
+):
+    model = _new_fake_llamacpp_model(
+        [
+            _server_split_chunk({"role": "assistant", "content": None}),
+            _server_split_chunk({"content": "Sure."}),
+            _server_split_chunk({"reasoning_content": "Two plus two"}),
+            _server_split_chunk({"reasoning_content": " is four."}),
+            _server_split_chunk({"content": " The answer"}),
+            _server_split_chunk({"content": " is 4."}),
+            _server_split_chunk({}, "stop"),
+        ]
+    )
+    model.reasoning_parser = ReasoningParser(
+        reasoning_content=True,
+        reasoning_start_tag="<think>",
+        reasoning_end_tag="</think>",
+        auto_insert_start_tag=auto_insert_start_tag,
+    )
+
+    content = reasoning = ""
+    for chunk in model.chat(
+        [{"role": "user", "content": "What is 2+2?"}], {"stream": True}
+    ):
+        for choice in chunk["choices"]:
+            content += choice["delta"].get("content") or ""
+            reasoning += choice["delta"].get("reasoning_content") or ""
+
+    # Text streamed before the switch has already been sent as the parser
+    # labelled it; everything after it keeps the server's split.
+    assert content.endswith(" The answer is 4.")
+    assert reasoning.endswith("Two plus two is four.")
+    assert "<think>" not in content + reasoning
+
+
+def _collect_stream(response):
+    content = reasoning = ""
+    for chunk in response:
+        for choice in chunk["choices"]:
+            content += choice["delta"].get("content") or ""
+            reasoning += choice["delta"].get("reasoning_content") or ""
+    return content, reasoning
+
+
+# A whitespace-only delta does not show whether llama-server split the
+# thinking out, so the decision waits for real text and keeps the whitespace.
+@pytest.mark.parametrize("reasoning_content", [True, False])
+def test_llamacpp_chat_waits_past_leading_whitespace(reasoning_content):
+    model = _new_fake_llamacpp_model(
+        [
+            _server_split_chunk({"role": "assistant", "content": None}),
+            _server_split_chunk({"content": "\n"}),
+            _server_split_chunk({"reasoning_content": "thought"}),
+            _server_split_chunk({"content": "answer"}),
+            _server_split_chunk({}, "stop"),
+        ]
+    )
+    model.reasoning_parser = ReasoningParser(
+        reasoning_content=reasoning_content,
+        reasoning_start_tag="<think>",
+        reasoning_end_tag="</think>",
+        auto_insert_start_tag=True,
+    )
+
+    content, reasoning = _collect_stream(
+        model.chat([{"role": "user", "content": "q"}], {"stream": True})
+    )
+
+    assert content == "\nanswer"
+    if reasoning_content:
+        assert reasoning == "thought"
+
+
+class _BlockingToolCallServer:
+    """Sends the first tool-call delta, then waits until the test has read it."""
+
+    def __init__(self):
+        self.release = threading.Event()
+        self.timed_out = False
+
+    def handle_chat_completions(self, data, callback):
+        callback(_server_split_chunk({"role": "assistant", "content": None}))
+        callback(
+            _server_split_chunk(
+                {
+                    "tool_calls": [
+                        {
+                            "index": 0,
+                            "id": "call_0",
+                            "type": "function",
+                            "function": {"name": "get_weather", "arguments": "{"},
+                        }
+                    ]
+                }
+            )
+        )
+        self.timed_out = not self.release.wait(timeout=2)
+        callback(
+            _server_split_chunk(
+                {"tool_calls": [{"index": 0, "function": {"arguments": "}"}}]}
+            )
+        )
+        callback(_server_split_chunk({}, "tool_calls"))
+
+
+def test_llamacpp_chat_streams_tool_call_deltas_with_reasoning_parser():
+    model = _new_fake_llamacpp_model([])
+    server = _BlockingToolCallServer()
+    model._llm = server
+    model.reasoning_parser = ReasoningParser(
+        reasoning_content=True,
+        reasoning_start_tag="<think>",
+        reasoning_end_tag="</think>",
+    )
+
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        model._executor = executor
+        stream = model.chat([{"role": "user", "content": "q"}], {"stream": True})
+        try:
+            for chunk in stream:
+                if any(c["delta"].get("tool_calls") for c in chunk["choices"]):
+                    break
+            # The first tool delta must arrive while the server still waits.
+            assert not server.timed_out
+        finally:
+            server.release.set()
+            for _ in stream:
+                pass
+
+
 class CarType(str, Enum):
     sedan = "sedan"
     suv = "SuV"
@@ -522,3 +765,28 @@ def test_llamacpp_qwen3_json_schema(setup):
     finally:
         if model_uid is not None:
             client.terminate_model(model_uid)
+
+
+@pytest.mark.parametrize("reasoning_content", [True, False])
+@pytest.mark.parametrize("tool_first", [True, False])
+def test_server_split_never_inserts_think_tag(reasoning_content, tool_first):
+    chunks = [_server_split_chunk({"role": "assistant"})]
+    if tool_first:
+        chunks.append(_server_split_chunk({"tool_calls": [{"index": 0, "id": "a"}]}))
+    chunks.extend(
+        [
+            _server_split_chunk(
+                {"reasoning_content": "thought" if tool_first else "\n"}
+            ),
+            _server_split_chunk({"content": "answer"}),
+            _server_split_chunk({}, "stop"),
+        ]
+    )
+    model = _new_fake_llamacpp_model(chunks)
+    model.reasoning_parser = ReasoningParser(
+        reasoning_content, "<think>", "</think>", auto_insert_start_tag=True
+    )
+    content, _ = _collect_stream(
+        model.chat([{"role": "user", "content": "q"}], {"stream": True})
+    )
+    assert content == "answer"

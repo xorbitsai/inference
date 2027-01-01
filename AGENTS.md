@@ -25,6 +25,9 @@ Primary package and entry points:
 
 ## Working Rules
 
+- When adding **or editing** a `test_*.py` file under `xinference/`, verify
+  that CI runs the changed tests and run the
+  [test-platform-coverage hook](#test-platform-coverage) before pushing.
 - Prefer small, focused changes that match the current module's style.
 - Preserve backward compatibility. If a breaking change is unavoidable, document
   the reason and add deprecation behavior where practical.
@@ -56,7 +59,7 @@ Notes:
   `build_web.py`) unless `NO_WEB_UI=1` is set.
 - For Python 3.12 and newer, CI installs `setuptools<82`; use the same pin if
   packaging or editable installs fail.
-- The project supports Python 3.10 through 3.14 in CI.
+- The project supports Python 3.11 through 3.14 in CI.
 - Optional model engines have extras in `pyproject.toml`, such as
   `transformers`, `vllm`, `mlx`, `embedding`, `rerank`, `image`, `video`, and
   `audio`.
@@ -70,22 +73,50 @@ pip install pre-commit
 pre-commit run --files <modified-files>
 ```
 
-For a branch-wide check against upstream main:
+To check all tracked files, run `pre-commit run --all-files`.
+
+Before checking the committed PR diff, fetch the PR's base branch with
+`git fetch upstream main`. If `origin` hosts the base branch and you have no
+`upstream` remote, run `git fetch origin main` and substitute `origin/main`
+for `upstream/main` in both diff commands below.
+
+To run all hooks on the files changed in the PR, use
 
 ```bash
-pre-commit run --from-ref=upstream/main --to-ref=HEAD --all-files
+pre-commit run --from-ref upstream/main --to-ref HEAD
 ```
 
 Configured hooks include Black, end-of-file/trailing-whitespace checks, Ruff,
 isort, mypy with missing imports ignored, and codespell. Configuration lives in
 `.pre-commit-config.yaml` and `pyproject.toml`.
 
-The `test-platform-coverage` hook also checks changed tests against the CI
-platform scopes. Include tests in `PLATFORM_TEST_PATHS` or `LINUX_TEST_PATHS` in
-`.github/workflows/python.yaml`, use the existing macOS MLX scope, or declare
-`# CI: linux` for portable/Linux-only regressions. Local checks discover Git
-changes automatically and honor `--from-ref` / `--to-ref`; CI supplies the PR's
-base and head SHAs to check the same scope as the workflow tests.
+### Test platform coverage
+
+Stage new and edited test files along with any workflow changes, then run
+`pre-commit run test-platform-coverage`. Pre-commit temporarily hides
+unstaged edits to tracked files during this check.
+
+To run only the coverage hook on the committed PR diff, use
+
+```bash
+pre-commit run test-platform-coverage --from-ref upstream/main --to-ref HEAD
+```
+
+Check both file classification and test execution in
+[`python.yaml`](.github/workflows/python.yaml).
+
+- The hook recognizes whole files and directories in `PLATFORM_TEST_PATHS`
+  or `LINUX_TEST_PATHS`, plus the existing macOS MLX test scope.
+- For a portable or Linux-only regression outside those scopes, put
+  `# CI: linux` on its own line. This classifies the file. Verify that a
+  pytest job actually collects the test, especially in excluded directories.
+- For files mixing CPU unit tests and GPU integration tests, keep
+  `# CI: linux` in the file and add a separate pytest node ID
+  (`path/test_file.py::test_name`) to `LINUX_TEST_PATHS` for each CPU unit
+  test that should run in the Linux CPU job. A node ID alone leaves the file
+  unclassified. For example, the GPU audio job runs the entire
+  [Kokoro file](xinference/model/audio/tests/test_kokoro.py), while the
+  Linux CPU job selects `test_kokoro_dependencies_exclude_broken_preshed`.
 
 ## Python Tests
 
@@ -196,7 +227,7 @@ The main CI workflow:
 
 - Runs `pre-commit run --all-files`.
 - Runs UI `npm ci`, `npx eslint .`, and Prettier check.
-- Tests Python 3.10 through 3.14: every supported version on Linux, and the
+- Tests Python 3.11 through 3.14: every supported version on Linux, and the
   minimum and maximum supported versions on macOS and Windows.
 - Has special GPU and macOS Metal jobs for model-specific paths.
 

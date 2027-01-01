@@ -295,7 +295,7 @@
       },
       "targets": [
         {
-          "expr": "rate(xinference:model_request_errors_total{cluster=~\"$cluster\", model_type=\"LLM\", model_name=~\"$model_name\"}[5m]) / rate(xinference:model_request_total{cluster=~\"$cluster\", model_type=\"LLM\", model_name=~\"$model_name\"}[5m]) * 100",
+          "expr": "sum without (stream) (rate(xinference:model_request_errors_total{cluster=~\"$cluster\", model_type=\"LLM\", model_name=~\"$model_name\"}[5m])) / sum without (stream) (rate(xinference:model_request_total{cluster=~\"$cluster\", model_type=\"LLM\", model_name=~\"$model_name\"}[5m])) * 100",
           "legendFormat": "{{model_name}}",
           "refId": "A"
         }
@@ -1031,17 +1031,17 @@
       },
       "targets": [
         {
-          "expr": "histogram_quantile(0.50, sum by (le) (rate(xinference:time_to_first_token_seconds_bucket{model_type=\"LLM\"}[5m])))",
+          "expr": "histogram_quantile(0.50, sum by (le) (rate(xinference:time_to_first_token_seconds_bucket{cluster=~\"$cluster\", model_type=\"LLM\", model_name=~\"$model_name\"}[5m])))",
           "legendFormat": "P50",
           "refId": "A"
         },
         {
-          "expr": "histogram_quantile(0.95, sum by (le) (rate(xinference:time_to_first_token_seconds_bucket{model_type=\"LLM\"}[5m])))",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(xinference:time_to_first_token_seconds_bucket{cluster=~\"$cluster\", model_type=\"LLM\", model_name=~\"$model_name\"}[5m])))",
           "legendFormat": "P95",
           "refId": "B"
         },
         {
-          "expr": "histogram_quantile(0.99, sum by (le) (rate(xinference:time_to_first_token_seconds_bucket{model_type=\"LLM\"}[5m])))",
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(xinference:time_to_first_token_seconds_bucket{cluster=~\"$cluster\", model_type=\"LLM\", model_name=~\"$model_name\"}[5m])))",
           "legendFormat": "P99",
           "refId": "C"
         }
@@ -1068,17 +1068,17 @@
       },
       "targets": [
         {
-          "expr": "histogram_quantile(0.50, sum by (le) (rate(xinference:model_request_duration_seconds_bucket{model_type=\"LLM\"}[5m])))",
+          "expr": "histogram_quantile(0.50, sum by (le) (rate(xinference:model_request_duration_seconds_bucket{cluster=~\"$cluster\", model_type=\"LLM\", model_name=~\"$model_name\"}[5m])))",
           "legendFormat": "P50",
           "refId": "A"
         },
         {
-          "expr": "histogram_quantile(0.95, sum by (le) (rate(xinference:model_request_duration_seconds_bucket{model_type=\"LLM\"}[5m])))",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(xinference:model_request_duration_seconds_bucket{cluster=~\"$cluster\", model_type=\"LLM\", model_name=~\"$model_name\"}[5m])))",
           "legendFormat": "P95",
           "refId": "B"
         },
         {
-          "expr": "histogram_quantile(0.99, sum by (le) (rate(xinference:model_request_duration_seconds_bucket{model_type=\"LLM\"}[5m])))",
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(xinference:model_request_duration_seconds_bucket{cluster=~\"$cluster\", model_type=\"LLM\", model_name=~\"$model_name\"}[5m])))",
           "legendFormat": "P99",
           "refId": "C"
         }
@@ -1092,6 +1092,331 @@
       "fieldConfig": {
         "defaults": {
           "unit": "s"
+        }
+      }
+    },
+    {
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 181
+      },
+      "id": 403,
+      "title": "vLLM · 超长 Prefill 选路",
+      "type": "row"
+    },
+    {
+      "id": 404,
+      "title": "超长 Prefill 在途数及近 15 分钟变化",
+      "description": "在途数按副本显示，开始和首次输出次数按模型统计最近 15 分钟的总量。",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "expr": "xinference:vllm_xl_prefill_active{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}",
+          "legendFormat": "{{cluster}} / {{model_uid}} · 在途 · 副本 {{replica_index}}",
+          "refId": "A"
+        },
+        {
+          "expr": "sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_started{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m]))",
+          "legendFormat": "{{cluster}} / {{model_uid}} · 开始 · 15 分钟",
+          "refId": "B"
+        },
+        {
+          "expr": "sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_first_outputs{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m]))",
+          "legendFormat": "{{cluster}} / {{model_uid}} · 首次输出 · 15 分钟",
+          "refId": "C"
+        }
+      ],
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 182
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        }
+      }
+    },
+    {
+      "id": 405,
+      "title": "初选改道与对端探测 · 15 分钟",
+      "description": "初选改道统计路由决策次数。每次探测检查对端是否有余量接收额外请求。",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "expr": "max by (cluster, model_uid) (increase(xinference:xl_prefill_routing_events{cluster=~\"$cluster\", model_name=~\"$model_name\", event=\"initial_redirect\"}[15m]))",
+          "legendFormat": "{{cluster}} / {{model_uid}} · 初选改道",
+          "refId": "A"
+        },
+        {
+          "expr": "max by (cluster, model_uid) (increase(xinference:xl_prefill_routing_events{cluster=~\"$cluster\", model_name=~\"$model_name\", event=\"probe_available\"}[15m]))",
+          "legendFormat": "{{cluster}} / {{model_uid}} · 探测有余量",
+          "refId": "B"
+        },
+        {
+          "expr": "max by (cluster, model_uid) (increase(xinference:xl_prefill_routing_events{cluster=~\"$cluster\", model_name=~\"$model_name\", event=\"probe_full\"}[15m]))",
+          "legendFormat": "{{cluster}} / {{model_uid}} · 探测无余量",
+          "refId": "C"
+        },
+        {
+          "expr": "max by (cluster, model_uid) (increase(xinference:xl_prefill_routing_events{cluster=~\"$cluster\", model_name=~\"$model_name\", event=\"probe_error\"}[15m]))",
+          "legendFormat": "{{cluster}} / {{model_uid}} · 探测异常",
+          "refId": "D"
+        }
+      ],
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 182
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        }
+      }
+    },
+    {
+      "id": 406,
+      "title": "阻止改道的容量检查 · 15 分钟",
+      "description": "统计定期探测和预留时的复查。一次请求可能触发多次检查。",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "expr": "sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_blocked_actor{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m]))",
+          "legendFormat": "{{cluster}} / {{model_uid}} · Actor 容量",
+          "refId": "A"
+        },
+        {
+          "expr": "sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_blocked_engine_queue{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m]))",
+          "legendFormat": "{{cluster}} / {{model_uid}} · 引擎排队",
+          "refId": "B"
+        },
+        {
+          "expr": "sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_blocked_engine_capacity{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m]))",
+          "legendFormat": "{{cluster}} / {{model_uid}} · 引擎负载",
+          "refId": "C"
+        },
+        {
+          "expr": "sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_blocked_kv{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m]))",
+          "legendFormat": "{{cluster}} / {{model_uid}} · KV 缓存",
+          "refId": "D"
+        },
+        {
+          "expr": "sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_blocked_pending{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m]))",
+          "legendFormat": "{{cluster}} / {{model_uid}} · 待处理 Prefill",
+          "refId": "E"
+        },
+        {
+          "expr": "sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_blocked_slow{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m]))",
+          "legendFormat": "{{cluster}} / {{model_uid}} · 短请求变慢",
+          "refId": "F"
+        },
+        {
+          "expr": "sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_blocked_unknown{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m]))",
+          "legendFormat": "{{cluster}} / {{model_uid}} · 数据缺失",
+          "refId": "G"
+        }
+      ],
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 190
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        }
+      }
+    },
+    {
+      "id": 407,
+      "title": "准入等待期间二次选路 · 15 分钟",
+      "description": "同一排队请求可以多次尝试，仅能移交一次。目标副本分别统计到达和首次输出。",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "expr": "sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_reselect_attempts{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m]))",
+          "legendFormat": "{{cluster}} / {{model_uid}} · 尝试",
+          "refId": "A"
+        },
+        {
+          "expr": "sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_reselect_timeouts{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m]))",
+          "legendFormat": "{{cluster}} / {{model_uid}} · RPC 超时",
+          "refId": "B"
+        },
+        {
+          "expr": "sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_reselect_errors{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m]))",
+          "legendFormat": "{{cluster}} / {{model_uid}} · RPC 错误",
+          "refId": "C"
+        },
+        {
+          "expr": "sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_reselect_redirects{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m]))",
+          "legendFormat": "{{cluster}} / {{model_uid}} · 源端移交",
+          "refId": "D"
+        },
+        {
+          "expr": "sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_target_arrivals{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m]))",
+          "legendFormat": "{{cluster}} / {{model_uid}} · 目标到达",
+          "refId": "E"
+        },
+        {
+          "expr": "sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_target_admissions{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m]))",
+          "legendFormat": "{{cluster}} / {{model_uid}} · 目标准入",
+          "refId": "F"
+        },
+        {
+          "expr": "sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_target_first_outputs{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m]))",
+          "legendFormat": "{{cluster}} / {{model_uid}} · 目标首次输出",
+          "refId": "G"
+        }
+      ],
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 190
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        }
+      }
+    },
+    {
+      "id": 408,
+      "title": "二次选路移交率 · 15 分钟",
+      "description": "同一窗口内源端实际移交次数除以二次选路尝试次数。该指标仅反映路由行为，响应成功率需单独查看。跨窗口事件可能影响比值。",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "expr": "sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_reselect_redirects{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m])) / (sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_reselect_attempts{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m])) > 0)",
+          "legendFormat": "{{cluster}} / {{model_uid}} · 移交 / 尝试",
+          "refId": "A"
+        }
+      ],
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 198
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "min": 0
+        }
+      }
+    },
+    {
+      "id": 409,
+      "title": "二次选路与交接平均耗时 · 15 分钟",
+      "description": "RPC 与目标预留到请求抵达的耗时部分重叠，请分开查看。准入等待仅计目标副本的排队时间。",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "expr": "sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_reselect_rpc_seconds{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m])) / (sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_reselect_attempts{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m])) > 0)",
+          "legendFormat": "{{cluster}} / {{model_uid}} · 选路 RPC",
+          "refId": "A"
+        },
+        {
+          "expr": "sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_handoff_seconds{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m])) / (sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_target_arrivals{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m])) > 0)",
+          "legendFormat": "{{cluster}} / {{model_uid}} · 预留至抵达",
+          "refId": "B"
+        },
+        {
+          "expr": "sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_target_wait_seconds{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m])) / (sum by (cluster, model_uid) (increase(xinference:vllm_xl_prefill_target_admissions{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}[15m])) > 0)",
+          "legendFormat": "{{cluster}} / {{model_uid}} · 目标准入等待",
+          "refId": "C"
+        }
+      ],
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 198
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0
+        }
+      }
+    },
+    {
+      "id": 410,
+      "title": "副本启动以来的累计值",
+      "description": "用于核对首次采集前发生的事件。副本替换后重新累计。丢弃的日志只表示诊断记录缺失，移交仍可成功。",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "expr": "xinference:vllm_xl_prefill_started{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}",
+          "legendFormat": "{{cluster}} / {{model_uid}} · 开始 · 副本 {{replica_index}}",
+          "refId": "A"
+        },
+        {
+          "expr": "xinference:vllm_xl_prefill_first_outputs{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}",
+          "legendFormat": "{{cluster}} / {{model_uid}} · 首次输出 · 副本 {{replica_index}}",
+          "refId": "B"
+        },
+        {
+          "expr": "xinference:vllm_xl_prefill_reselect_redirects{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}",
+          "legendFormat": "{{cluster}} / {{model_uid}} · 源端移交 · 副本 {{replica_index}}",
+          "refId": "C"
+        },
+        {
+          "expr": "xinference:vllm_xl_prefill_redirect_log_dropped{cluster=~\"$cluster\", model_name=~\"$model_name\", engine_index=\"replica\"}",
+          "legendFormat": "{{cluster}} / {{model_uid}} · 改道日志丢弃 · 副本 {{replica_index}}",
+          "refId": "D"
+        }
+      ],
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 206
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
         }
       }
     }

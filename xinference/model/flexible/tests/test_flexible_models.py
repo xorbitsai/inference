@@ -44,6 +44,37 @@ def test_register_flexible_model():
 
 
 @pytest.mark.parametrize(
+    "launcher_args", ["", "   ", "[]", '["--device", "cpu"]', "null", "1", '"cpu"']
+)
+def test_register_flexible_model_rejects_non_object_launcher_args(
+    launcher_args, tmp_path
+):
+    from ..core import FlexibleModelSpec
+    from ..custom import (
+        get_flexible_models,
+        register_flexible_model,
+        unregister_flexible_model,
+    )
+
+    model_spec = FlexibleModelSpec(
+        model_name="flexible_model_bad_args",
+        model_uri=str(tmp_path),
+        launcher="xinference.model.flexible.launchers.transformers",
+        launcher_args=launcher_args,
+    )
+
+    try:
+        with pytest.raises(ValueError, match="Invalid model launcher args"):
+            register_flexible_model(model_spec, persist=False)
+    finally:
+        unregister_flexible_model("flexible_model_bad_args", raise_error=False)
+
+    assert all(
+        spec.model_name != "flexible_model_bad_args" for spec in get_flexible_models()
+    )
+
+
+@pytest.mark.parametrize(
     "spec_args, expected_kwargs",
     [
         pytest.param({}, {}, id="omitted"),

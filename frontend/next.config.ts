@@ -57,6 +57,10 @@ const nextConfig = {
               destination: `${apiUrl}/v1/:path*`,
             },
             {
+              source: '/grafana/:path*',
+              destination: `${apiUrl}/grafana/:path*`,
+            },
+            {
               source: '/token',
               destination: `${apiUrl}/token`,
             },

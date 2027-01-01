@@ -13,6 +13,7 @@
 # limitations under the License.
 import concurrent.futures
 import glob
+import itertools
 import logging
 import os
 import queue
@@ -39,7 +40,7 @@ from ...utils import check_dependency_available, virtual_env_allows_missing_engi
 from ..core import LLM, chat_context_var, get_model_speculative_tokens_default
 from ..llm_family import LLMFamilyV2, LLMSpecV1
 from ..qwen4 import QWEN4_MOE_ARCHITECTURE
-from ..utils import ChatModelMixin, normalize_response_format
+from ..utils import ChatModelMixin, normalize_response_format, normalize_stop_sequences
 
 logger = logging.getLogger(__name__)
 
@@ -52,7 +53,10 @@ def _runtime_version_error(
     model_family: LLMFamilyV2, *, allow_virtual_env: bool = False
 ) -> Optional[str]:
     architectures = getattr(model_family, "architectures", None) or []
-    if QWEN4_MOE_ARCHITECTURE in architectures:
+    if "HYV4VLForConditionalGeneration" in architectures:
+        model_name = "Hy4"
+        minimum_version = "2026.12.13499"
+    elif QWEN4_MOE_ARCHITECTURE in architectures:
         model_name = "Qwen4"
         minimum_version = QWEN4_MIN_XLLAMACPP_VERSION
     elif "MiniCPMV4_7ForConditionalGeneration" in architectures:
@@ -181,6 +185,88 @@ def _map_repetition_penalty(generate_config: Dict[str, Any]) -> None:
         generate_config.setdefault("repeat_penalty", penalty)
 
 
+def _has_server_reasoning(response: Any) -> bool:
+    """Whether llama-server already put the thinking in ``reasoning_content``.
+
+    With its default ``reasoning_format`` (deepseek), llama-server strips the
+    think block from ``content``. Re-parsing that content as raw model output
+    would treat the answer as unfinished reasoning.
+    """
+    if not isinstance(response, dict):
+        return False
+    for choice in response.get("choices") or []:
+        if not isinstance(choice, dict):
+            continue
+        part = choice.get("message") or choice.get("delta")
+        if isinstance(part, dict) and part.get("reasoning_content"):
+            return True
+    return False
+
+
+class _ServerReasoningGuard:
+    """One request's view of the reasoning parser that turns itself off once
+    llama-server sends ``reasoning_content``.
+
+    llama-server does not promise that reasoning arrives before the answer.
+    If answer text comes first, the parser starts in the usual way. From the
+    first chunk with ``reasoning_content`` on, the server's split is kept as
+    is. Text that was already streamed cannot be relabelled.
+    """
+
+    def __init__(self, parser: Any):
+        self._parser = parser
+        self.server_split = False
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._parser, name)
+
+    def check_content_parser(self) -> bool:
+        return not self.server_split and self._parser.check_content_parser()
+
+    def prepare_reasoning_content_sync(self, chunks: Iterator[Any]) -> Iterator[Any]:
+        # Once the server splits reasoning, stop synthesizing start tags too.
+        boundary = []
+
+        def raw_chunks() -> Iterator[Any]:
+            for chunk in chunks:
+                if self.server_split:
+                    boundary.append(chunk)
+                    break
+                yield chunk
+
+        yield from self._parser.prepare_reasoning_content_sync(raw_chunks())
+        yield from boundary
+        yield from chunks
+
+    def watch(self, chunks: Iterator[Any]) -> Iterator[Any]:
+        for chunk in chunks:
+            if not self.server_split and _has_server_reasoning(chunk):
+                self.server_split = True
+            yield chunk
+
+
+def _first_stream_field(chunk: Any) -> Optional[str]:
+    """The first field of a streamed delta that settles how to parse the rest.
+
+    Whitespace-only text does not count, since it does not show whether
+    llama-server split the thinking out. A tool call ends the wait, so its
+    arguments keep streaming as they arrive.
+    """
+    if not isinstance(chunk, dict):
+        return None
+    for choice in chunk.get("choices") or []:
+        delta = choice.get("delta") if isinstance(choice, dict) else None
+        if not isinstance(delta, dict):
+            continue
+        for field in ("reasoning_content", "content"):
+            text = delta.get(field)
+            if isinstance(text, str) and text.strip():
+                return field
+        if delta.get("tool_calls"):
+            return "tool_calls"
+    return None
+
+
 def _is_tool_call_arguments_parse_error(msg: Any) -> bool:
     return "Failed to parse tool call arguments as JSON" in _error_message(msg)
 
@@ -203,13 +289,25 @@ def _make_stream_stop_chunk(
     }
 
 
+def _prepare_stop_sequences(generate_config: Dict[str, Any]) -> List[str]:
+    stop = generate_config.get("stop")
+    stop_sequences = normalize_stop_sequences(stop)
+    if isinstance(stop, (str, list)):
+        if stop_sequences:
+            generate_config["stop"] = stop if isinstance(stop, str) else stop_sequences
+        else:
+            generate_config.pop("stop", None)
+    return stop_sequences
+
+
 def _annotate_stop_sequence(
     response: Dict[str, Any],
     stop_sequences: Any,
     matched_stop_sequence: Optional[str] = None,
 ) -> Optional[str]:
     """Annotate a stop choice and carry early stream metadata forward."""
-    if not isinstance(stop_sequences, list) or not stop_sequences:
+    normalized_stops = normalize_stop_sequences(stop_sequences)
+    if not normalized_stops:
         return matched_stop_sequence
 
     verbose = response.pop("__verbose", None)
@@ -227,7 +325,7 @@ def _annotate_stop_sequence(
         )
 
     for candidate in candidates:
-        if isinstance(candidate, str) and candidate in stop_sequences:
+        if isinstance(candidate, str) and candidate in normalized_stops:
             matched_stop_sequence = candidate
             break
 
@@ -245,9 +343,7 @@ def _annotate_stop_sequence(
         text = message.get("content") if isinstance(message, dict) else None
     if isinstance(text, str):
         matches = [
-            (text.find(stop), stop)
-            for stop in stop_sequences
-            if isinstance(stop, str) and text.find(stop) >= 0
+            (text.find(stop), stop) for stop in normalized_stops if text.find(stop) >= 0
         ]
         if matches:
             matched_stop_sequence = min(matches)[1]
@@ -422,7 +518,10 @@ class XllamaCppModel(LLM, ChatModelMixin):
             llamacpp_model_config.setdefault("n_gpu_layers", -1)
         elif self._is_linux():
             llamacpp_model_config.setdefault("n_gpu_layers", -1)
-        llamacpp_model_config.setdefault("reasoning_content", False)
+        llamacpp_model_config.setdefault(
+            "reasoning_content",
+            self.model_family.has_architecture("HYV4VLForConditionalGeneration"),
+        )
 
         return llamacpp_model_config
 
@@ -584,15 +683,13 @@ class XllamaCppModel(LLM, ChatModelMixin):
     def generate(
         self, prompt: str, generate_config: Optional[dict] = None
     ) -> Union[Completion, Iterator[CompletionChunk]]:
-        generate_config = generate_config or {}
+        generate_config = dict(generate_config or {})
         _normalize_max_tokens(generate_config)
         _map_repetition_penalty(generate_config)
         _apply_response_format(generate_config)
         stream = generate_config.get("stream", False)
-        stop_sequences = generate_config.get("stop")
-        capture_stop_sequence = isinstance(stop_sequences, list) and bool(
-            stop_sequences
-        )
+        stop_sequences = _prepare_stop_sequences(generate_config)
+        capture_stop_sequence = bool(stop_sequences)
         q: queue.Queue = queue.Queue()
 
         def _handle_completion():
@@ -714,15 +811,13 @@ class XllamaCppModel(LLM, ChatModelMixin):
         messages: List[dict],
         generate_config: Optional[dict] = None,
     ) -> Union[ChatCompletion, Iterator[ChatCompletionChunk]]:
-        generate_config = generate_config or {}
+        generate_config = dict(generate_config or {})
         _normalize_max_tokens(generate_config)
         _map_repetition_penalty(generate_config)
         _apply_response_format(generate_config)
         stream = generate_config.get("stream", False)
-        stop_sequences = generate_config.get("stop")
-        capture_stop_sequence = isinstance(stop_sequences, list) and bool(
-            stop_sequences
-        )
+        stop_sequences = _prepare_stop_sequences(generate_config)
+        capture_stop_sequence = bool(stop_sequences)
 
         chat_template_kwargs = (
             self._get_chat_template_kwargs_from_generate_config(
@@ -732,7 +827,9 @@ class XllamaCppModel(LLM, ChatModelMixin):
         )
         chat_context_var.set(chat_template_kwargs)
 
-        tools = list(generate_config.pop("tools", [])) if generate_config else []
+        tools = (
+            list(generate_config.pop("tools", None) or []) if generate_config else []
+        )
         q: queue.Queue = queue.Queue()
 
         def _handle_chat_completion():
@@ -806,10 +903,28 @@ class XllamaCppModel(LLM, ChatModelMixin):
                         )
                     yield r
 
-            return _owned_native_stream(
-                self._to_chat_completion_chunks(_to_iterator(), self.reasoning_parser),
-                native_task,
-            )
+            def _to_chat_chunks():
+                chunks = _to_iterator()
+                held: List[Any] = []
+                parser = self.reasoning_parser
+                if parser is not None:
+                    # Hold chunks until the first text shows whether
+                    # llama-server split the thinking out itself.
+                    for chunk in chunks:
+                        held.append(chunk)
+                        field = _first_stream_field(chunk)
+                        if field == "reasoning_content":
+                            parser = None
+                        if field is not None:
+                            break
+                stream_chunks = itertools.chain(held, chunks)
+                if parser is not None:
+                    guard = _ServerReasoningGuard(parser)
+                    stream_chunks = guard.watch(stream_chunks)
+                    parser = cast(Any, guard)
+                yield from self._to_chat_completion_chunks(stream_chunks, parser)
+
+            return _owned_native_stream(_to_chat_chunks(), native_task)
         else:
             r = q.get()
             native_task.result()
@@ -819,5 +934,8 @@ class XllamaCppModel(LLM, ChatModelMixin):
                 if diagnostics is not None:
                     diagnostics.llama_output(r)
                 _annotate_stop_sequence(r, stop_sequences)
+            server_reasoning = _has_server_reasoning(r)
             r = self._normalize_disabled_thinking_reasoning_content(r, tools)
-            return self._to_chat_completion(r, self.reasoning_parser)
+            return self._to_chat_completion(
+                r, None if server_reasoning else self.reasoning_parser
+            )

@@ -576,3 +576,84 @@ def test_worker_resolves_output_before_serialization(executor_module, method, ki
     worker._worker = SimpleNamespace(**{method: lambda *args: raw})
 
     assert worker.execute_method(method, None) is expected
+
+
+@pytest.mark.parametrize(
+    "addresses,expected",
+    [
+        (["10.0.0.1:1000", "10.0.0.2:1000"], "tcp://10.0.0.1:54321"),
+        (["fd00::1:1000", "fd00::2:1000"], "tcp://[fd00::1]:54321"),
+    ],
+)
+def test_init_method_uses_host_of_first_worker_address(
+    executor_module, monkeypatch, addresses, expected
+):
+    refs = []
+
+    class Actor:
+        def __init__(self):
+            self.calls = []
+
+        async def execute_method(self, method, *args, **kwargs):
+            self.calls.append((method, args, kwargs))
+
+    async def create_actor(cls, rpc_rank, address, uid):
+        refs.append(Actor())
+        return refs[-1]
+
+    async def destroy_actor(ref):
+        pass
+
+    monkeypatch.setattr(executor_module, "get_next_port", lambda: 54321)
+    monkeypatch.setattr(executor_module.xo, "create_actor", create_actor)
+    monkeypatch.setattr(executor_module.xo, "destroy_actor", destroy_actor)
+    config = SimpleNamespace(
+        parallel_config=SimpleNamespace(
+            world_size=2, tensor_parallel_size=1, max_parallel_loading_workers=None
+        ),
+        scheduler_config=SimpleNamespace(async_scheduling=False),
+    )
+    instance = executor_module.XinferenceDistributedExecutorV1(config, addresses, 2)
+    try:
+        for rank, ref in enumerate(refs):
+            init_worker = next(c for c in ref.calls if c[0] == "init_worker")
+            assert init_worker[1][0][rank]["distributed_init_method"] == expected
+    finally:
+        instance.shutdown()
+
+
+@pytest.mark.parametrize(
+    "address,expected",
+    [("10.0.0.1:31000", "10.0.0.1"), ("fd00::1:31000", "fd00::1")],
+)
+def test_multi_node_master_addr_uses_host_of_worker_address(
+    tmp_path, monkeypatch, address, expected
+):
+    import json
+
+    from .. import core
+    from ..core import LLMFamilyV2, VLLMModel
+
+    monkeypatch.setattr(core, "VLLM_VERSION", Version("0.34.0"))
+    (tmp_path / "config.json").write_text(
+        json.dumps({"architectures": ["Qwen3ForCausalLM"], "model_type": "qwen3"}),
+        encoding="utf-8",
+    )
+    model = object.__new__(VLLMModel)
+    model.model_uid = "test-model-0"
+    model.model_family = LLMFamilyV2(
+        version=2,
+        model_name="qwen3",
+        model_lang=["en"],
+        model_ability=["chat"],
+        model_specs=[],
+        architectures=["Qwen3ForCausalLM"],
+    )
+    model.model_spec = SimpleNamespace(
+        model_size_in_billions="0_6", model_format="pytorch"
+    )
+    model.model_path = str(tmp_path)
+    model._device_count, model._n_worker = 1, 2
+    model._address, model._shard = address, 0
+
+    assert model._sanitize_model_config({})["master_addr"] == expected

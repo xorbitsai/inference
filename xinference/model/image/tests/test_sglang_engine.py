@@ -528,3 +528,16 @@ async def test_minimax_rejects_unsupported_sampling_options(
     model._model = object()
     with pytest.raises(InvalidModelRequestError, match=next(iter(options))):
         await model.text_to_image("a teapot", **options)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("n", [0, -1, None, True, 1.5, "2"])
+async def test_invalid_n_is_rejected_before_generation(n):
+    model = SGLangDiffusionModel("uid", "/path", model_spec=_get_spec("Qwen-Image"))
+
+    def generate(sampling_params_kwargs):
+        raise AssertionError("generation must not start")
+
+    model._model = types.SimpleNamespace(generate=generate)
+    with pytest.raises(InvalidModelRequestError, match="n must be a positive integer"):
+        await model.text_to_image("a cat", n=n)

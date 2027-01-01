@@ -56,6 +56,86 @@ def test_annotate_stop_sequence_uses_matching_text_as_fallback():
     assert response["choices"][0]["stop_sequence"] == "HALT"
 
 
+def test_annotate_stop_sequence_accepts_single_string_and_ignores_empty():
+    single = {"choices": [{"finish_reason": "stop", "text": "answer HALT"}]}
+    assert _annotate_stop_sequence(single, "HALT") == "HALT"
+    assert single["choices"][0]["stop_sequence"] == "HALT"
+
+    mixed = {"choices": [{"finish_reason": "stop", "text": "answer HALT"}]}
+    assert _annotate_stop_sequence(mixed, ["", "HALT"]) == "HALT"
+    assert mixed["choices"][0]["stop_sequence"] == "HALT"
+
+    empty = {"choices": [{"finish_reason": "stop", "text": "answer"}]}
+    assert _annotate_stop_sequence(empty, [""]) is None
+    assert "stop_sequence" not in empty["choices"][0]
+
+
+def test_chat_and_generate_handle_string_and_empty_stop_without_mutating_config():
+    response_chat = {
+        "id": "chatcmpl-test",
+        "object": "chat.completion",
+        "created": 123,
+        "model": "test-model",
+        "choices": [
+            {
+                "index": 0,
+                "message": {"role": "assistant", "content": "1, 2, 3, 4, "},
+                "finish_reason": "stop",
+            }
+        ],
+        "usage": {"prompt_tokens": 1, "completion_tokens": 4, "total_tokens": 5},
+        "__verbose": {"stopping_word": "5"},
+    }
+    chat_model = _new_fake_llamacpp_model([response_chat])
+    chat_cfg = {"stop": "5"}
+    chat_res = chat_model.chat([{"role": "user", "content": "count"}], chat_cfg)
+    assert chat_cfg == {"stop": "5"}
+    assert chat_model._llm.requests[0]["verbose"] is True
+    assert chat_model._llm.requests[0]["stop"] == "5"
+    assert chat_res["choices"][0]["stop_sequence"] == "5"
+
+    response_gen = {
+        "id": "cmpl-test",
+        "object": "text_completion",
+        "created": 123,
+        "model": "test-model",
+        "choices": [{"text": "1, 2, 3, 4, ", "finish_reason": "stop"}],
+        "usage": {"prompt_tokens": 1, "completion_tokens": 4, "total_tokens": 5},
+        "__verbose": {"stopping_word": "5"},
+    }
+    gen_model = _new_fake_llamacpp_model([response_gen])
+    gen_cfg = {"stop": ["", "5"]}
+    gen_res = gen_model.generate("count", gen_cfg)
+    assert gen_cfg == {"stop": ["", "5"]}
+    assert gen_model._llm.requests[0]["verbose"] is True
+    assert gen_model._llm.requests[0]["stop"] == ["5"]
+    assert gen_res["choices"][0]["stop_sequence"] == "5"
+
+    for empty_stop in ("", [""]):
+        empty_model = _new_fake_llamacpp_model(
+            [
+                {
+                    "id": "cmpl-empty",
+                    "object": "text_completion",
+                    "created": 123,
+                    "model": "test-model",
+                    "choices": [{"text": "hello", "finish_reason": "stop"}],
+                    "usage": {
+                        "prompt_tokens": 1,
+                        "completion_tokens": 1,
+                        "total_tokens": 2,
+                    },
+                }
+            ]
+        )
+        empty_cfg = {"stop": empty_stop}
+        empty_res = empty_model.generate("hi", empty_cfg)
+        assert empty_cfg == {"stop": empty_stop}
+        assert "verbose" not in empty_model._llm.requests[0]
+        assert "stop" not in empty_model._llm.requests[0]
+        assert "stop_sequence" not in empty_res["choices"][0]
+
+
 def test_chat_maps_non_streaming_xllamacpp_verbose_stop_marker():
     response = {
         "id": "chatcmpl-test",

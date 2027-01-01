@@ -235,10 +235,7 @@ async def test_worker_reports_unprepared_builtin_strata_profile(
     info["memory"]["gpu_available_mib"]["gpu-0"] = 12 * 1024
     info["memory"]["host_available_mib"] = 8 * 1024
     result = recommend([info])
-    if hub == "modelscope":
-        assert result["config"]["model_engine"] == "llama.cpp"
-    else:
-        assert result["status"] == "no_recommendation"
+    assert result["config"]["model_engine"] == "llama.cpp"
 
 
 @pytest.mark.asyncio

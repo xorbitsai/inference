@@ -453,25 +453,35 @@ class SafeTimedAndSizeRotatingFileHandler(SafeTimedRotatingFileHandler):
                 scheduled_rollover = self.rolloverAt
                 logging.handlers.TimedRotatingFileHandler.doRollover(self)
                 self._record_rotation(lock_fd, state, scheduled_rollover)
-            else:
-                self._do_size_rollover()
+            elif self._do_size_rollover(current_time):
                 self._record_rotation(lock_fd, state)
         finally:
             self._release_rotation_lock(lock_fd)
 
-    def _do_size_rollover(self):
-        if self.stream:
-            self.stream.close()
-            self.stream = None
-
-        current_time = time.time()
+    def _do_size_rollover(self, current_time):
         if self.utc:
             time_tuple = time.gmtime(current_time)
         else:
             time_tuple = time.localtime(current_time)
         date_suffix = time.strftime(self.suffix, time_tuple)
 
+        dir_name, base_name = os.path.split(self.baseFilename)
+        prefix = f"{base_name}.{date_suffix}."
+        try:
+            file_names = os.listdir(dir_name)
+        except OSError:
+            # Keep writing to the active file until we can rule out suffix reuse.
+            return False
+
+        # The runtime log reader follows the numeric suffixes in order.
         n = 1
+        for file_name in file_names:
+            if file_name.startswith(prefix):
+                sequence = file_name[len(prefix) :]
+                if sequence.isdecimal():
+                    n = max(n, int(sequence) + 1)
+
+        # A custom namer can produce paths outside the prefix scanned above.
         while True:
             dfn = self.rotation_filename(
                 "%s.%s.%d" % (self.baseFilename, date_suffix, n)
@@ -479,6 +489,9 @@ class SafeTimedAndSizeRotatingFileHandler(SafeTimedRotatingFileHandler):
             if not os.path.exists(dfn):
                 break
             n += 1
+        if self.stream:
+            self.stream.close()
+            self.stream = None
         self.rotate(self.baseFilename, dfn)
         if not self.delay:
             self.stream = self._open()
@@ -489,6 +502,7 @@ class SafeTimedAndSizeRotatingFileHandler(SafeTimedRotatingFileHandler):
                     os.remove(s)
                 except OSError:
                     pass
+        return True
 
     def getFilesToDelete(self):
         """Hybrid cleanup: date-based + file-count cap."""

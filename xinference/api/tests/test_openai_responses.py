@@ -274,6 +274,21 @@ def test_chat_to_response_maps_reasoning_text_and_calls():
     assert response["usage"]["output_tokens"] == 5
 
 
+def test_chat_refusal_round_trips_as_assistant_history():
+    req = parse_responses_request({"model": "m", "input": "x"})
+    message = {"content": None, "refusal": "I cannot answer."}
+    response = chat_to_response({"choices": [{"message": message}]}, req)
+    (item,) = response["output"]
+    assert item["type"] == "message"
+    assert item["role"] == "assistant"
+    assert item["content"] == [{"type": "refusal", "refusal": "I cannot answer."}]
+
+    history = parse_responses_request({"model": "m", "input": response["output"]})
+    assert history.chat_body["messages"] == [
+        {"role": "assistant", "content": "I cannot answer."}
+    ]
+
+
 def test_truncated_chat_is_incomplete():
     req = parse_responses_request({"model": "m", "input": "x"})
     response = chat_to_response(
@@ -411,6 +426,7 @@ class FakeModel:
         self.calls = []
         self.released = 0
         self.abort_request = AsyncMock(return_value="DONE")
+        self.is_vllm_backend = AsyncMock(return_value=False)
 
     async def chat(self, messages, kwargs, raw_params=None, request_id=None):
         self.calls.append((messages, kwargs, raw_params))
@@ -717,8 +733,36 @@ def test_namespaced_tools_round_trip():
     )
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reverse", [False, True])
+async def test_reject_ambiguous_tool_names(responses_effort, reverse):
+    post, model, _ = responses_effort
+    function = {"type": "function", "name": "files__read"}
+    namespace = {
+        "type": "namespace",
+        "name": "files",
+        "tools": [{"type": "custom", "name": "read"}],
+    }
+    response = await post(
+        tools=[namespace, function] if reverse else [function, namespace],
+        tool_choice={"type": "allowed_tools", "mode": "auto", "tools": [function]},
+    )
+    assert response.status_code == 400
+    error = response.json()["error"]
+    assert error["param"] == "tools"
+    assert "files__read" in error["message"]
+    assert not model.calls
+
+
 def test_custom_input_given_as_json_string_and_item_reference():
-    req = parse_responses_request({"model": "m", "input": "x", "tools": CODEX_TOOLS})
+    req = parse_responses_request(
+        {
+            "model": "m",
+            "input": "x",
+            "tools": CODEX_TOOLS,
+            "tool_choice": {"type": "custom", "name": "apply_patch"},
+        }
+    )
     response = chat_to_response(
         {
             "choices": [
@@ -770,6 +814,389 @@ async def test_stream_parallel_calls_sharing_index_zero():
         ("a", '{"q":1}'),
         ("b", '{"q":2}'),
     ]
+
+
+def _call_fragment(cid, arguments, name=None, index=0):
+    function = {"arguments": arguments}
+    if name is not None:
+        function["name"] = name
+    fragment = {"index": index, "function": function}
+    if cid is not None:
+        fragment["id"] = cid
+    return fragment
+
+
+def _tool_chunk(*fragments):
+    return {"choices": [{"delta": {"tool_calls": list(fragments)}}]}
+
+
+def _text_chunk(text: str) -> dict:
+    return {"choices": [{"delta": {"content": text}}]}
+
+
+def _assert_output_item_history(
+    events: list[dict], item_types: list[str]
+) -> list[dict]:
+    output = events[-1]["response"]["output"]
+    assert [item["type"] for item in output] == item_types
+    done = [event for event in events if event["type"] == "response.output_item.done"]
+    assert [event["output_index"] for event in done] == list(range(len(output)))
+    assert [event["item"] for event in done] == output
+    assert [event["sequence_number"] for event in events] == list(range(len(events)))
+    return output
+
+
+@pytest.mark.asyncio
+async def test_stream_refusal_after_reasoning():
+    req = parse_responses_request({"model": "m", "input": "x", "stream": True})
+    events = await _collect(
+        [
+            {"choices": [{"delta": {"reasoning_content": "why"}}]},
+            {"choices": [{"delta": {"refusal": "I cannot "}}]},
+            {"choices": [{"delta": {"refusal": "answer."}, "finish_reason": "stop"}]},
+        ],
+        req,
+    )
+    _, item = _assert_output_item_history(events, ["reasoning", "message"])
+    part = {"type": "refusal", "refusal": "I cannot answer."}
+    assert item["content"] == [part]
+    added, first, second, done, closed = [
+        event for event in events if event.get("item_id") == item["id"]
+    ]
+    assert added["part"] == {"type": "refusal", "refusal": ""}
+    assert first["type"] == second["type"] == "response.refusal.delta"
+    assert [first["delta"], second["delta"]] == ["I cannot ", "answer."]
+    assert done["type"] == "response.refusal.done"
+    assert done["refusal"] == part["refusal"]
+    assert closed["part"] == part
+
+
+@pytest.mark.asyncio
+async def test_stream_preserves_many_deltas_and_completed_items():
+    req = parse_responses_request({"model": "m", "input": "x", "stream": True})
+    reasoning = ["why ", "文"] * 128
+    text = ["a", "\r", "\n", "🙂"] * 64 + ["tail"]
+    arguments = ['{"q":"', *["xy"] * 257, '"}']
+    chunks = [{"choices": [{"delta": {"reasoning_content": p}}]} for p in reasoning]
+    chunks.extend(_text_chunk(p) for p in text)
+    chunks.extend(_tool_chunk(_call_fragment("a", p, "f")) for p in arguments)
+    events = await _collect(chunks, req)
+
+    output = _assert_output_item_history(
+        events, ["reasoning", "message", "function_call"]
+    )
+    for kind, parts in [
+        ("reasoning_text", reasoning),
+        ("output_text", text),
+        ("function_call_arguments", arguments),
+    ]:
+        assert [
+            e["delta"] for e in events if e["type"] == f"response.{kind}.delta"
+        ] == parts
+    assert output[0]["content"][0]["text"] == "".join(reasoning)
+    assert output[1]["content"][0]["text"] == "".join(text)
+    assert output[2]["arguments"] == "".join(arguments)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "order,finish_reason,ready_before_eof",
+    [
+        pytest.param(("text",), "stop", [], id="text-only"),
+        pytest.param(("text", "first call"), "stop", [0], id="text-first"),
+        pytest.param(
+            ("reasoning", "text", "first call"), "stop", [0, 1], id="reasoning-first"
+        ),
+        pytest.param(("first call", "text"), "stop", [], id="call-text"),
+        pytest.param(("first call", "reasoning"), "stop", [], id="call-reasoning"),
+        pytest.param(
+            ("first call", "text", "second call"), "stop", [], id="call-text-call"
+        ),
+        pytest.param(
+            ("first call", "second call", "text"), "stop", [], id="call-call-text"
+        ),
+        # This order comes from the shipped DeepSeek V4.1 argument-stream fixture.
+        pytest.param(
+            ("first call", "text", "second call", "tail"),
+            "tool_calls",
+            [],
+            id="deepseek-interleaved",
+        ),
+        pytest.param(
+            ("first call", "text", "second call", "tail"), "length", [], id="truncated"
+        ),
+    ],
+)
+async def test_stream_output_item_done_matches_final_output(
+    order: tuple[str, ...], finish_reason: str, ready_before_eof: list[int]
+) -> None:
+    req = parse_responses_request({"model": "m", "input": "x", "stream": True})
+    parts = {
+        "first call": (_tool_chunk(_call_fragment("a", "{}", "f")), "function_call"),
+        "second call": (
+            _tool_chunk(_call_fragment("b", "{}", "g", 1)),
+            "function_call",
+        ),
+        "text": (_text_chunk(" between "), "message"),
+        "tail": (_text_chunk(" tail"), "message"),
+        "reasoning": (
+            {"choices": [{"delta": {"reasoning_content": "r"}}]},
+            "reasoning",
+        ),
+    }
+    events: list[dict] = []
+
+    async def source():
+        for part in order:
+            yield parts[part][0]
+        assert [
+            event["output_index"]
+            for event in events
+            if event["type"] == "response.output_item.done"
+        ] == ready_before_eof
+        yield {"choices": [{"delta": {}, "finish_reason": finish_reason}]}
+
+    async for event in responses_stream_events(source(), req):
+        events.append(json.loads(event["data"]))
+
+    if finish_reason == "length":
+        assert events[-1]["type"] == "response.incomplete"
+        assert events[-1]["response"]["incomplete_details"] == {
+            "reason": "max_output_tokens"
+        }
+    else:
+        assert events[-1]["type"] == "response.completed"
+    _assert_output_item_history(events, [parts[part][1] for part in order])
+
+
+@pytest.mark.asyncio
+async def test_replay_interleaved_calls_keeps_their_results_in_one_turn() -> None:
+    req = parse_responses_request({"model": "m", "input": "x", "stream": True})
+    events = await _collect(
+        [
+            {"choices": [{"delta": {"reasoning_content": "plan"}}]},
+            _tool_chunk(_call_fragment("a", "{}", "f")),
+            _text_chunk("Checking "),
+            {"choices": [{"delta": {"reasoning_content": "verify"}}]},
+            _tool_chunk(_call_fragment("b", "{}", "g", 1)),
+            _text_chunk("both."),
+            {"choices": [{"delta": {}, "finish_reason": "tool_calls"}]},
+        ],
+        req,
+    )
+    history = [
+        *events[-1]["response"]["output"],
+        {"type": "function_call_output", "call_id": "a", "output": "1"},
+        {"type": "function_call_output", "call_id": "b", "output": "2"},
+    ]
+    replay = parse_responses_request({"model": "m", "input": history})
+    assistant, first, second = replay.chat_body["messages"]
+    assert assistant["role"] == "assistant"
+    assert assistant["content"] == "Checking both."
+    assert assistant["reasoning_content"] == "plan\nverify"
+    assert [call["id"] for call in assistant["tool_calls"]] == ["a", "b"]
+    assert first == {"role": "tool", "tool_call_id": "a", "content": "1"}
+    assert second == {"role": "tool", "tool_call_id": "b", "content": "2"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first_id", ["a", None], ids=["explicit-id", "late-id"])
+async def test_stream_resumed_call_keeps_its_place_after_text(first_id):
+    req = parse_responses_request(
+        {"model": "m", "input": "x", "stream": True, "tools": CODEX_TOOLS}
+    )
+    events = await _collect(
+        [
+            _tool_chunk(_call_fragment(first_id, '{"q":', "lookup")),
+            _tool_chunk(_call_fragment("a", "1")),
+            _text_chunk("Checking."),
+            _tool_chunk(_call_fragment("b", '{"input":"one', "apply_patch")),
+            _tool_chunk(_call_fragment("a", "}")),
+            _tool_chunk(_call_fragment("b", r'\ntwo"}')),
+        ],
+        req,
+    )
+    added = [event for event in events if event["type"] == "response.output_item.added"]
+    assert [event["output_index"] for event in added] == [0, 1, 2]
+    for event_type in ("response.output_text.done", "response.content_part.done"):
+        (text_done,) = (event for event in events if event["type"] == event_type)
+        assert text_done["sequence_number"] < added[2]["sequence_number"]
+
+    function, _, custom = _assert_output_item_history(
+        events, ["function_call", "message", "custom_tool_call"]
+    )
+    assert function["id"] == added[0]["item"]["id"]
+    assert function["call_id"] == added[0]["item"]["call_id"]
+    assert function["arguments"] == '{"q":1}'
+    assert custom["id"] == added[2]["item"]["id"]
+    assert custom["call_id"] == "b"
+    assert custom["input"] == "one\ntwo"
+    types = [event["type"] for event in events]
+    assert types.index("response.function_call_arguments.done") < types.index(
+        "response.output_item.done"
+    )
+
+
+@pytest.mark.asyncio
+async def test_stream_error_emits_only_closed_items_once():
+    req = parse_responses_request({"model": "m", "input": "x", "stream": True})
+    events = await _collect(
+        [
+            _text_chunk("Before."),
+            _tool_chunk(_call_fragment("a", '{"q":', "f")),
+            _text_chunk("Checking."),
+            {"choices": [{"delta": {"reasoning_content": "r"}}]},
+            {"error": {"message": "boom"}},
+        ],
+        req,
+    )
+    types = [e["type"] for e in events]
+    assert types[-2:] == ["response.output_item.done", "response.failed"]
+    assert "response.function_call_arguments.done" not in types
+    assert [e["sequence_number"] for e in events] == list(range(len(events)))
+    output = events[-1]["response"]["output"]
+    assert [item["content"][0]["text"] for item in output] == ["Before.", "Checking."]
+    done = [e for e in events if e["type"] == "response.output_item.done"]
+    assert [e["output_index"] for e in done] == [0, 2]
+    assert [e["item"] for e in done] == output
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("shared_index", [True, False])
+async def test_interleaved_calls_keep_their_output_items(shared_index):
+    req = parse_responses_request({"model": "m", "input": "x", "stream": True})
+    second = 0 if shared_index else 1
+    chunks = [
+        {"choices": [{"delta": {"content": "Checking"}}]},
+        _tool_chunk(
+            _call_fragment("a", '{"q":', "lookup"),
+            _call_fragment("b", '{"q":', "lookup", second),
+        ),
+        _tool_chunk(_call_fragment("a", '{"city":"東京"')),
+        _tool_chunk(_call_fragment("", "}}")),
+        _tool_chunk(_call_fragment("b", '"Rome"', index=second)),
+        _tool_chunk(_call_fragment(None, "}", index=second)),
+        {"choices": [{"delta": {}, "finish_reason": "tool_calls"}]},
+    ]
+    events = await _collect(chunks, req)
+    added = [
+        e
+        for e in events
+        if e["type"] == "response.output_item.added"
+        and e["item"]["type"] == "function_call"
+    ]
+    assert [(e["output_index"], e["item"]["call_id"]) for e in added] == [
+        (1, "a"),
+        (2, "b"),
+    ]
+    first_id, second_id = [e["item"]["id"] for e in added]
+    deltas = [
+        (e["output_index"], e["item_id"], e["delta"])
+        for e in events
+        if e["type"] == "response.function_call_arguments.delta"
+    ]
+    assert deltas == [
+        (1, first_id, '{"q":'),
+        (2, second_id, '{"q":'),
+        (1, first_id, '{"city":"東京"'),
+        (1, first_id, "}}"),
+        (2, second_id, '"Rome"'),
+        (2, second_id, "}"),
+    ]
+    done = [
+        (e["output_index"], e["item_id"], e["arguments"])
+        for e in events
+        if e["type"] == "response.function_call_arguments.done"
+    ]
+    assert done == [
+        (1, first_id, '{"q":{"city":"東京"}}'),
+        (2, second_id, '{"q":"Rome"}'),
+    ]
+    output = events[-1]["response"]["output"]
+    assert [
+        e["item"] for e in events if e["type"] == "response.output_item.done"
+    ] == output
+    assert [(i["call_id"], i["id"], i["arguments"]) for i in output[1:]] == [
+        ("a", first_id, '{"q":{"city":"東京"}}'),
+        ("b", second_id, '{"q":"Rome"}'),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_interleaved_custom_call_keeps_its_type_and_input():
+    req = parse_responses_request(
+        {"model": "m", "input": "x", "stream": True, "tools": CODEX_TOOLS}
+    )
+    events = await _collect(
+        [
+            _tool_chunk(_call_fragment("a", '{"input":"one', "apply_patch")),
+            _tool_chunk(_call_fragment("b", '{"command":[', "shell")),
+            _tool_chunk(_call_fragment("a", r'\ntwo"}')),
+            _tool_chunk(_call_fragment("b", '"ls"]}')),
+        ],
+        req,
+    )
+    custom, function = _assert_output_item_history(
+        events, ["custom_tool_call", "function_call"]
+    )
+    assert custom["call_id"] == "a"
+    assert custom["input"] == "one\ntwo"
+    deltas = [e for e in events if e["type"] == "response.custom_tool_call_input.delta"]
+    done = [e for e in events if e["type"] == "response.custom_tool_call_input.done"]
+    assert "".join(e["delta"] for e in deltas) == custom["input"]
+    assert [e["input"] for e in done] == [custom["input"]]
+    for event in deltas + done:
+        assert event["item_id"] == custom["id"]
+        assert event["output_index"] == 0
+    closed = next(e for e in events if e["type"] == "response.output_item.done")
+    assert deltas[-1]["sequence_number"] < done[0]["sequence_number"]
+    assert done[0]["sequence_number"] < closed["sequence_number"]
+    assert function["call_id"] == "b"
+    assert function["arguments"] == '{"command":["ls"]}'
+    assert [
+        e["delta"]
+        for e in events
+        if e["type"] == "response.function_call_arguments.delta"
+    ] == ['{"command":[', '"ls"]}']
+
+
+@pytest.mark.asyncio
+async def test_empty_custom_input_still_emits_done():
+    req = parse_responses_request(
+        {"model": "m", "input": "x", "stream": True, "tools": CODEX_TOOLS}
+    )
+    events = await _collect(
+        [_tool_chunk(_call_fragment("a", '{"input":""}', "apply_patch"))], req
+    )
+    (custom,) = _assert_output_item_history(events, ["custom_tool_call"])
+    inputs = [
+        e for e in events if e["type"].startswith("response.custom_tool_call_input.")
+    ]
+    assert [e["type"] for e in inputs] == ["response.custom_tool_call_input.done"]
+    assert inputs[0]["input"] == custom["input"] == ""
+    assert inputs[0]["item_id"] == custom["id"]
+
+
+@pytest.mark.asyncio
+async def test_interleaved_calls_with_late_first_id():
+    req = parse_responses_request({"model": "m", "input": "x", "stream": True})
+    events = await _collect(
+        [
+            _tool_chunk(_call_fragment(None, '{"x":', "f")),
+            _tool_chunk(_call_fragment("a", "1")),
+            _tool_chunk(_call_fragment("b", "{}", "g")),
+            _tool_chunk(_call_fragment("a", "}")),
+        ],
+        req,
+    )
+    # The client already received a generated ID before the upstream ID arrived.
+    first = next(e["item"] for e in events if e["type"] == "response.output_item.added")
+    a, b = events[-1]["response"]["output"]
+    assert a["call_id"] == first["call_id"]
+    assert a["id"] == first["id"]
+    assert a["arguments"] == '{"x":1}'
+    assert b["call_id"] == "b"
+    assert b["arguments"] == "{}"
 
 
 @pytest.mark.asyncio
@@ -1118,6 +1545,57 @@ async def test_responses_stream_lifecycle(monkeypatch, phase, stall_abort):
             pass
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("disconnect", [True, False])
+async def test_non_stream_disconnect_aborts_vllm_generation(monkeypatch, disconnect):
+    model = FakeModel()
+    model.is_vllm_backend = AsyncMock(return_value=True)
+    reply, started, release = model.chat, asyncio.Event(), asyncio.Event()
+
+    async def generate(*args, **kwargs):
+        started.set()
+        await release.wait()
+        return await reply(*args, **kwargs)
+
+    model.chat = AsyncMock(side_effect=generate)
+    if not disconnect:
+        release.set()
+    app = _make_app(monkeypatch, model)
+    body = json.dumps({"model": "m", "input": "ping"}).encode()
+    requests = [{"type": "http.request", "body": body, "more_body": False}]
+    sent = []
+
+    async def receive():
+        if requests:
+            return requests.pop()
+        await started.wait()
+        if not disconnect:
+            await asyncio.Event().wait()
+        return {"type": "http.disconnect"}
+
+    async def send(message):
+        sent.append(message)
+
+    scope = {
+        "type": "http",
+        "method": "POST",
+        "path": "/v1/responses",
+        "query_string": b"",
+        "headers": [(b"x-request-id", b"external")],
+    }
+    await asyncio.wait_for(app(scope, receive, send), 5)
+    if disconnect:
+        assert sent[0]["status"] == 499
+        request_id = model.chat.await_args.kwargs["request_id"]
+        assert request_id and request_id != "external"
+        model.abort_request.assert_awaited_once_with(request_id)
+    else:
+        assert sent[0]["status"] == 200
+        payload = json.loads(sent[1]["body"])
+        assert payload["output"][0]["content"][0]["text"] == "pong"
+        model.abort_request.assert_not_awaited()
+
+
 def test_malformed_tools_and_history_items():
     with pytest.raises(ResponsesProtocolError) as exc:
         parse_responses_request({"model": "m", "input": "x", "tools": {"a": 1}})
@@ -1202,6 +1680,53 @@ def test_image_tool_outputs_reach_the_model():
                 ],
             }
         )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize(
+    "tools,choice",
+    [
+        (None, "required"),
+        ([], {"type": "function", "name": "call_control"}),
+        (CODEX_TOOLS, {"type": "custom", "name": "shell"}),
+        (
+            CODEX_TOOLS,
+            {
+                "type": "allowed_tools",
+                "mode": "auto",
+                "tools": [{"type": "function", "name": "apply_patch"}],
+            },
+        ),
+        ([{"type": "web_search"}], {"type": "web_search"}),
+        (
+            [{"type": "web_search"}],
+            {
+                "type": "allowed_tools",
+                "mode": "required",
+                "tools": [{"type": "web_search"}],
+            },
+        ),
+    ],
+)
+async def test_reject_tool_choice_without_matching_tools(
+    responses_effort, stream, tools, choice
+):
+    post, model, _ = responses_effort
+    response = await post(tools=tools, tool_choice=choice, stream=stream)
+
+    assert response.status_code == 400
+    assert response.json()["error"]["param"] == "tool_choice"
+    assert not model.calls
+
+
+@pytest.mark.parametrize("choice", [None, "auto", "none"])
+def test_optional_tool_choice_without_callable_tools(choice):
+    req = parse_responses_request(
+        {"model": "m", "input": "Where am I?", "tools": [], "tool_choice": choice}
+    )
+    assert "tools" not in req.chat_body
+    assert "tool_choice" not in req.chat_body
 
 
 def test_allowed_tools_narrow_the_tool_list():

@@ -719,13 +719,13 @@ msgstr ""
 
 #: ../../source/models/model_abilities/video.rst:215
 msgid ""
-"The runtime requires Python 3.10 or newer, PyTorch 2.7 or newer, a "
+"The runtime requires Python 3.11 or newer, PyTorch 2.7 or newer, a "
 "BF16-capable accelerator, PyAV, and an FFmpeg build with H.264/AAC "
 "encoding. The official model pack is large, and CPU offload is enabled by "
 "default. Downloading and running it also requires substantial disk space "
 "and system RAM."
 msgstr ""
-"런타임에는 Python 3.10 이상, PyTorch 2.7 이상, BF16 지원 가속기, PyAV, H.264/AAC 인코딩을 "
+"런타임에는 Python 3.11 이상, PyTorch 2.7 이상, BF16 지원 가속기, PyAV, H.264/AAC 인코딩을 "
 "지원하는 FFmpeg가 필요합니다. 공식 모델 패키지는 용량이 크며 CPU 오프로딩은 기본적으로 활성화됩니다. 다운로드하고 실행하려면 "
 "충분한 디스크 공간과 시스템 RAM이 필요합니다."
 

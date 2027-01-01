@@ -160,6 +160,36 @@ def test_multi_vector_batch_keeps_request_options_indices_and_weights(monkeypatc
     assert results[-1]["usage"]["total_tokens"] == 3
 
 
+def test_batch_groups_by_option_name_and_type(monkeypatch):
+    model = _make_stub_model()
+    create = model._create_embedding
+    groups = []
+
+    def encode(sentences, **kwargs):
+        size = kwargs["batch_size"]
+        groups.append((sentences, type(size), size))
+        return create(sentences, **kwargs)
+
+    monkeypatch.setattr(model, "_create_embedding", encode)
+    delay = _ExtensibleWrapper.delay
+    results = model.create_embedding.batch(
+        delay("a", batch_size=1, normalize_embeddings=True),
+        delay("b", batch_size=True, normalize_embeddings=True),
+        delay("c", normalize_embeddings=True, batch_size=1),
+        delay("d", batch_size=1.0, normalize_embeddings=True),
+        delay("e", batch_size=True, normalize_embeddings=True),
+        delay("f", batch_size=1, return_sparse=True),
+    )
+    assert groups == [
+        (["a", "c"], int, 1),
+        (["b", "e"], bool, True),
+        (["d"], float, 1.0),
+        (["f"], int, 1),
+    ]
+    # The stub embeds each input's position within its group.
+    assert [r["data"][0]["embedding"][0] for r in results] == [0, 0, 1, 0, 1, 0]
+
+
 def test_create_embedding_batch_single_input_at_nonzero_offset():
     """A single-input call batched behind another request sits at offset > 0.
 
@@ -257,7 +287,8 @@ def test_validate_input_accepts_decodable_input(value):
     "value,truncate,ok",
     [
         ([[9468, 19044]], None, True),
-        ([[9468, 19044]], 1, False),  # prefix cuts the emoji mid-character
+        ([[9468, 19044]], 1, True),  # the cut emoji is dropped
+        ([[9906, 9468, 1917]], None, False),  # broken character inside the text
         ([[9906, 151000]], 1, True),  # bad id is truncated away
         ([[9906, 151000]], 2, False),
         ([[9468, 19044]], 0, True),
@@ -793,6 +824,22 @@ def test_fix_langchain_openai_inputs_decodes_per_element():
     assert fix(None, "foo") == "foo"
     assert fix(None, ["a", "b"]) == ["a", "b"]
     assert fix(None, [{"text": "b"}]) == [{"text": "b"}]
+
+
+def test_token_arrays_split_inside_a_character_drop_only_that_character():
+    # LangChain splits long texts at token boundaries. cl100k_base spreads
+    # rarer characters over several tokens, so a split can cut one in half.
+    tiktoken = pytest.importorskip("tiktoken")
+    text = "向量检索🙂檢索擴充 임베딩을 テスト"
+    ids = tiktoken.get_encoding("cl100k_base").encode(text)
+    dropped = set()
+    for cut in range(1, len(ids)):
+        head, tail = EmbeddingModel._fix_langchain_openai_inputs(
+            None, [ids[:cut], ids[cut:]]
+        )
+        assert text.startswith(head) and text.endswith(tail)
+        dropped.add(len(text) - len(head) - len(tail))
+    assert dropped == {0, 1}
 
 
 class _VocabTokenizer:

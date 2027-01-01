@@ -254,7 +254,7 @@ launching the model from that hub:
 #. Keep model virtual environments enabled. Xinference pins the official
    Diffusers LTX-2.5 implementation to a tested PyPI release.
 
-The runtime requires Python 3.10 or newer, PyTorch 2.7 or newer, a
+The runtime requires Python 3.11 or newer, PyTorch 2.7 or newer, a
 BF16-capable accelerator, PyAV, and an FFmpeg build with H.264/AAC encoding.
 The official model pack is large, and CPU offload is enabled by default.
 Downloading and running it also requires substantial disk space and system
@@ -269,7 +269,7 @@ transformer sharding.
 .. warning::
 
    The LTX-2.5 weights use the `LTX-2.x Community License
-   <https://github.com/Lightricks/LTX-2/blob/main/LICENSE.md>`_, not Xinference's
+   <https://github.com/Lightricks/LTX-2/blob/main/LICENSE>`_, not Xinference's
    Apache license. Review that license before use. In particular, organizations
    at or above the license's revenue threshold may require a separate commercial
    agreement. This documentation is not legal advice.

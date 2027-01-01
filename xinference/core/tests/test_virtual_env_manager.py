@@ -117,6 +117,9 @@ PINNED_DIFFUSERS_MODELS = [
     ("video", "Wan2.2-ti2v-5B"),
 ]
 
+# Wan2.2 TI2V tiles the VAE, which diffusers only handles from 0.36.0 onward.
+DIFFUSERS_PIN_OVERRIDES = {("video", "Wan2.2-ti2v-5B"): "0.36.0"}
+
 
 def _load_diffusers_model_records(kind: str, model_name: str) -> list:
     path = Path(__file__).parents[2] / "model" / kind / "models" / f"{model_name}.json"
@@ -137,8 +140,9 @@ def test_pinned_diffusers_model_packages(kind, model_name):
         packages = UVVirtualEnvManager.process_packages(
             record["virtualenv"]["packages"], engine="diffusers"
         )
+        expected = DIFFUSERS_PIN_OVERRIDES.get((kind, model_name), "0.35.2")
         assert [p for p in packages if p.startswith("diffusers==")] == [
-            "diffusers==0.35.2"
+            f"diffusers=={expected}"
         ]
         assert not any("0.35.1" in p for p in packages)
 
@@ -753,13 +757,14 @@ class TestApplyFlashAttnWheelPostInstall:
     def test_does_not_match_unrelated_requirements(self, requirement):
         assert not is_flash_attn_requirement(requirement)
 
-    def test_identifies_only_jina_flash_attn_as_find_links_only(self):
+    @pytest.mark.parametrize("model_name", ["jina-embeddings-v3", "GroovaMusic"])
+    def test_identifies_model_flash_attn_as_find_links_only(self, model_name):
         requirement = "flash-attn==2.8.3.post1+cvte1"
 
-        assert is_model_find_links_only_requirement("jina-embeddings-v3", requirement)
+        assert is_model_find_links_only_requirement(model_name, requirement)
         assert not is_model_find_links_only_requirement("another-model", requirement)
         assert not is_model_find_links_only_requirement(
-            "jina-embeddings-v3", "sentence-transformers"
+            model_name, "sentence-transformers"
         )
 
     def test_non_jina_model_is_noop(self, fake_venv_manager):
@@ -800,8 +805,43 @@ class TestApplyFlashAttnWheelPostInstall:
         assert "no Find Links source was configured" in caplog.text
         assert "native attention" in caplog.text
 
+    @pytest.mark.parametrize("installed", [False, True])
+    def test_groovamusic_requires_valid_wheel_without_find_links(
+        self, fake_venv_manager, installed
+    ):
+        def install():
+            apply_flash_attn_wheel_post_install(
+                "GroovaMusic",
+                ["flash-attn==2.8.3.post1"],
+                fake_venv_manager,
+                {},
+                True,
+            )
+
+        with (
+            mock.patch(
+                "xinference.core.virtual_env_manager._validate_flash_attn_install",
+                return_value=installed,
+            ) as validate_mock,
+            mock.patch(
+                "xinference.core.virtual_env_manager._run_post_install_command"
+            ) as run_mock,
+        ):
+            if installed:
+                install()
+            else:
+                with pytest.raises(RuntimeError, match="--virtual-env-find-link"):
+                    install()
+
+        validate_mock.assert_called_once()
+        run_mock.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "model_name,local_only",
+        [("jina-embeddings-v3", False), ("GroovaMusic", True)],
+    )
     def test_find_links_install_uses_binary_reinstall_and_validates(
-        self, fake_venv_manager
+        self, fake_venv_manager, model_name, local_only
     ):
         with (
             mock.patch(
@@ -814,12 +854,12 @@ class TestApplyFlashAttnWheelPostInstall:
             ) as run_mock,
         ):
             apply_flash_attn_wheel_post_install(
-                "jina-embeddings-v3",
+                model_name,
                 ["flash-attn==2.8.3.post1+cvte1"],
                 fake_venv_manager,
                 {
                     "index_url": "https://mirror.example/simple",
-                    "find_links": ["/wheels/jina"],
+                    "find_links": ["/wheels/flash-attn"],
                 },
                 True,
             )
@@ -834,8 +874,9 @@ class TestApplyFlashAttnWheelPostInstall:
         ]
         for option in ("--no-deps", "--reinstall", "--only-binary=:all:"):
             assert option in command
-        assert command[command.index("--find-links") + 1] == "/wheels/jina"
-        assert "--no-index" not in command
+        assert command[command.index("--find-links") + 1] == "/wheels/flash-attn"
+        assert ("--no-index" in command) == local_only
+        assert ("https://mirror.example/simple" in command) != local_only
         assert command[-1] == "flash-attn==2.8.3.post1+cvte1"
         validate_mock.assert_called_once_with(
             fake_venv_manager,

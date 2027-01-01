@@ -123,15 +123,8 @@ def run_api_loop(coroutine: Coroutine[Any, Any, Any]) -> Any:
     # Match Uvicorn's multiprocess mode by using a selector for hosted APIs.
     if sys.platform != "win32":
         return asyncio.run(coroutine)
-    if sys.version_info >= (3, 11):
-        with asyncio.Runner(loop_factory=asyncio.SelectorEventLoop) as runner:
-            return runner.run(coroutine)
-    policy = asyncio.get_event_loop_policy()
-    asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
-    try:
-        return asyncio.run(coroutine)
-    finally:
-        asyncio.set_event_loop_policy(policy)
+    with asyncio.Runner(loop_factory=asyncio.SelectorEventLoop) as runner:
+        return runner.run(coroutine)
 
 
 def pipe_bytes_available(source) -> int:

@@ -15,9 +15,19 @@ import hashlib
 import random
 import struct
 import sys
+import uuid
 from array import array
 from contextlib import nullcontext
-from typing import TYPE_CHECKING, Collection, Dict, List, Optional, Set, Tuple
+from typing import (
+    TYPE_CHECKING,
+    Collection,
+    Dict,
+    List,
+    NamedTuple,
+    Optional,
+    Set,
+    Tuple,
+)
 
 import xoscar as xo
 
@@ -36,6 +46,12 @@ def routing_prefix_hashes(tokens, lengths, cache_salt):
         digest.update(struct.pack(f"<{length - previous}I", *tokens[previous:length]))
         yield length, digest.digest()
         previous = length
+
+
+class _DirectKVDtypes(NamedTuple):
+    role: str
+    layers: Dict[str, str]
+    encoding: Optional[str]
 
 
 class BlockTracker(xo.StatelessActor):
@@ -68,21 +84,57 @@ class BlockTracker(xo.StatelessActor):
         # entries are offers; the transfer actor authorizes each actual read.
         self._gpu_prefixes: Dict[int, dict] = {}
         self._routing_prefixes: Dict[int, dict] = {}
+        self._direct_kv_dtypes: Dict[int, _DirectKVDtypes] = {}
         # Live TP shard rows keep the ticket needed for revocation; the mask
         # answers queries without materializing a rank list or tuple set.
         # A None ticket is the rank's retained copy, which has no offer lease.
         self._live_shard_locations: Dict[int, Dict[int, Optional[str]]] = {}
         self._live_shard_masks: Dict[int, int] = {}
         self._live_shard_offers: Dict[int, Dict[Optional[str], Collection[int]]] = {}
+        self._retained_versions: Dict[int, str] = {}
         from .cache_lifecycle import CacheSessionRegistry
 
         self._cache_sessions = CacheSessionRegistry()
+
+    def register_direct_kv_dtypes(
+        self,
+        rank: int,
+        role: str,
+        dtypes: Dict[str, str],
+        encoding: Optional[str] = None,
+    ) -> None:
+        self._direct_kv_dtypes[rank] = _DirectKVDtypes(role, dtypes, encoding)
+
+    def validate_direct_kv_dtypes(self) -> None:
+        """Check corresponding layers for every routable prefill/decode pair."""
+        for src, prefill in self._direct_kv_dtypes.items():
+            if prefill.role != "prefill":
+                continue
+            for dst, decode in self._direct_kv_dtypes.items():
+                if decode.role != "decode":
+                    continue
+                for layer, dtype in prefill.layers.items():
+                    other = decode.layers.get(layer)
+                    if other is None:
+                        continue
+                    if (
+                        dtype == other == "torch.uint8"
+                        and prefill.encoding
+                        and decode.encoding
+                    ):
+                        dtype, other = prefill.encoding, decode.encoding
+                    if dtype != other:
+                        raise ValueError(
+                            f"Xavier KV cache dtype mismatch for {layer}: "
+                            f"prefill rank {src} uses {dtype}, "
+                            f"decode rank {dst} uses {other}"
+                        )
 
     def update_cache_session(self, session):
         return self._cache_sessions.update(session)
 
     def get_cache_sessions(self, session_ids):
-        return self._cache_sessions.get(session_ids)
+        return self._cache_sessions.get(session_ids, for_retention=True)
 
     def publish_gpu_prefix(self, rank, key, ticket, tokens, groups, routing_hash=None):
         self._gpu_prefixes.setdefault(rank, {})[key] = (ticket, tokens, groups)
@@ -151,15 +203,40 @@ class BlockTracker(xo.StatelessActor):
         self._live_shard_offers.setdefault(rank, {})[ticket] = keys
         self._add_live_shard_rows(rank, ticket, keys)
 
-    def replace_retained_shard_rows(self, rank, keys):
+    def replace_retained_shard_rows(self, rank: int, keys: List[int]) -> str:
         """Replace the rank's owned copies without revoking any live offer."""
-        offers = self._live_shard_offers.setdefault(rank, {})
-        previous = set(offers.pop(None, ()))
+        previous = self._live_shard_offers.get(rank, {}).get(None, ())
         retained = set(keys)
-        if retained:
-            offers[None] = retained
-        self._drop_live_shard_rows(rank, None, previous - retained)
-        self._add_live_shard_rows(rank, None, retained - previous)
+        return self._apply_retained_rows(
+            rank, retained.difference(previous), set(previous) - retained
+        )
+
+    def update_retained_shard_rows(
+        self, rank: int, version: str, added: List[int], removed: List[int]
+    ) -> Optional[str]:
+        """Reject stale updates so the sender can resend its complete history."""
+        if not version or self._retained_versions.get(rank) != version:
+            return None
+        return self._apply_retained_rows(rank, added, removed)
+
+    def _apply_retained_rows(
+        self, rank: int, added: Collection[int], removed: Collection[int]
+    ) -> str:
+        offers = self._live_shard_offers.setdefault(rank, {})
+        retained = offers.setdefault(None, set())
+        assert isinstance(retained, set)  # Live tickets may hold lists instead.
+        retained.difference_update(removed)
+        retained.update(added)
+        if not retained:
+            del offers[None]
+        if removed:
+            self._drop_live_shard_rows(rank, None, removed)
+        if added:
+            self._add_live_shard_rows(rank, None, added)
+        # Do not reuse a version after a rank or the tracker itself restarts.
+        version = uuid.uuid4().hex
+        self._retained_versions[rank] = version
+        return version
 
     def _add_live_shard_rows(self, rank, ticket, keys):
         directory = self._snapshot_directories.get(0)
@@ -273,6 +350,17 @@ class BlockTracker(xo.StatelessActor):
         for directory in self._snapshot_directories.values():
             directory.close()
         self._snapshot_directories.clear()
+
+    def match_snapshot_prefix(
+        self, rank: int, hashes: list[int], own_snapshots: bool
+    ) -> int:
+        """Count contiguous readable snapshots without leases or KV transfers."""
+        snapshots = self._snapshot_ranks.get(0, {})
+        blocked = self._blocked_mask(None if own_snapshots else rank)
+        for index, key in enumerate(hashes):
+            if not snapshots.get(key, 0) & ~blocked:
+                return index
+        return len(hashes)
 
     def register_snapshot_blocks(self, virtual_engine: int, keys: List[int], rank: int):
         if self._rank_to_hash_and_block_id.get(virtual_engine, {}).get(rank):
@@ -609,6 +697,8 @@ class BlockTracker(xo.StatelessActor):
                     hashes.pop(content_hash, None)
 
     def unregister_rank(self, rank: int):
+        self._retained_versions.pop(rank, None)
+        self._direct_kv_dtypes.pop(rank, None)
         self._gpu_prefixes.pop(rank, None)
         self._routing_prefixes.pop(rank, None)
         for ticket in list(self._live_shard_offers.get(rank, ())):
@@ -624,6 +714,7 @@ class BlockTracker(xo.StatelessActor):
         """
         After recovery is successful, clear all stale data of the rank and mark the rank as available.
         """
+        self._retained_versions.pop(rank, None)
         self._gpu_prefixes.pop(rank, None)
         self._routing_prefixes.pop(rank, None)
         for engine, owned in self._rank_snapshots.items():

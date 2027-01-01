@@ -830,6 +830,309 @@ async def test_stream_buffers_multiple_tool_calls_by_index():
     assert deltas == ['{"city":', '"Paris"}', '{"tz":', '"UTC"}']
 
 
+def _tool_call_delta(
+    index=0,
+    call_id=None,
+    name=None,
+    arguments=None,
+    *,
+    include_index=True,
+    include_id=True,
+):
+    function = {}
+    if name is not None:
+        function["name"] = name
+    if arguments is not None:
+        function["arguments"] = arguments
+    fragment = {"type": "function", "function": function}
+    if include_index:
+        fragment["index"] = index
+    if include_id and call_id is not None:
+        fragment["id"] = call_id
+    return fragment
+
+
+async def _collect_stream(chunks, request_id, *, include_thinking=False):
+    async def source():
+        for chunk in chunks:
+            yield chunk
+
+    return [
+        json.loads(event["data"])
+        async for event in anthropic_stream_events(
+            source(), "model", request_id, include_thinking=include_thinking
+        )
+    ]
+
+
+def _tool_chunk(fragments, finish_reason=None):
+    return {
+        "choices": [
+            {"delta": {"tool_calls": fragments}, "finish_reason": finish_reason}
+        ]
+    }
+
+
+def _parse_sdk_stream(payloads):
+    event_types = {
+        "message_start": RawMessageStartEvent,
+        "content_block_start": RawContentBlockStartEvent,
+        "content_block_delta": RawContentBlockDeltaEvent,
+        "content_block_stop": RawContentBlockStopEvent,
+        "message_delta": RawMessageDeltaEvent,
+        "message_stop": RawMessageStopEvent,
+    }
+    sdk_events = [event_types[payload["type"]](**payload) for payload in payloads]
+
+    class RawStream:
+        def __iter__(self):
+            return iter(sdk_events)
+
+        def close(self):
+            pass
+
+    return MessageStream(RawStream(), output_format=NOT_GIVEN).get_final_message()
+
+
+def _assert_sequential_blocks(payloads):
+    next_index = 0
+    active_index = None
+    for payload in payloads:
+        if payload.get("type") == "content_block_start":
+            assert active_index is None
+            assert payload["index"] == next_index
+            active_index = next_index
+            next_index += 1
+        elif payload.get("type") == "content_block_delta":
+            assert payload["index"] == active_index
+        elif payload.get("type") == "content_block_stop":
+            assert payload["index"] == active_index
+            active_index = None
+    assert active_index is None
+
+
+def _collect_tool_blocks(payloads):
+    blocks = {}
+    order = []
+    for payload in payloads:
+        event_type = payload.get("type")
+        if event_type == "content_block_start":
+            block = payload["content_block"]
+            if block["type"] == "tool_use":
+                idx = payload["index"]
+                order.append(idx)
+                blocks[idx] = {
+                    "id": block["id"],
+                    "name": block["name"],
+                    "fragments": [],
+                }
+        elif event_type == "content_block_delta":
+            delta = payload["delta"]
+            if delta["type"] == "input_json_delta":
+                blocks[payload["index"]]["fragments"].append(delta["partial_json"])
+    return [blocks[idx] for idx in order]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("same_chunk", [False, True])
+async def test_stream_preserves_parallel_tool_calls_sharing_index_zero(same_chunk):
+    first = _tool_call_delta(0, "call_1", "get_weather", '{"city": "NYC"}')
+    second = _tool_call_delta(0, "call_2", "get_time", '{"tz": "UTC"}')
+    chunks = (
+        [_tool_chunk([first, second], "tool_calls")]
+        if same_chunk
+        else [_tool_chunk([first]), _tool_chunk([second], "tool_calls")]
+    )
+    payloads = await _collect_stream(chunks, "req_parallel")
+    _assert_sequential_blocks(payloads)
+    assert _collect_tool_blocks(payloads) == [
+        {"id": "call_1", "name": "get_weather", "fragments": ['{"city": "NYC"}']},
+        {"id": "call_2", "name": "get_time", "fragments": ['{"tz": "UTC"}']},
+    ]
+    message = _parse_sdk_stream(payloads)
+    assert [(b.id, b.name, b.input) for b in message.content] == [
+        ("call_1", "get_weather", {"city": "NYC"}),
+        ("call_2", "get_time", {"tz": "UTC"}),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_stream_preserves_interleaved_tool_calls_sharing_index_zero():
+    chunks = [
+        _tool_chunk([_tool_call_delta(0, "call_1", "get_weather", '{"city":')]),
+        _tool_chunk([_tool_call_delta(0, "call_2", "get_time", '{"tz":')]),
+        _tool_chunk([_tool_call_delta(0, "call_1", arguments=' "NYC"}')]),
+        _tool_chunk([_tool_call_delta(0, "call_2", arguments=' "UTC"}')], "tool_calls"),
+    ]
+    payloads = await _collect_stream(chunks, "req_interleaved")
+    _assert_sequential_blocks(payloads)
+    assert _collect_tool_blocks(payloads) == [
+        {"id": "call_1", "name": "get_weather", "fragments": ['{"city":', ' "NYC"}']},
+        {"id": "call_2", "name": "get_time", "fragments": ['{"tz":', ' "UTC"}']},
+    ]
+    message = _parse_sdk_stream(payloads)
+    assert [(b.id, b.name, b.input) for b in message.content] == [
+        ("call_1", "get_weather", {"city": "NYC"}),
+        ("call_2", "get_time", {"tz": "UTC"}),
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("empty_id", [None, ""])
+async def test_stream_continues_latest_call_when_fragment_omits_id(empty_id):
+    chunks = [
+        _tool_chunk(
+            [
+                _tool_call_delta(0, "call_1", "first", '{"a":'),
+                _tool_call_delta(0, "call_2", "second", '{"b":'),
+            ]
+        ),
+        _tool_chunk(
+            [
+                _tool_call_delta(0, empty_id, arguments="2}"),
+                _tool_call_delta(0, "call_1", arguments="1"),
+                _tool_call_delta(0, empty_id, arguments="}"),
+            ],
+            "tool_calls",
+        ),
+    ]
+    payloads = await _collect_stream(chunks, "req_empty_id")
+    _assert_sequential_blocks(payloads)
+    assert _collect_tool_blocks(payloads) == [
+        {"id": "call_1", "name": "first", "fragments": ['{"a":', "1", "}"]},
+        {"id": "call_2", "name": "second", "fragments": ['{"b":', "2}"]},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_stream_attaches_late_id_and_preserves_first_non_empty_name():
+    chunks = [
+        _tool_chunk(
+            [
+                _tool_call_delta(0, None, "", '{"city":'),
+                _tool_call_delta(0, "call_1", "get_weather", ' "Paris"'),
+                _tool_call_delta(0, "call_2", "get_time", '{"tz": "UTC"}'),
+                _tool_call_delta(0, "call_1", "overwritten", "}"),
+            ],
+            "tool_calls",
+        )
+    ]
+    payloads = await _collect_stream(chunks, "req_late_id")
+    _assert_sequential_blocks(payloads)
+    assert _collect_tool_blocks(payloads) == [
+        {
+            "id": "call_1",
+            "name": "get_weather",
+            "fragments": ['{"city":', ' "Paris"', "}"],
+        },
+        {"id": "call_2", "name": "get_time", "fragments": ['{"tz": "UTC"}']},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_stream_orders_distinct_indices_and_preserves_shared_index_order():
+    chunks = [
+        _tool_chunk(
+            [
+                _tool_call_delta(1, "call_c", "c", '{"c":'),
+                _tool_call_delta(0, "call_a", "a", '{"a":'),
+                _tool_call_delta(0, "call_b", "b", '{"b": 2}'),
+            ]
+        ),
+        _tool_chunk(
+            [
+                _tool_call_delta(1, "call_c", arguments="3}"),
+                _tool_call_delta(0, "call_a", arguments="1}"),
+            ],
+            "tool_calls",
+        ),
+    ]
+    payloads = await _collect_stream(chunks, "req_order")
+    _assert_sequential_blocks(payloads)
+    assert _collect_tool_blocks(payloads) == [
+        {"id": "call_a", "name": "a", "fragments": ['{"a":', "1}"]},
+        {"id": "call_b", "name": "b", "fragments": ['{"b": 2}']},
+        {"id": "call_c", "name": "c", "fragments": ['{"c":', "3}"]},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_stream_isolates_same_id_across_different_indices():
+    chunks = [
+        _tool_chunk(
+            [
+                _tool_call_delta(0, "shared_id", "first", '{"n": 1}'),
+                _tool_call_delta(1, "shared_id", "second", '{"n": 2}'),
+            ],
+            "tool_calls",
+        )
+    ]
+    payloads = await _collect_stream(chunks, "req_same_id")
+    _assert_sequential_blocks(payloads)
+    assert _collect_tool_blocks(payloads) == [
+        {"id": "shared_id", "name": "first", "fragments": ['{"n": 1}']},
+        {"id": "shared_id", "name": "second", "fragments": ['{"n": 2}']},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_stream_parallel_tool_calls_after_thinking_and_text():
+    chunks = [
+        {"choices": [{"delta": {"reasoning_content": "plan"}, "finish_reason": None}]},
+        {"choices": [{"delta": {"content": "Calling tools."}, "finish_reason": None}]},
+        _tool_chunk(
+            [
+                _tool_call_delta(0, "call_1", "get_weather", '{"city": "NYC"}'),
+                _tool_call_delta(0, "call_2", "get_time", '{"tz": "UTC"}'),
+            ],
+            "tool_calls",
+        ),
+    ]
+    payloads = await _collect_stream(chunks, "req_combo", include_thinking=True)
+    _assert_sequential_blocks(payloads)
+    assert [
+        payload["content_block"]["type"]
+        for payload in payloads
+        if payload.get("type") == "content_block_start"
+    ] == ["thinking", "text", "tool_use", "tool_use"]
+    message = _parse_sdk_stream(payloads)
+    assert [block.type for block in message.content] == [
+        "thinking",
+        "text",
+        "tool_use",
+        "tool_use",
+    ]
+    assert [(b.id, b.name, b.input) for b in message.content[2:]] == [
+        ("call_1", "get_weather", {"city": "NYC"}),
+        ("call_2", "get_time", {"tz": "UTC"}),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_stream_treats_missing_or_invalid_index_as_zero():
+    chunks = [
+        _tool_chunk(
+            [
+                _tool_call_delta(
+                    call_id="call_1",
+                    name="first",
+                    arguments='{"a":',
+                    include_index=False,
+                ),
+                _tool_call_delta("invalid", "call_2", "second", '{"b": 2}'),
+                _tool_call_delta(None, "call_1", arguments=" 1}"),
+            ],
+            "tool_calls",
+        )
+    ]
+    payloads = await _collect_stream(chunks, "req_bad_index")
+    _assert_sequential_blocks(payloads)
+    assert _collect_tool_blocks(payloads) == [
+        {"id": "call_1", "name": "first", "fragments": ['{"a":', " 1}"]},
+        {"id": "call_2", "name": "second", "fragments": ['{"b": 2}']},
+    ]
+
+
 @pytest.mark.asyncio
 async def test_stream_error_terminates_without_message_stop():
     async def chunks():
@@ -994,3 +1297,432 @@ def test_native_effort_preserves_messages_and_cache_checkpoints():
         prepared["generate_config"]["chat_template_kwargs"]["reasoning_effort"] == "low"
     )
     assert request.cache_control["messages"][0]["content"] == "stable"
+
+
+def test_content_documents_preserve_tool_references_and_image_origin():
+    def content_doc(*blocks, **extra):
+        return {
+            "type": "document",
+            "source": {"type": "content", "content": list(blocks)},
+            **extra,
+        }
+
+    tools = [{"name": "Read", "input_schema": {"type": "object"}}]
+    ref_block = {"type": "tool_reference", "tool_name": "Read"}
+    direct_img = {
+        "type": "image",
+        "source": {"type": "url", "url": "https://example.com/direct.png"},
+    }
+    tool_img = {
+        "type": "image",
+        "source": {"type": "url", "url": "https://example.com/tool.png"},
+    }
+    parsed = parse_anthropic_request(
+        _base_request(
+            tools=tools,
+            messages=[
+                {
+                    "role": "user",
+                    "content": [
+                        content_doc(ref_block, title="Catalog"),
+                        content_doc(direct_img, cache_control={"type": "ephemeral"}),
+                    ],
+                },
+                {
+                    "role": "assistant",
+                    "content": [
+                        {
+                            "type": "tool_use",
+                            "id": "toolu_1",
+                            "name": "Read",
+                            "input": {},
+                        }
+                    ],
+                },
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "tool_result",
+                            "tool_use_id": "toolu_1",
+                            "content": [content_doc(ref_block, tool_img)],
+                        }
+                    ],
+                },
+            ],
+        )
+    )
+    assert parsed.messages[0]["content"] == [
+        {"type": "text", "text": "Catalog\nTool available: Read"},
+        {"type": "image_url", "image_url": {"url": "https://example.com/direct.png"}},
+    ]
+    assert parsed.messages[2] == {
+        "role": "tool",
+        "tool_call_id": "toolu_1",
+        "content": [
+            {"type": "text", "text": "Tool available: Read"},
+            {"type": "image_url", "image_url": {"url": "https://example.com/tool.png"}},
+        ],
+    }
+    assert parsed.content_metrics == {
+        "direct_images": 1,
+        "tool_result_images": 1,
+        "document_pages": 0,
+        "document_count": 3,
+        "total_images": 2,
+    }
+
+    missing_ref = content_doc({"type": "tool_reference", "tool_name": "missing"})
+    with pytest.raises(AnthropicProtocolError, match="Unknown tool reference: missing"):
+        parse_anthropic_request(
+            _base_request(
+                tools=tools,
+                messages=[{"role": "user", "content": [missing_ref]}],
+            )
+        )
+
+
+def test_cache_breakpoints_handle_inline_system_and_billing_header_blocks():
+    from types import SimpleNamespace
+
+    from xinference.model.llm.mlx.core import MLXChatModel
+
+    inline_sys = parse_anthropic_request(
+        _base_request(
+            system="Top system",
+            tools=[
+                {
+                    "name": "Read",
+                    "input_schema": {"type": "object"},
+                }
+            ],
+            messages=[
+                {
+                    "role": "system",
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": "Use metric units.",
+                            "cache_control": {"type": "ephemeral", "ttl": "1h"},
+                        },
+                        {"type": "text", "text": "Variable system tail."},
+                    ],
+                },
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": "x-anthropic-billing-header: cc_version=2.1.154",
+                            "cache_control": {"type": "ephemeral"},
+                        },
+                        {"type": "text", "text": "Weather in Paris?"},
+                    ],
+                },
+                {"role": "system", "content": "Late inline system."},
+            ],
+        )
+    )
+    assert inline_sys.messages == [
+        {
+            "role": "system",
+            "content": (
+                "Top system\nUse metric units.\nVariable system tail.\n"
+                "Late inline system."
+            ),
+        },
+        {"role": "user", "content": "Weather in Paris?"},
+    ]
+    checkpoints = inline_sys.cache_control["breakpoints"]
+    assert checkpoints[0] == {
+        "messages": [{"role": "system", "content": "Top system\nUse metric units."}],
+        "tools": [],
+        "ttl": 3600,
+    }
+    assert checkpoints[1] == {
+        "messages": [inline_sys.messages[0]],
+        "ttl": 300,
+    }
+
+    tool_and_billing = parse_anthropic_request(
+        _base_request(
+            system=[
+                {
+                    "type": "text",
+                    "text": "x-anthropic-billing-header: cc_version=2.1.154",
+                    "cache_control": {"type": "ephemeral"},
+                }
+            ],
+            tools=[
+                {
+                    "name": "Read",
+                    "input_schema": {"type": "object"},
+                    "cache_control": {"type": "ephemeral", "ttl": "1h"},
+                }
+            ],
+            messages=[
+                {"role": "system", "content": "Inline system only."},
+                {"role": "user", "content": "Hello"},
+            ],
+        )
+    )
+    tool_checkpoints = tool_and_billing.cache_control["breakpoints"]
+    assert tool_checkpoints[0]["messages"] == [
+        {"role": "system", "content": "Inline system only."}
+    ]
+    assert [t["function"]["name"] for t in tool_checkpoints[0]["tools"]] == ["Read"]
+    assert tool_checkpoints[1] == {"messages": [], "tools": [], "ttl": 300}
+
+    user_billing_only = parse_anthropic_request(
+        _base_request(
+            messages=[
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": "x-anthropic-billing-header: cc_version=2.1.154",
+                            "cache_control": {"type": "ephemeral"},
+                        },
+                        {"type": "text", "text": "Hello"},
+                    ],
+                }
+            ]
+        )
+    )
+    assert user_billing_only.messages == [{"role": "user", "content": "Hello"}]
+    assert user_billing_only.cache_control == {"messages": [], "ttl": 300}
+
+    model = object.__new__(MLXChatModel)
+    model._tokenizer = SimpleNamespace(encode=lambda value: list(value))
+    model.get_full_context = lambda msgs, *args, **kwargs: "".join(
+        f"{m['role']}:{m.get('content', '')}|tools={len(kwargs.get('tools') or [])}\n"
+        for m in msgs
+    )
+    full_prompt = model.get_full_context(inline_sys.messages, tools=[{"name": "Read"}])
+    prefix_len = model._get_reusable_prompt_prefix_len(
+        inline_sys.messages,
+        full_prompt,
+        "unused",
+        None,
+        {"tools": [{"name": "Read"}]},
+        checkpoints[0],
+    )
+    assert prefix_len is not None and prefix_len > 0
+
+    after_user_system = parse_anthropic_request(
+        _base_request(
+            tools=[
+                {
+                    "name": "Read",
+                    "input_schema": {"type": "object"},
+                }
+            ],
+            messages=[
+                {"role": "user", "content": "variable"},
+                {
+                    "role": "system",
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": "fixed",
+                            "cache_control": {"type": "ephemeral"},
+                        }
+                    ],
+                },
+                {"role": "system", "content": "tail"},
+            ],
+        )
+    )
+    assert after_user_system.messages == [
+        {"role": "system", "content": "fixed\ntail"},
+        {"role": "user", "content": "variable"},
+    ]
+    assert after_user_system.cache_control == {
+        "messages": [{"role": "system", "content": "fixed"}],
+        "tools": [],
+        "ttl": 300,
+    }
+
+    with pytest.raises(AnthropicProtocolError, match="Please specify the prompt"):
+        parse_anthropic_request(
+            _base_request(messages=[{"role": "system", "content": "No user turn"}])
+        )
+
+
+@pytest.mark.asyncio
+async def test_stream_ignores_null_error_field_on_openai_chunks():
+    chunks = [
+        {
+            "choices": [{"delta": {"content": "Hello"}, "finish_reason": None}],
+            "error": None,
+            "usage": None,
+        },
+        {
+            "choices": [{"delta": {"content": " world"}, "finish_reason": "stop"}],
+            "error": None,
+            "usage": {"prompt_tokens": 12, "completion_tokens": 4},
+        },
+    ]
+    payloads = await _collect_stream(chunks, "req_null_error")
+    _assert_sequential_blocks(payloads)
+    message = _parse_sdk_stream(payloads)
+    assert [block.text for block in message.content] == ["Hello world"]
+    assert message.usage.input_tokens == 12
+    assert message.usage.output_tokens == 4
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "raw_error,expected_type,expected_message",
+    [
+        ("upstream worker disconnected", "api_error", "upstream worker disconnected"),
+        (
+            {"type": None, "message": None},
+            "api_error",
+            "Upstream stream failed",
+        ),
+    ],
+)
+async def test_stream_formats_non_dict_and_nullable_error_payloads(
+    raw_error, expected_type, expected_message
+):
+    async def chunks():
+        yield {"error": raw_error}
+        yield {"choices": [{"delta": {"content": "unreachable"}}]}
+
+    events = [
+        event
+        async for event in anthropic_stream_events(chunks(), "model", "req_err_norm")
+    ]
+    assert [event["event"] for event in events] == ["message_start", "error"]
+    assert json.loads(events[-1]["data"]) == anthropic_error_response(
+        expected_type, expected_message, "req_err_norm"
+    )
+
+
+@pytest.mark.asyncio
+async def test_reasoning_alias_is_preserved_in_sync_and_stream_responses():
+    sync_response = openai_to_anthropic(
+        {
+            "choices": [
+                {
+                    "message": {"reasoning": "deliberate first", "content": "42"},
+                    "finish_reason": "stop",
+                }
+            ],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 5},
+        },
+        "virtual-model",
+        include_thinking=True,
+    )
+    parsed_sync = Message(**sync_response)
+    assert [block.type for block in parsed_sync.content] == ["thinking", "text"]
+    assert parsed_sync.content[0].thinking == "deliberate first"
+    assert parsed_sync.content[0].signature.startswith("xinference_v1:")
+    assert parsed_sync.content[1].text == "42"
+
+    stream_payloads = await _collect_stream(
+        [
+            {"choices": [{"delta": {"reasoning": "step 1"}, "finish_reason": None}]},
+            {"choices": [{"delta": {"content": "answer"}, "finish_reason": "stop"}]},
+        ],
+        "req_reasoning_alias",
+        include_thinking=True,
+    )
+    _assert_sequential_blocks(stream_payloads)
+    parsed_stream = _parse_sdk_stream(stream_payloads)
+    assert [block.type for block in parsed_stream.content] == ["thinking", "text"]
+    assert parsed_stream.content[0].thinking == "step 1"
+    assert parsed_stream.content[0].signature.startswith("xinference_v1:")
+    assert parsed_stream.content[1].text == "answer"
+
+
+@pytest.mark.asyncio
+async def test_stream_preserves_usage_across_null_fields_and_dict_tool_arguments():
+    async def source():
+        yield {
+            "usage": {
+                "prompt_tokens": 120,
+                "prompt_tokens_details": {"cached_tokens": 80},
+                "cache_creation_input_tokens": 10,
+            },
+            "choices": [],
+        }
+        yield {
+            "choices": [
+                {
+                    "delta": {
+                        "tool_calls": [
+                            {
+                                "index": 0,
+                                "id": "call_dict_1",
+                                "function": {
+                                    "name": "get_weather",
+                                    "arguments": {"city": "Paris", "metric": True},
+                                },
+                            }
+                        ]
+                    },
+                    "finish_reason": "tool_calls",
+                }
+            ],
+            "usage": {
+                "prompt_tokens": None,
+                "prompt_tokens_details": None,
+                "cache_creation_input_tokens": None,
+                "completion_tokens": 9,
+            },
+        }
+
+    payloads = [
+        json.loads(event["data"])
+        async for event in anthropic_stream_events(
+            source(), "model", "req_partial_usage", input_tokens=25
+        )
+    ]
+    _assert_sequential_blocks(payloads)
+    message = _parse_sdk_stream(payloads)
+    assert message.stop_reason == "tool_use"
+    assert [(b.id, b.name, b.input) for b in message.content] == [
+        ("call_dict_1", "get_weather", {"city": "Paris", "metric": True})
+    ]
+    assert message.usage.input_tokens == 30
+    assert message.usage.cache_read_input_tokens == 80
+    assert message.usage.cache_creation_input_tokens == 10
+    assert message.usage.output_tokens == 9
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "argument_sequence,expected_input",
+    [
+        ([{}, '{"city":', '"Paris"}'], {"city": "Paris"}),
+        ([{}], {}),
+        ([{"city": "Paris", "metric": True}], {"city": "Paris", "metric": True}),
+    ],
+)
+async def test_stream_tool_arguments_handle_empty_dict_placeholder_and_dicts(
+    argument_sequence, expected_input
+):
+    chunks = []
+    for idx, arguments in enumerate(argument_sequence):
+        is_first = idx == 0
+        is_last = idx == len(argument_sequence) - 1
+        function_delta = {"arguments": arguments}
+        if is_first:
+            function_delta["name"] = "get_weather"
+        chunks.append(
+            _tool_chunk(
+                [{"index": 0, "id": "call_dict_seq", "function": function_delta}],
+                finish_reason="tool_calls" if is_last else None,
+            )
+        )
+
+    payloads = await _collect_stream(chunks, "req_dict_seq")
+    _assert_sequential_blocks(payloads)
+    message = _parse_sdk_stream(payloads)
+    assert message.stop_reason == "tool_use"
+    assert [(b.id, b.name, b.input) for b in message.content] == [
+        ("call_dict_seq", "get_weather", expected_input)
+    ]

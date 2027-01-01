@@ -29,6 +29,7 @@ from ..constants import (
     XINFERENCE_HTTP_TIMEOUT_KEEP_ALIVE,
 )
 from .http_protocol import create_hardened_http_protocol
+from .large_prefill import XL_PREFILL_FIELDS
 
 logger = logging.getLogger(__name__)
 
@@ -108,7 +109,37 @@ vllm_kv_cache_usage_ratio = Gauge(
     "xinference:vllm_kv_cache_usage_ratio",
     "Fraction of the vLLM KV cache in use, per engine core (0..1).",
 )
+PREFILL_GAUGES = {
+    field: Gauge(f"xinference:vllm_{field}", description)
+    for field, description in {
+        **{
+            f"xl_prefill_{field}": help_text
+            for field, help_text in XL_PREFILL_FIELDS.items()
+        },
+        "pending_prefill_tokens": "Estimated uncached input tokens queued or awaiting first output.",
+        "active_long_prefill_tokens": "Estimated cold tokens admitted before first output.",
+        "prefill_budget_tokens": "Current long prefill budget, -1 when unrestricted.",
+        "prefill_budget_backlog_cuts": "Budget reductions due to engine backlog since replica start.",
+        "prefill_budget_kv_cuts": "Budget reductions due to high KV use since replica start.",
+        "prefill_budget_short_cuts": "Budget reductions for short prompts since replica start.",
+        "prefill_budget_recoveries": "Budget recovery steps since replica start, excluding idle resets.",
+        "prefill_budget_fast_recoveries": "Recovery steps above one long threshold since replica start.",
+        "long_prefill_admissions": "Admitted large prefills since replica start.",
+        "long_prefill_admission_wait_seconds": "Cumulative admission delay for admitted large prefills.",
+        "long_prefill_queue_timeouts": "Requests that timed out waiting for long prefill admission since replica start.",
+        "long_prefill_reclassified_short": "Admitted long prefills where reported cache hits reduced uncached input below the threshold since replica start.",
+        "long_prefill_engine_queue_samples": "Admitted large prefills with native queue timing since replica start (zero when unavailable).",
+        "long_prefill_engine_queue_seconds": "Cumulative native queue delay for sampled large prefills (zero when unavailable).",
+        "active_long_prefills": "Admitted large uncached prefills awaiting first token.",
+        "waiting_long_prefills": "Large uncached prefills waiting for admission.",
+        "oldest_prefill_wait_seconds": "Age of the oldest prompt awaiting admission.",
+        "prefill_tokens_per_second": "Uncached prompt tokens reaching first output per second over 30s.",
+        "short_prompt_ttft_seconds": "Seconds from the last small uncached prefill submission to first token, including queue time.",
+        "long_prompt_ttft_seconds": "Seconds from the last large uncached prefill submission to first token, including queue time.",
+    }.items()
+}
 _VLLM_SCHEDULER_GAUGES = {
+    **PREFILL_GAUGES,
     "waiting": vllm_num_requests_waiting,
     "skipped_waiting": vllm_num_requests_skipped_waiting,
     "running": vllm_num_requests_running,
@@ -181,6 +212,12 @@ model_gpu_memory_used_bytes = Gauge(
 model_unexpected_termination = Gauge(
     "xinference:model_unexpected_termination",
     "Replica currently down due to worker failure (value=1). Cleared on redeploy.",
+)
+xl_prefill_routing_events = Gauge(
+    "xinference:xl_prefill_routing_events",
+    "Cumulative XL prefill probes and initial routing decisions since model "
+    "registration. Probe errors include unavailable or disabled peers. "
+    "Redirect decisions can precede a failed reservation.",
 )
 
 # Token Router Monitoring V2.1 control-plane metrics.  These are snapshots
@@ -360,6 +397,23 @@ config_info_gauge = Gauge(
 )
 
 # ===========================================================================
+# Supervisor-side routed chat metrics
+# ===========================================================================
+routed_chat_requests_total = Counter(
+    "xinference:routed_chat_requests_total",
+    "Routed chat requests by strategy, selected target type, streaming mode and outcome.",
+)
+routed_chat_fallbacks_total = Counter(
+    "xinference:routed_chat_fallbacks_total",
+    "Transitions to another eligible chat target by strategy and reason.",
+)
+routed_chat_duration_seconds = Histogram(
+    "xinference:routed_chat_duration_seconds",
+    "Routed chat duration including selection and stream generation.",
+    buckets=(0.01, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 120, 300, float("inf")),
+)
+
+# ===========================================================================
 # Supervisor-side API Key audit metrics
 # ===========================================================================
 api_key_requests_total = Counter(
@@ -392,6 +446,9 @@ banned_keys_total = Gauge(
 # Supervisor-only metric names — removed from Worker Registry at startup
 # ---------------------------------------------------------------------------
 _SUPERVISOR_ONLY_METRICS = {
+    "xinference:routed_chat_requests_total",
+    "xinference:routed_chat_fallbacks_total",
+    "xinference:routed_chat_duration_seconds",
     "xinference:supervisor_uptime_seconds",
     "xinference:workers_total",
     "xinference:models_loaded_total",
@@ -406,6 +463,7 @@ _SUPERVISOR_ONLY_METRICS = {
     "xinference:model_gpu_binding",
     "xinference:model_gpu_memory_used_bytes",
     "xinference:model_unexpected_termination",
+    "xinference:xl_prefill_routing_events",
     "xinference:api_key_requests_total",
     "xinference:api_key_request_duration_seconds",
     "xinference:api_keys_active_total",
@@ -459,6 +517,7 @@ _SUPERVISOR_ONLY_METRICS = {
 # Worker-only metric names — removed from Supervisor Registry at startup
 # ---------------------------------------------------------------------------
 _WORKER_ONLY_METRICS = {
+    *(f"xinference:vllm_{field}" for field in PREFILL_GAUGES),
     "xinference:generate_tokens_total",
     "xinference:input_tokens_total_counter",
     "xinference:output_tokens_total_counter",
@@ -508,11 +567,14 @@ def set_vllm_scheduler_gauges(labels: Dict[str, str], values: Dict[str, Any]) ->
             collector.set(labels, value)
 
 
-def clear_vllm_scheduler_gauges(
-    model_uid: str, replica_index: int, worker_address: str
+def _drop_replica_series(
+    collectors: Iterable[Gauge],
+    model_uid: str,
+    replica_index: int,
+    worker_address: str,
 ) -> None:
     replica_label = str(replica_index)
-    for collector in _VLLM_SCHEDULER_GAUGES.values():
+    for collector in collectors:
         for labels, _ in collector.get_all():
             if (
                 labels.get("model_uid") == model_uid
@@ -520,6 +582,26 @@ def clear_vllm_scheduler_gauges(
                 and labels.get("worker_address") == worker_address
             ):
                 _drop_series(collector, labels)
+
+
+def clear_vllm_scheduler_gauges(
+    model_uid: str, replica_index: int, worker_address: str
+) -> None:
+    _drop_replica_series(
+        _VLLM_SCHEDULER_GAUGES.values(), model_uid, replica_index, worker_address
+    )
+
+
+def clear_replica_request_gauges(
+    model_uid: str, replica_index: int, worker_address: str
+) -> None:
+    """Drop the request gauges of a replica that has left this worker."""
+    _drop_replica_series(
+        (model_serve_count, model_request_limit_gauge),
+        model_uid,
+        replica_index,
+        worker_address,
+    )
 
 
 def _sync_gauge_series(
@@ -686,6 +768,7 @@ def update_cluster_metrics(
     cur_model_labels: set = set()
 
     model_replica_dist = cluster_data.get("model_replica_distribution", {})
+    xl_events = []
 
     for model_uid, info in models_data.items():
         model_type = info.get("model_type", "unknown")
@@ -693,6 +776,25 @@ def update_cluster_metrics(
         type_counts[model_type] += 1
 
         dist = model_replica_dist.get(model_uid)
+        if (
+            dist
+            and "xl_prefill_events" in dist
+            and str(model_type).lower() == "llm"
+            and str(info.get("model_engine")).lower() == "vllm"
+        ):
+            # Publish a zero baseline before the first XL request.
+            for event in (
+                "initial_redirect",
+                "probe_error",
+                "probe_full",
+                "probe_available",
+            ):
+                labels = {
+                    "model_uid": model_uid,
+                    "model_name": model_name,
+                    "event": event,
+                }
+                xl_events.append((labels, dist["xl_prefill_events"].get(event, 0)))
         if dist and dist.get("worker_distribution"):
             replica_total = str(dist["replica_total"])
             for w_addr, w_count in dist["worker_distribution"].items():
@@ -735,6 +837,8 @@ def update_cluster_metrics(
             )
             cur_model_labels.add(label_key)
             model_info_gauge.set(m_labels, 1)
+
+    _sync_gauge_series(xl_prefill_routing_events, xl_events)
 
     # Clear stale model labels
     for stale in _prev_model_labels - cur_model_labels:
@@ -1281,12 +1385,15 @@ def update_security_gauges(auth_service) -> None:
             if not k.get("enabled", 1):
                 continue
             expires_at = k.get("expires_at")
-            if expires_at:
+            if expires_at is not None:
                 try:
                     if parse_expires_at(expires_at) < now:
                         expired += 1
                         continue
                 except ValueError:
+                    # Invalid expiry: the key is treated as expired
+                    # (see ApiKeyCache._build_entry), so count it that way.
+                    expired += 1
                     continue
             active += 1
         api_keys_active_total.set({}, active)

@@ -67,6 +67,20 @@ msgstr "初始化一个大语言模型并且与之对话："
 msgid "Xinference Client"
 msgstr "Xinference 客户端"
 
+#: ../../source/user_guide/client_api.rst:81
+msgid ""
+"On HTTP failures, synchronous and asynchronous ``chat`` (before streaming "
+"begins), ``list_models``, ``get_model``, and ``describe_model`` raise "
+"``xinference.client.restful.XinferenceAPIError``, a ``RuntimeError`` "
+"subclass. Read ``status_code``, ``code``, and "
+"``headers.get(\"Retry-After\")`` to handle throttling."
+msgstr ""
+"HTTP 请求失败时，同步和异步 ``chat`` 调用（流式传输开始前）、"
+"``list_models``、``get_model`` 和 ``describe_model`` 会抛出 "
+"``xinference.client.restful.XinferenceAPIError``，它是 ``RuntimeError`` "
+"的子类。读取 ``status_code``、``code`` 和 "
+"``headers.get(\"Retry-After\")`` 以处理限流。"
+
 #: ../../source/user_guide/client_api.rst:65
 #: ../../source/user_guide/client_api.rst:215
 #: ../../source/user_guide/client_api.rst:278
@@ -299,20 +313,22 @@ msgstr ""
 msgid "Set ``routing_key`` in ``extra_body`` with the OpenAI client or in ``generate_config`` with the Xinference client. The response from ``GET /v1/models/{model_uid}`` includes ``supports_chat_session_affinity: true`` for models that support this feature."
 msgstr "使用 OpenAI 客户端时，在 ``extra_body`` 中设置 ``routing_key``。使用 Xinference 客户端时，在 ``generate_config`` 中设置。对于支持此功能的模型，``GET /v1/models/{model_uid}`` 的响应包含 ``supports_chat_session_affinity: true``。"
 
-#: user_guide/client_api.rst:160
+#: user_guide/client_api.rst:162
 msgid ""
-"With multiple Xavier replicas, one later request sharing a long prefix can "
-"follow an active request to the same replica if it has capacity. This "
-"applies to requests without a key and to new ``routing_key`` sessions. "
-"Existing sessions keep their affinity. The routing hint becomes eligible 50 "
-"ms after reservation and expires after 1 second, including queue and prefill"
-" time. Requests never wait for the earlier response. The engine verifies "
-"which tokens it can reuse. Single replicas and separate prefill and decode "
-"deployments keep their usual behavior."
+"With multiple Xavier replicas, requests without a key and new "
+"``routing_key`` sessions can share load probes. During a burst, Xinference "
+"can keep different long prefixes on the replicas already processing them "
+"when this preserves the allocation across similarly loaded replicas. For an "
+"isolated arrival, one request can follow a producer from 50 ms to 1 second "
+"after reservation, subject to capacity. Existing sessions keep their "
+"affinity. Requests never wait for another response. The engine verifies "
+"token reuse. Single replicas and separate prefill and decode deployments "
+"keep their usual behavior."
 msgstr ""
-"部署多个 Xavier 副本时，如果某个副本还有容量，后续一个与在途请求共享长前缀的请求可以优先使用该副本。这适用于未携带路由键的请求和使用新 "
-"``routing_key`` 的会话。已有会话保留原有亲和性。路由提示从预约成功起满 50 毫秒后可用，满 1 "
-"秒即失效，排队和预填充时间都计入这一秒。后续请求无需等待前一个响应。引擎会检查哪些 token 可以复用。单副本和预填充与解码分离部署保持原有行为。"
+"部署多个 Xavier 副本时，不带路由键的请求和新的 ``routing_key`` "
+"会话可以共享负载查询。并发请求集中到达时，如果副本负载接近且能保持各副本的分配数量，Xinference "
+"可将不同的长前缀分别交给正在处理它们的副本。对于单独到达的请求，副本容量允许时，每个在途请求可在预留后的 50 毫秒至 1 "
+"秒内接收一个跟随请求。已有会话保留亲和性。请求无需等待其他请求返回。引擎负责验证哪些 token 可以复用。单副本及预填充与解码分离部署的行为不变。"
 
 #: ../../source/user_guide/client_api.rst:112
 msgid ""
@@ -385,6 +401,22 @@ msgstr ""
 "单个 vLLM 副本可使用 ``enable_xavier=True`` 和 ``xavier_gpu_cache_bytes=0`` "
 "为驻留前缀启用生命周期提示。普通模型要求 vLLM >= ``0.34.0``，循环混合模型要求 vLLM >= ``0.32.0``。这些路径使用 "
 "TP>1 或 PP>1 时要求 vLLM >= ``0.34.0``。"
+
+#: user_guide/client_api.rst:142
+msgid ""
+"On a ``waiting`` update, omit ``expected_wait_ms`` or send ``null`` to keep "
+"the usual preference throughout the wait. Chat requests ignore this field. "
+"With an estimate (an integer from 0 to 299000 ms), the preference starts 500"
+" ms before the expected return and ends 1 second after it, even if the tool "
+"takes longer. Increase the revision to change the estimate. vLLM refreshes "
+"on request admission and can miss this window. Only single-pool LMCache "
+"stores that retain prefetched pages can prefetch on a timer. Busy stores "
+"skip the attempt without retrying."
+msgstr ""
+"更新 ``waiting`` 状态时，省略 ``expected_wait_ms`` 或传入 ``null`` "
+"即可在整个等待期间沿用原有的优先保留策略。聊天请求忽略该字段。如果指定预计等待时间（0 到 299000 毫秒的整数），仅在预计返回前 500 "
+"毫秒到预计返回后 1 秒内优先保留前缀，即使工具尚未返回也不会延长。修改预估值需提高版本号。vLLM "
+"在接纳请求时刷新优先级，可能错过这个时间窗口。只有能保留预取页的单池 LMCache 存储才支持定时预取。存储繁忙时会跳过此次预取，不再重试。"
 
 #: ../../source/user_guide/client_api.rst:107
 msgid ""
@@ -513,3 +545,11 @@ msgstr "内联 PDF 附件"
 
 msgid "For vision-capable models, Chat Completions accepts Base64 PDF data in a user message's ``file.file_data``. Xinference renders up to 20 PDF pages per request as images, subject to the model's image limits. Install ``xinference[image]`` to enable PDF rendering."
 msgstr "对于支持视觉输入的模型，Chat Completions 接受用户消息中 ``file.file_data`` 字段里的 Base64 PDF 数据。Xinference 每个请求最多将 20 页 PDF 渲染为图片，同时遵循模型的图片输入限制。安装 ``xinference[image]`` 即可启用 PDF 渲染。"
+
+#: user_guide/client_api.rst:37
+msgid "For image and video generation, use a positive integer for ``n`` (default ``1``). For speech synthesis, use a finite positive number for ``speed`` (default ``1.0``). Zero and negative values return HTTP 400."
+msgstr "生成图片和视频时，``n`` 必须是正整数，默认值为 ``1``。合成语音时，``speed`` 必须是有限正数，默认值为 ``1.0``。传入零或负数会返回 HTTP 400。"
+
+#: user_guide/client_api.rst:146
+msgid "For a measured return window, send ``wait_window_ms`` with ``expected_wait_ms`` on a ``waiting`` update. The two integer offsets from now (0 to 300000 ms) must bracket the estimate. They override the fixed retention window. The end must be later than the start. LMCache schedules prefetch for the start and skips it if the worker wakes after the window closes."
+msgstr "如有实测的返回时间范围，请在 ``waiting`` 更新中同时发送 ``wait_window_ms`` 和 ``expected_wait_ms``。前者包含两个相对当前时间的整数偏移量（0 至 300000 毫秒），预估值必须在此范围内。该范围会覆盖固定的缓存保留时间窗。结束时间必须晚于开始时间。LMCache 计划在时间窗开始时预取。如果工作线程在时间窗结束后才唤醒，则跳过本次预取。"

@@ -46,6 +46,11 @@ from ..ocr_family import OCR_ENGINES, generate_engine_config_by_model_name
         ),
         (
             {"transformers": [], "llama.cpp": []},
+            {"model_format": "GGUFv2"},
+            "llama.cpp",
+        ),
+        (
+            {"transformers": [], "llama.cpp": []},
             {"gguf_quantization": "Q4_K_M"},
             "llama.cpp",
         ),
@@ -124,3 +129,35 @@ def test_builtin_ocr_default_engine_matches_created_model(monkeypatch, tmp_path)
                 launches_with_guarded_packages += 1
 
     assert launches_with_guarded_packages > 0
+
+
+def test_ocr_gguf_model_format_is_case_insensitive(monkeypatch, tmp_path):
+    families = _builtin_ocr_families()
+    register_builtin_ocr_engines()
+    engines = {}
+    for specs in families.values():
+        for spec in specs:
+            generate_engine_config_by_model_name(spec, engines)
+    gguf_names = sorted(
+        name
+        for name, specs in families.items()
+        if any(getattr(spec, "model_format", None) == "ggufv2" for spec in specs)
+    )
+    assert gguf_names
+    name = gguf_names[0]
+    monkeypatch.setitem(BUILTIN_IMAGE_MODELS, name, families[name])
+    monkeypatch.setitem(OCR_ENGINES, name, engines[name])
+
+    # The family lookup already ignores the case of model_format; the
+    # llama.cpp default has to follow it.
+    model = create_image_model_instance(
+        f"{name}-test",
+        name,
+        download_hub="huggingface",
+        model_path=str(tmp_path),
+        model_format="GGUFv2",
+        enable_virtual_env=False,
+        _xinference_skip_runtime_preflight=True,
+    )
+    assert model.model_family.model_format == "ggufv2"
+    assert model.model_family.model_engine == "llama.cpp"

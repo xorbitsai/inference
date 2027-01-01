@@ -42,7 +42,9 @@ def nemotron_vllm_min_version(model_name: str) -> str:
 
 def validate_nemotron_rerank_options(max_chunks_per_doc: Optional[int]) -> None:
     if max_chunks_per_doc is not None:
-        raise ValueError("rerank hasn't support `max_chunks_per_doc` parameter.")
+        raise InvalidModelRequestError(
+            "rerank hasn't support `max_chunks_per_doc` parameter."
+        )
 
 
 def check_nemotron_dependencies(

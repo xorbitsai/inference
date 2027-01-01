@@ -1,7 +1,10 @@
 export const XINFERENCE_DOCS_URL = 'https://inference.readthedocs.io';
 export const XINFERENCE_BASE_URL = 'https://xinference.co';
+const XINFERENCE_CLOUD_ORIGIN = 'https://cloud.xinference.co';
+export const XINFERENCE_MODEL_API_BASE_URL = `${XINFERENCE_CLOUD_ORIGIN}/v1`;
 // Use Cloud's English fallback until matching localized routes are available.
-export const XINFERENCE_MODEL_API_URL = 'https://cloud.xinference.co/en/hosted-models';
+export const XINFERENCE_MODEL_API_URL = `${XINFERENCE_CLOUD_ORIGIN}/en/hosted-models`;
+export const XINFERENCE_CLOUD_KEYS_URL = `${XINFERENCE_CLOUD_ORIGIN}/en/api-keys`;
 export const XINFERENCE_CN_URL = 'https://xinference.cn';
 export const XINFERENCE_GITHUB = 'https://github.com/xorbitsai';
 export const XAGENT_BASE_URL = 'https://xagent.co';
@@ -59,6 +62,7 @@ export enum ModelAbility {
   Audio = 'audio',
   Video = 'video',
   Omni = 'omni',
+  FullDuplex = 'full_duplex',
   Hybrid = 'hybrid',
   Embed = 'embed',
   Rerank = 'rerank',

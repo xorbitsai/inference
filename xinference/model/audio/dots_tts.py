@@ -35,7 +35,7 @@ def is_dots_tts_python_supported(
     python_executable: Optional[str] = None,
 ) -> bool:
     version = get_model_python_version(python_executable, model_name="dots.tts.edit")
-    return (3, 10) <= version < (3, 13)
+    return (3, 11) <= version < (3, 13)
 
 
 def _load_dots_tts_runtime():
@@ -45,6 +45,8 @@ def _load_dots_tts_runtime():
 
 
 class DotsTTSEditModel:
+    PYTHON_VERSION_ERROR = "dots.tts.edit requires Python 3.11 or 3.12."
+
     def __init__(
         self,
         model_uid: str,
@@ -69,7 +71,7 @@ class DotsTTSEditModel:
 
     def load(self) -> None:
         if not is_dots_tts_python_supported():
-            raise RuntimeError("dots.tts.edit requires Python 3.10 through 3.12.")
+            raise RuntimeError(self.PYTHON_VERSION_ERROR)
 
         import torch
 

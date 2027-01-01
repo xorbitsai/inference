@@ -26,24 +26,48 @@
     ],
     "model_format": "pytorch",
     "updated_at": 1796601600,
-    "engine": "transformers",
-    "model_src": {
-      "huggingface": {
-        "model_id": "CohereLabs/cohere-transcribe-2.0-nano",
-        "model_revision": "main"
+    "model_specs": [
+      {
+        "engine": "transformers",
+        "model_src": {
+          "huggingface": {
+            "model_id": "CohereLabs/cohere-transcribe-2.0-nano",
+            "model_revision": "main"
+          },
+          "modelscope": {
+            "model_id": "CohereLabs/cohere-transcribe-2.0-nano",
+            "model_revision": "master"
+          }
+        },
+        "virtualenv": {
+          "packages": [
+            "transformers>=5.27.0,<6 ; #engine# == \"transformers\"",
+            "#system_torch# ; #engine# == \"transformers\"",
+            "#system_torchaudio# ; #engine# == \"transformers\"",
+            "#system_numpy# ; #engine# == \"transformers\""
+          ]
+        }
       },
-      "modelscope": {
-        "model_id": "CohereLabs/cohere-transcribe-2.0-nano",
-        "model_revision": "master"
+      {
+        "engine": "vLLM",
+        "model_src": {
+          "huggingface": {
+            "model_id": "CohereLabs/cohere-transcribe-2.0-nano-vllm",
+            "model_revision": "main"
+          },
+          "modelscope": {
+            "model_id": "CohereLabs/cohere-transcribe-2.0-nano-vllm",
+            "model_revision": "master"
+          }
+        },
+        "cache_name": "cohere-transcribe-2.0-nano-vllm",
+        "virtualenv": {
+          "packages": [
+            "vllm[audio]==0.36.0 ; #engine# == \"vLLM\"",
+            "transformers>=5.27.0,<5.28 ; #engine# == \"vLLM\""
+          ]
+        }
       }
-    },
-    "virtualenv": {
-      "packages": [
-        "transformers>=5.27.0,<6 ; #engine# == \"transformers\"",
-        "#system_torch# ; #engine# == \"transformers\"",
-        "#system_torchaudio# ; #engine# == \"transformers\"",
-        "#system_numpy# ; #engine# == \"transformers\""
-      ]
-    }
+    ]
   }
 ]

@@ -105,8 +105,32 @@ def test_model_creation_for_all_native_engines(
             {"mem_fraction_static": 0.91},
             "SGLang mem_fraction_static must be between 0 and 1.",
         ),
+        (
+            "transformers",
+            {"batch_size": 0},
+            {"batch_size": 2, "batch_interval": 0.01},
+            "Decision batch_size must be a positive integer.",
+        ),
+        (
+            "transformers",
+            {"batch_size": 2.5},
+            {"batch_size": 2, "batch_interval": 0.01},
+            "Decision batch_size must be a positive integer.",
+        ),
+        (
+            "transformers",
+            {"batch_interval": -1},
+            {"batch_size": 2, "batch_interval": 0.01},
+            "Decision batch_interval must be finite and nonnegative.",
+        ),
     ],
-    ids=["max-model-len", "sglang-memory-fraction"],
+    ids=[
+        "max-model-len",
+        "sglang-memory-fraction",
+        "batch-size-zero",
+        "batch-size-float",
+        "batch-interval-negative",
+    ],
 )
 def test_decision_launch_validates_options_before_caching(
     tmp_path, monkeypatch, engine, invalid, valid, error
@@ -151,6 +175,81 @@ def test_decision_launch_validates_options_before_caching(
         assert response.status_code == 400, response.text
         assert response.json() == {"detail": error}
         cache.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "options, error",
+    [
+        pytest.param({"batch_size": 0}, "batch_size", id="size-zero"),
+        pytest.param(
+            {"batch_interval": float("nan")}, "batch_interval", id="interval-nan"
+        ),
+    ],
+)
+def test_d3_launch_validates_batch_options_before_caching(
+    tmp_path, monkeypatch, options, error
+):
+    cache = Mock(return_value=str(tmp_path))
+    monkeypatch.setattr(core.CacheManager, "cache", cache)
+
+    with pytest.raises(ValueError, match=error):
+        create_model_instance(
+            "replica", "decision", "d3-edge", "Transformers", **options
+        )
+
+    cache.assert_not_called()
+
+
+@pytest.mark.parametrize("name", ["clef-flash", "d3-edge"])
+@pytest.mark.parametrize(
+    "options, expected",
+    [
+        pytest.param({}, (1, 0.25), id="omitted"),
+        pytest.param(
+            {"batch_size": None, "batch_interval": 0}, (1, 0.0), id="zero-interval"
+        ),
+        pytest.param(
+            {"batch_size": "2", "batch_interval": "0.01"}, (2, 0.01), id="strings"
+        ),
+    ],
+)
+def test_cached_decision_batch_options(tmp_path, monkeypatch, name, options, expected):
+    cache = Mock(return_value=str(tmp_path))
+    monkeypatch.setattr(core.CacheManager, "cache", cache)
+    monkeypatch.setattr(runtime.BatchMixin, "batch_size", 8)
+    monkeypatch.setattr(runtime.BatchMixin, "batch_interval", 0.125)
+
+    model = create_model_instance(
+        "replica", "decision", name, "Transformers", **options
+    )
+
+    cache.assert_called_once()
+    # Simulate a model subprocess with different XINFERENCE_BATCH_* settings.
+    monkeypatch.setattr(runtime.BatchMixin, "batch_size", 1)
+    monkeypatch.setattr(runtime.BatchMixin, "batch_interval", 0.25)
+    assert (model.batch_size, model.batch_interval) == expected
+
+
+@pytest.mark.parametrize(
+    "name, engine, kind",
+    [
+        ("clef-omni", "Transformers", TransformersDecisionModel),
+        ("clef-flash", "vLLM", HTTPDecisionModel),
+        ("clef-flash", "llama.cpp", GGUFDecisionModel),
+    ],
+)
+def test_non_batched_decision_launch_ignores_batch_options(
+    tmp_path, monkeypatch, name, engine, kind
+):
+    cache = Mock(return_value=str(tmp_path))
+    monkeypatch.setattr(core.CacheManager, "cache", cache)
+
+    model = create_model_instance(
+        "replica", "decision", name, engine, batch_size=0, batch_interval=-1
+    )
+
+    cache.assert_called_once()
+    assert type(model) is kind
 
 
 @pytest.fixture
@@ -1309,3 +1408,71 @@ async def test_systemone_disconnect_aborts_and_keeps_fixed_replica_busy(
 
     assert response.status_code == 499
     assert json.loads(await actor.decide(next_request)) == {"answers": {}}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("model_type", ["decision", "LLM"])
+async def test_systemone_routes_around_loading_replica_and_returns_503_when_draining(
+    model_type,
+):
+    import itertools
+    from types import SimpleNamespace
+
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+
+    from xinference.api import restful_api
+    from xinference.core.exceptions import ModelNotReadyError
+    from xinference.core.supervisor import ReplicaInfo, SupervisorActor
+    from xinference.core.utils import build_replica_model_uid
+
+    replica_1_uid = build_replica_model_uid(REQUEST["model"], 1)
+    ready_model = SimpleNamespace(
+        uid=replica_1_uid.encode(),
+        decide=AsyncMock(return_value=b'{"answers": {"route": {"choice": "billing"}}}'),
+        decision=AsyncMock(
+            return_value=b'{"answers": {"route": {"choice": "billing"}}}'
+        ),
+        abort_request=AsyncMock(return_value="NO_OP"),
+    )
+    worker_1 = SimpleNamespace(
+        get_model=AsyncMock(return_value=ready_model),
+        describe_model=AsyncMock(
+            return_value={"model_type": model_type, "model_name": REQUEST["model"]}
+        ),
+    )
+    supervisor = SupervisorActor()
+    info = ReplicaInfo(replica=2, scheduler=itertools.cycle([0, 1]))
+    info.active_replica_ids = [0, 1]
+    supervisor._model_uid_to_replica_info = {REQUEST["model"]: info}
+    supervisor._replica_model_uid_to_worker = {replica_1_uid: worker_1}
+    supervisor._replica_instances = {(REQUEST["model"], 0): 1, (REQUEST["model"], 1): 2}
+
+    assert (await supervisor.describe_model(REQUEST["model"]))[
+        "model_type"
+    ] == model_type
+
+    api = object.__new__(restful_api.RESTfulAPI)
+    api._set_trace_model = Mock()
+    api._set_trace_model_type = Mock()
+    api._check_model_access = Mock()
+    api._apply_cache_salt = Mock()
+    api._report_error_event = AsyncMock()
+    api._get_supervisor_ref = AsyncMock(return_value=supervisor)
+
+    app = FastAPI()
+    app.post("/v1/systemone")(api.create_systemone)
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        reply = await client.post("/v1/systemone", json=REQUEST)
+        assert reply.status_code == 200
+        assert reply.json() == {"answers": {"route": {"choice": "billing"}}}
+        worker_1.get_model.assert_awaited()
+        worker_1.describe_model.assert_awaited_with(model_uid=replica_1_uid)
+
+        method = ready_model.decision if model_type == "LLM" else ready_model.decide
+        method.side_effect = ModelNotReadyError("Model replica is draining")
+        draining_reply = await client.post("/v1/systemone", json=REQUEST)
+        assert draining_reply.status_code == 503
+        assert draining_reply.headers["Retry-After"] == "30"

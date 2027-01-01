@@ -14,15 +14,43 @@
 
 import base64
 import logging
+import math
 from io import BytesIO
 from typing import TYPE_CHECKING, Optional
 
+from ...core.exceptions import InvalidModelRequestError
 from ..utils import resolve_media_seed, set_all_random_seed
 
 if TYPE_CHECKING:
     from .core import AudioModelFamilyV2
 
 logger = logging.getLogger(__name__)
+
+
+# ChatTTS only has the pace tokens [speed_0] .. [speed_9]; 5 is its default.
+_DEFAULT_SPEED_LEVEL = 5
+_MAX_SPEED_LEVEL = 9
+
+
+def _speed_prompt(speed) -> str:
+    """Map an OpenAI-style speed onto a ChatTTS pace token.
+
+    A level above 9 is not a token, so the prompt would be read as plain
+    text; a non-positive or non-finite speed has no pace at all.
+    """
+    if (
+        isinstance(speed, bool)
+        or not isinstance(speed, (int, float))
+        or not math.isfinite(speed)
+        or speed <= 0
+    ):
+        raise InvalidModelRequestError(
+            f"speed must be a positive number, got {speed!r}"
+        )
+    # Cap before multiplying: a huge finite speed overflows to inf in int().
+    if speed >= _MAX_SPEED_LEVEL / _DEFAULT_SPEED_LEVEL:
+        return f"[speed_{_MAX_SPEED_LEVEL}]"
+    return f"[speed_{int(_DEFAULT_SPEED_LEVEL * speed)}]"
 
 
 def _voice_seed(voice: str) -> int:
@@ -76,13 +104,18 @@ class ChatTTSModel:
         stream: bool = False,
         **kwargs,
     ):
+        speed_prompt = _speed_prompt(speed)
+
         import ChatTTS
         import numpy as np
         import torch
 
         from .utils import audio_stream_generator, audio_to_bytes
 
-        requested_seed = resolve_media_seed(kwargs.pop("seed", None))
+        try:
+            requested_seed = resolve_media_seed(kwargs.pop("seed", None))
+        except ValueError as exc:
+            raise InvalidModelRequestError(str(exc)) from exc
         rnd_spk_emb = None
 
         if len(voice) > 400:
@@ -91,7 +124,14 @@ class ChatTTSModel:
                 b = base64.b64decode(voice)
                 bio = BytesIO(b)
                 tensor = torch.load(bio, map_location="cpu", weights_only=True)
-                rnd_spk_emb = self._model._encode_spk_emb(tensor)
+                # ChatTTS 0.2 moved the encoder onto the speaker object.
+                encode = getattr(self._model, "_encode_spk_emb", None)
+                if encode is None:
+                    speaker = self._model.speaker
+                    if tensor.numel() != speaker.dim:
+                        raise ValueError("Unexpected ChatTTS speaker embedding size")
+                    encode = speaker._encode
+                rnd_spk_emb = encode(tensor)
                 logger.info("Speech by input speaker")
             except Exception as e:
                 logger.info("Fallback to random speaker due to %s", e)
@@ -110,10 +150,8 @@ class ChatTTSModel:
         if requested_seed is not None:
             set_all_random_seed(requested_seed)
 
-        default = 5
-        infer_speed = int(default * speed)
         params_infer_code = ChatTTS.Chat.InferCodeParams(
-            prompt=f"[speed_{infer_speed}]", spk_emb=rnd_spk_emb
+            prompt=speed_prompt, spk_emb=rnd_spk_emb
         )
 
         assert self._model is not None

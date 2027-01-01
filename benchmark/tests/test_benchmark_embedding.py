@@ -73,7 +73,7 @@ async def test_exact_requests_concurrency_and_connection_reuse(
         # Keep the last request alive after the other workers finish.
         await asyncio.sleep(0.04 if payload["input"] == str(count - 1) else 0.005)
         active -= 1
-        return web.json_response({"data": []})
+        return web.json_response({"data": [{"embedding": [0.5]}]})
 
     async with embedding_server(handle) as url:
         benchmark = runner_class(
@@ -107,7 +107,11 @@ async def test_failures_are_counted_and_excluded_from_throughput(runner_class, c
         if value == "disconnect":
             request.transport.close()
             return web.Response()
-        return web.json_response({"data": []})
+        if value == "model-error":
+            return web.json_response({"error": {"message": "model unavailable"}})
+        if value == "empty":
+            return web.json_response({"data": []})
+        return web.json_response({"data": [{"embedding": [0.5]}]})
 
     async with embedding_server(handle) as url:
         benchmark = runner_class(
@@ -115,25 +119,96 @@ async def test_failures_are_counted_and_excluded_from_throughput(runner_class, c
             "bge-m3",
             [
                 {"sentence": s}
-                for s in ["ok", "http-error", "invalid-json", "disconnect"]
+                for s in [
+                    "ok",
+                    "http-error",
+                    "invalid-json",
+                    "disconnect",
+                    "model-error",
+                    "empty",
+                ]
             ],
             False,
             8,
         )
         await benchmark.run()
-    assert len(benchmark.outputs) == 4
+    assert len(benchmark.outputs) == 6
     assert sum(output.success for output in benchmark.outputs) == 1
+    assert Counter(o.http_status for o in benchmark.outputs) == {200: 4, 503: 1, 0: 1}
+    assert any("model unavailable" in o.error for o in benchmark.outputs)
     assert all(output.error for output in benchmark.outputs if not output.success)
     benchmark.benchmark_time = 2.0
     benchmark.print_stats()
     output = capsys.readouterr().out
     assert "Successful requests: 1" in output
-    assert "Failed requests: 3" in output
+    assert "Failed requests: 5" in output
     assert "Throughput: 0.50 requests/s" in output
-    for result in benchmark.outputs:
-        result.success = False
+
+
+@pytest.mark.asyncio
+async def test_invalid_success_payloads_are_failures(runner_class, capsys):
+    responses = [
+        None,
+        {},
+        {"data": None},
+        {"data": {"embedding": [0.5]}},
+        {"data": [None]},
+        {"data": [{}]},
+        {"data": [{"embedding": None}]},
+        {"data": [{"embedding": []}]},
+        {"data": [{"embedding": ""}]},
+        {"data": [{"embedding": [0.5]}], "error": "overloaded"},
+    ]
+
+    async def handle(request):
+        return web.json_response(responses[int((await request.json())["input"])])
+
+    async with embedding_server(handle) as url:
+        inputs = [{"sentence": str(i)} for i in range(len(responses))]
+        benchmark = runner_class(url, "bge-m3", inputs, False, 3)
+        await benchmark.run()
+
+    assert len(benchmark.outputs) == len(inputs)
+    assert all(
+        not o.success and o.error and o.http_status == 200 for o in benchmark.outputs
+    )
     benchmark.print_stats()
     assert "Throughput: 0.00 requests/s" in capsys.readouterr().out
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "sentence, embeddings, success",
+    [
+        ("text", [[0.1, 0.2]], True),
+        ("text", [{"42": 0.5}], True),
+        ("text", [{}], True),
+        ("text", [[[0.1], [0.2]]], True),
+        ("text", ["AACAPw=="], True),
+        ("text", [["AACAPw==", "AAAAQA=="]], True),
+        ([], [[0.5]], False),
+        ([[]], [[0.5]], True),
+        ([12, 34], [[0.5]], True),
+        ([[12], [34]], [[0.1], [0.2]], True),
+        (["one", "two"], [[0.1], [0.2]], True),
+        (["one", {"text": "two"}], [[0.1], [0.2]], True),
+        (["one", "two"], [[0.1]], False),
+        (["one", "two"], [[0.1], None], False),
+        ("text", [[0.1], [0.2]], False),
+    ],
+)
+async def test_embedding_result_per_input(runner_class, sentence, embeddings, success):
+    async def handle(request):
+        assert (await request.json())["input"] == sentence
+        return web.json_response({"data": [{"embedding": e} for e in embeddings]})
+
+    async with embedding_server(handle) as url:
+        benchmark = runner_class(url, "bge-m3", [{"sentence": sentence}], False, 1)
+        await benchmark.run()
+
+    (result,) = benchmark.outputs
+    assert result.success is success
+    assert bool(result.error) is not success
 
 
 @pytest.mark.asyncio
@@ -144,7 +219,7 @@ async def test_cancellation_closes_session_and_workers(runner_class):
     async def handle(request):
         entered.set()
         await release.wait()
-        return web.json_response({"data": []})
+        return web.json_response({"data": [{"embedding": [0.5]}]})
 
     async def no_warmup():
         pass

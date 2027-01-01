@@ -12,6 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 import asyncio
+import inspect
+import itertools
 import logging
 import os
 import platform
@@ -44,6 +46,10 @@ from .rpc_context import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+class _ExecutionHandleConflictError(RuntimeError):
+    """Internal-only execution-handle conflict; never a public request-id 409."""
 
 
 class AbortRequestMessage(Enum):
@@ -186,12 +192,32 @@ def log_async(
                 for char in str(request_id)[:256]
             )
             request_prefix = f"[request {request_id_text}]"
-            formatted_args = ",".join(map(truncate_log_arg, args))
+            positional_param_names = [
+                name
+                for name, param in sig.parameters.items()
+                if param.kind
+                in (
+                    inspect.Parameter.POSITIONAL_ONLY,
+                    inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                )
+            ]
+            formatted_args = ",".join(
+                truncate_log_arg(arg)
+                for idx, arg in enumerate(args)
+                if idx >= len(positional_param_names)
+                or positional_param_names[idx]
+                not in ("execution_handle", "inference_execution_handle")
+            )
             formatted_kwargs = ",".join(
                 [
                     "%s=%s" % (key, truncate_log_arg(value))
                     for key, value in kwargs.items()
-                    if ignore_kwargs is None or key not in ignore_kwargs
+                    if (ignore_kwargs is None or key not in ignore_kwargs)
+                    and key
+                    not in (
+                        "execution_handle",
+                        "inference_execution_handle",
+                    )
                 ]
             )
             fields = {
@@ -369,6 +395,18 @@ def log_sync(logger, level=logging.DEBUG, log_exception=True):
         return wrapped
 
     return decorator
+
+
+def prefill_routing_enabled(model_engine: Optional[str], policy: Any) -> bool:
+    # CLI launch arguments can still contain a JSON-encoded boolean.
+    return (model_engine or "").lower() in {
+        "vllm",
+        "sglang",
+        "trt-llm",
+        "mlx",
+    } and not (
+        policy is False or (isinstance(policy, str) and policy.strip() == "false")
+    )
 
 
 # Replica suffix must not collide with bare model names that end in
@@ -695,6 +733,10 @@ def build_subpool_envs_for_python(
         "CONDA_DEFAULT_ENV",
     ):
         result[name] = ""
+    # Both the environment probe (-c) and Xoscar (-m) otherwise prepend
+    # the Worker's current directory even with an empty PYTHONPATH. A
+    # source checkout there can shadow the selected environment's wheel.
+    result["PYTHONSAFEPATH"] = "1"
     result["PATH"] = os.pathsep.join(
         [
             os.path.dirname(python_executable),
@@ -1011,6 +1053,53 @@ def assign_replica_gpu(
     return gpu_idx
 
 
+def _check_execution_handle_conflict(
+    actor: Any,
+    request_id: Optional[str],
+    execution_handle: Optional[str],
+) -> None:
+    """Raise when another live owner uses the same internal execution handle."""
+    if not isinstance(execution_handle, str) or not execution_handle:
+        return
+    actor_dict = actor.__dict__
+    for stream_request_id, stream in actor_dict.get("_request_streams", {}).items():
+        if (
+            stream_request_id != request_id
+            and getattr(stream, "execution_handle", None) == execution_handle
+            and not stream.done.is_set()
+        ):
+            raise _ExecutionHandleConflictError("internal execution handle collision")
+    realtime_streams = actor_dict.get("_realtime_file_streams", ())
+    if isinstance(realtime_streams, dict):
+        realtime_streams = realtime_streams.values()
+    for lease in realtime_streams:
+        if (
+            getattr(lease, "request_id", None) != request_id
+            and getattr(lease, "execution_handle", None) == execution_handle
+            and not lease.done.done()
+        ):
+            raise _ExecutionHandleConflictError("internal execution handle collision")
+    bound = actor_dict.get("_execution_handles", {}).get(execution_handle)
+    if bound is not None:
+        bound_request_id, bound_task = bound
+        if bound_request_id != request_id and not bound_task.done():
+            logger.error("internal execution handle collision")
+            raise _ExecutionHandleConflictError("internal execution handle collision")
+    for pending_request in itertools.chain(
+        actor_dict.get("_kv_requests", {}).values(),
+        itertools.chain.from_iterable(
+            generation_leases.values()
+            for generation_leases in actor_dict.get("_kv_forwarded", {}).values()
+        ),
+        actor_dict.get("_kv_stream_leases", {}).values(),
+    ):
+        if (
+            getattr(pending_request, "request_id", None) != request_id
+            and getattr(pending_request, "execution_handle", None) == execution_handle
+        ):
+            raise _ExecutionHandleConflictError("internal execution handle collision")
+
+
 class CancelMixin:
     _CANCEL_TASK_NAME = "abort_block"
 
@@ -1018,13 +1107,17 @@ class CancelMixin:
         self._running_tasks: weakref.WeakValueDictionary[  # type: ignore
             str, asyncio.Task
         ] = weakref.WeakValueDictionary()
+        self._request_handles: dict[str, str] = {}
+        self._execution_handles: dict[str, tuple[str, asyncio.Task]] = {}
 
-    def _add_running_task(self, request_id: Optional[str]):
+    def _add_running_task(
+        self, request_id: Optional[str], execution_handle: Optional[str] = None
+    ) -> Optional[str]:
         """Add current asyncio task to the running task.
         :param request_id: The corresponding request id.
         """
         if request_id is None:
-            return
+            return None
         running_task = self._running_tasks.get(request_id)
         if running_task is not None and not running_task.done():
             if running_task.get_name() == self._CANCEL_TASK_NAME:
@@ -1032,9 +1125,85 @@ class CancelMixin:
                     f"The request has been aborted: {request_id}"
                 )
             raise RequestIdConflictError(f"Duplicate request id: {request_id}")
+        if execution_handle is None:
+            import uuid
+
+            execution_handle = uuid.uuid4().hex
+        elif not isinstance(execution_handle, str) or not execution_handle:
+            logger.error("invalid internal execution handle")
+            raise ValueError("invalid internal execution handle")
+        else:
+            _check_execution_handle_conflict(self, request_id, execution_handle)
+        self._invalidate_execution_handle(
+            request_id, preserve_kv_handle=execution_handle
+        )
         current_task = asyncio.current_task()
         assert current_task is not None
         self._running_tasks[request_id] = current_task
+        self._request_handles[request_id] = execution_handle
+        self._execution_handles[execution_handle] = (request_id, current_task)
+
+        def _cleanup_callback(done_task: Any) -> None:
+            self._cleanup_execution_handle(request_id, execution_handle, done_task)
+
+        current_task.add_done_callback(_cleanup_callback)
+        return execution_handle
+
+    def _invalidate_execution_handle(
+        self,
+        request_id: Optional[str],
+        *,
+        preserve_kv_handle: Optional[str] = None,
+    ):
+        if request_id is None:
+            return
+        current_handle = self._request_handles.get(request_id)
+        if current_handle is None:
+            return
+        record = self._execution_handles.get(current_handle)
+        if record is None or record[0] != request_id:
+            return
+        request = self.__dict__.get("_kv_requests", {}).get(request_id)
+        if (
+            request is not None
+            and getattr(request, "target", Ellipsis) is None
+            and current_handle != preserve_kv_handle
+            and getattr(request, "execution_handle", None) == current_handle
+        ):
+            request.execution_handle = None
+        self._request_handles.pop(request_id, None)
+        self._execution_handles.pop(current_handle, None)
+
+    def _cleanup_execution_handle(
+        self, request_id: str, execution_handle: str, task: asyncio.Task
+    ):
+        record = self._execution_handles.get(execution_handle)
+        if record is not None and record[0] == request_id:
+            if record[1] is not task:
+                return
+            self._execution_handles.pop(execution_handle, None)
+        if self._request_handles.get(request_id) == execution_handle:
+            self._request_handles.pop(request_id, None)
+
+    def _is_execution_handle_valid(
+        self, request_id: Optional[str], execution_handle: Optional[str]
+    ) -> bool:
+        if (
+            request_id is None
+            or not isinstance(execution_handle, str)
+            or not execution_handle
+        ):
+            return False
+        if self._request_handles.get(request_id) != execution_handle:
+            return False
+        record = self._execution_handles.get(execution_handle)
+        if record is None:
+            return False
+        handle_request_id, task = record
+        if handle_request_id != request_id:
+            return False
+        running_task = self._running_tasks.get(request_id)
+        return running_task is task and not task.done()
 
     def _cancel_running_task(
         self,
@@ -1048,6 +1217,7 @@ class CancelMixin:
         if request_id is None:
             return
         running_task = self._running_tasks.pop(request_id, None)
+        self._invalidate_execution_handle(request_id)
         if running_task is not None:
             running_task.cancel()
 

@@ -191,6 +191,10 @@ msgid ""
 "the default backend for models in PyTorch format."
 msgstr "Transformers는 대부분의 최신 출시 모델을 지원합니다. Pytorch 형식 모델의 기본 엔진입니다."
 
+#: ../../source/user_guide/backends.rst:113
+msgid "The Transformers engine does not support the ``seed``, ``presence_penalty``, ``frequency_penalty``, ``logprobs``, ``response_format`` and ``guided_*`` request parameters. It ignores them and logs a warning the first time each one is used."
+msgstr "Transformers 엔진은 요청 매개변수 ``seed``, ``presence_penalty``, ``frequency_penalty``, ``logprobs``, ``response_format``, ``guided_*`` 를 지원하지 않습니다. 이 매개변수는 무시되며, 각 매개변수가 처음 사용될 때 경고가 로그에 기록됩니다."
+
 #: ../../source/user_guide/backends.rst:120
 msgid "vLLM"
 msgstr "vLLM"
@@ -569,6 +573,10 @@ msgstr ""
 "MiniMax M2, GPT-OSS, Hunyuan, EXAONE, Nemotron, SeedOSS, Starcoder2 등이 "
 "포함됩니다. 미세 조정 모델과 사용자 정의 모델도 같은 아키텍처 매칭을 사용합니다."
 
+#: ../../source/user_guide/backends.rst:340
+msgid "On ordinary TRT-LLM 1.2.1 replicas, Xinference uses CUDA graph padding for decode batches of 33 to 128 requests with the default attention and sampling backends. This can increase throughput at the cost of extra GPU memory during warmup. Set ``cuda_graph_config={}`` to use TRT's defaults or ``cuda_graph_config=None`` to disable graphs. Explicit graph settings, speculative decoding, KV connectors, and separate prefill and decode replicas keep their existing behavior."
+msgstr "TRT-LLM 1.2.1의 일반 복제본에서 기본 어텐션 및 샘플링 백엔드를 사용하면 Xinference는 요청이 33개에서 128개인 디코딩 배치에 CUDA 그래프 패딩을 적용합니다. 처리량이 늘어날 수 있지만 워밍업 중에 GPU 메모리가 더 필요할 수 있습니다. TRT 기본 설정을 사용하려면 ``cuda_graph_config={}`` 를, 그래프를 비활성화하려면 ``cuda_graph_config=None`` 을 지정하세요. 명시적으로 지정한 그래프 설정, 추측 디코딩, KV 커넥터, 프리필과 디코딩을 분리한 복제본의 동작은 그대로 유지됩니다."
+
 #: ../../source/user_guide/backends.rst:344
 msgid ""
 "The example launches two independent replicas with a shared 512 MiB "
@@ -760,11 +768,14 @@ msgstr ""
 msgid ""
 "Keep ``pp_size=1`` with SGLang 0.5.23 and LMCache 0.5.6 or 0.5.8. With "
 "two pipeline stages, generation can stall while the connector waits for a"
-" pipeline collective. Xavier shared caching also requires ``pp_size=1``."
+" pipeline collective. On SGLang 0.5.23, Xavier shared caching supports "
+"``pp_size>1``. For KV handoff, use the same weights, TP size and PP layer "
+"partition on every replica."
 msgstr ""
-"SGLang 0.5.23과 LMCache 0.5.6 또는 0.5.8을 함께 쓸 때는 ``pp_size=1``을 유지합니다. "
-"파이프라인 단계가 두 개면 커넥터가 파이프라인 집합 통신을 기다리는 동안 생성이 멈출 수 있습니다. Xavier 공유 캐시도 "
-"``pp_size=1``이 필요합니다."
+"SGLang 0.5.23과 LMCache 0.5.6 또는 0.5.8을 함께 쓸 때는 ``pp_size=1`` 설정을 유지합니다. "
+"파이프라인 단계가 두 개면 커넥터가 파이프라인 집합 통신을 기다리는 동안 생성이 멈출 수 있습니다. SGLang 0.5.23에서 "
+"Xavier 공유 캐시는 ``pp_size>1`` 설정을 지원합니다. KV 캐시를 인계하려면 모든 복제본에서 가중치, TP 크기, "
+"PP 단계별 레이어 분할을 동일하게 설정하세요."
 
 #: ../../source/user_guide/backends.rst:321
 msgid ""

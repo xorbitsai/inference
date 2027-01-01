@@ -13,6 +13,7 @@
 # limitations under the License.
 import asyncio
 import json
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, AsyncIterator, Dict, List, Optional, Union
 from urllib.parse import quote
@@ -26,11 +27,17 @@ from ..common import (
     convert_float_to_int_or_str,
     encode_world_reference,
     is_http_url,
+    iter_image_form_fields,
     mesh_output_file,
     normalize_endpoint,
     read_file_input,
 )
-from .restful_client import _model_instance_path
+from .restful_client import (
+    XinferenceAPIError,
+    _build_http_error,
+    _duplex_start,
+    _model_instance_path,
+)
 
 if TYPE_CHECKING:
     from ...types import (
@@ -44,6 +51,11 @@ if TYPE_CHECKING:
         PytorchGenerateConfig,
         VideoList,
     )
+
+
+# aiohttp limits a line to twice the read buffer. Allow SSE events up to
+# 2 MiB for large tool arguments and completion chunks.
+_STREAM_READ_BUFSIZE = 1024 * 1024
 
 
 def _filter_params(params: Dict[Any, Any]) -> Dict[Any, Any]:
@@ -71,6 +83,27 @@ async def _get_error_string(response: aiohttp.ClientResponse) -> str:
         result = "Unknown error"
     await _release_response(response)
     return result
+
+
+async def _async_http_error(
+    prefix: str, response: aiohttp.ClientResponse
+) -> XinferenceAPIError:
+    status_code = int(response.status)
+    reason = response.reason
+    headers = dict(response.headers)
+    try:
+        payload = await response.json(content_type=None)
+    except (
+        ValueError,
+        TypeError,
+        RecursionError,
+        aiohttp.ClientError,
+        asyncio.TimeoutError,
+    ):
+        payload = None
+    finally:
+        await _release_response(response)
+    return _build_http_error(prefix, status_code, reason, headers, payload)
 
 
 async def _release_response(response: aiohttp.ClientResponse):
@@ -128,6 +161,20 @@ class AsyncRESTfulModelHandle:
 
     def __del__(self):
         _schedule_session_close(self)
+
+
+class AsyncRESTfulDuplexModelHandle(AsyncRESTfulModelHandle):
+    @asynccontextmanager
+    async def connect(
+        self, **parameters: Any
+    ) -> AsyncIterator[aiohttp.ClientWebSocketResponse]:
+        """Open a duplex session. Read session.started before sending PCM or events."""
+        url = self._base_url + _model_instance_path(self._model_uid, "/realtime")
+        async with self.session.ws_connect(
+            url, headers=self.auth_headers, heartbeat=25, max_msg_size=2097153
+        ) as ws:
+            await ws.send_json(_duplex_start(parameters))
+            yield ws
 
 
 class AsyncRESTfulEmbeddingModelHandle(AsyncRESTfulModelHandle):
@@ -340,8 +387,8 @@ class AsyncRESTfulImageModelHandle(AsyncRESTfulModelHandle):
     async def image_to_image(
         self,
         image: Union[str, bytes, List[Union[str, bytes]]],
-        prompt: str,
-        negative_prompt: Optional[str] = None,
+        prompt: Union[str, List[str]],
+        negative_prompt: Optional[Union[str, List[str]]] = None,
         n: int = 1,
         size: Optional[str] = None,
         response_format: str = "url",
@@ -392,10 +439,9 @@ class AsyncRESTfulImageModelHandle(AsyncRESTfulModelHandle):
             "response_format": response_format,
             "kwargs": json.dumps(kwargs),
         }
-        params = _filter_params(params)
         data = aiohttp.FormData()
-        for key, value in params.items():
-            data.add_field(key, str(value))
+        for key, value in iter_image_form_fields(params):
+            data.add_field(key, value)
 
         # Handle both single image and list of images
         if isinstance(image, list):
@@ -629,8 +675,8 @@ class AsyncRESTfulImageModelHandle(AsyncRESTfulModelHandle):
         self,
         image: Union[str, bytes],
         mask_image: Union[str, bytes],
-        prompt: str,
-        negative_prompt: Optional[str] = None,
+        prompt: Union[str, List[str]],
+        negative_prompt: Optional[Union[str, List[str]]] = None,
         n: int = 1,
         size: Optional[str] = None,
         response_format: str = "url",
@@ -686,10 +732,9 @@ class AsyncRESTfulImageModelHandle(AsyncRESTfulModelHandle):
             "response_format": response_format,
             "kwargs": json.dumps(kwargs),
         }
-        params = _filter_params(params)
         data = aiohttp.FormData()
-        for key, value in params.items():
-            data.add_field(key, str(value))
+        for key, value in iter_image_form_fields(params):
+            data.add_field(key, value)
         data.add_field(
             "image", image, filename="image", content_type="application/octet-stream"
         )
@@ -1078,7 +1123,10 @@ class AsyncRESTfulGenerateModelHandle(_AsyncRESTfulDecisionMixin):
         stream = bool(generate_config and generate_config.get("stream"))
 
         response = await self.session.post(
-            url, json=request_body, headers=self.auth_headers
+            url,
+            json=request_body,
+            headers=self.auth_headers,
+            **({"read_bufsize": _STREAM_READ_BUFSIZE} if stream else {}),
         )
         if response.status != 200:
             raise RuntimeError(
@@ -1158,12 +1206,15 @@ class AsyncRESTfulChatModelHandle(AsyncRESTfulGenerateModelHandle):
 
         stream = bool(generate_config and generate_config.get("stream"))
         response = await self.session.post(
-            url, json=request_body, headers=self.auth_headers
+            url,
+            json=request_body,
+            headers=self.auth_headers,
+            **({"read_bufsize": _STREAM_READ_BUFSIZE} if stream else {}),
         )
 
         if response.status != 200:
-            raise RuntimeError(
-                f"Failed to generate chat completion, detail: {await _get_error_string(response)}"
+            raise await _async_http_error(
+                "Failed to generate chat completion", response
             )
 
         if stream:
@@ -1568,7 +1619,7 @@ class AsyncClient:
         response = await self.session.get(url, headers=self._headers)
         if response.status != 200:
             raise RuntimeError(
-                f"Failed to get cluster information, detail: {await _get_error_string(response)}"
+                f"Failed to fetch VLLM models. detail: {await _get_error_string(response)}"
             )
 
         try:
@@ -1589,7 +1640,7 @@ class AsyncClient:
         response = await self.session.post(url, json=payload)
         if response.status != 200:
             raise RuntimeError(
-                f"Failed to get cluster information, detail: {await _get_error_string(response)}"
+                f"Failed to login, detail: {await _get_error_string(response)}"
             )
 
         response_data = await response.json()
@@ -1614,9 +1665,7 @@ class AsyncClient:
 
         response = await self.session.get(url, headers=self._headers)
         if response.status != 200:
-            raise RuntimeError(
-                f"Failed to list model, detail: {await _get_error_string(response)}"
-            )
+            raise await _async_http_error("Failed to list model", response)
 
         response_data = await response.json()
         await _release_response(response)
@@ -2047,7 +2096,7 @@ class AsyncClient:
         response = await self.session.get(
             url,
             headers=self._headers,
-            params={"model_name": model_name, "model_uid": model_uid},
+            params=_filter_params({"model_name": model_name, "model_uid": model_uid}),
         )
         if response.status != 200:
             raise RuntimeError("Failed to get instance info")
@@ -2093,8 +2142,8 @@ class AsyncClient:
         url = f"{self.base_url}{_model_instance_path(model_uid)}"
         response = await self.session.get(url, headers=self._headers)
         if response.status != 200:
-            raise RuntimeError(
-                f"Failed to get the model description, detail: {await _get_error_string(response)}"
+            raise await _async_http_error(
+                "Failed to get the model description", response
             )
         desc = await response.json()
         await _release_response(response)
@@ -2105,6 +2154,10 @@ class AsyncClient:
                 )
             elif "generate" in desc["model_ability"]:
                 return AsyncRESTfulGenerateModelHandle(
+                    model_uid, self.base_url, auth_headers=self._headers
+                )
+            elif "full_duplex" in desc["model_ability"]:
+                return AsyncRESTfulDuplexModelHandle(
                     model_uid, self.base_url, auth_headers=self._headers
                 )
             else:
@@ -2196,8 +2249,8 @@ class AsyncClient:
         url = f"{self.base_url}{_model_instance_path(model_uid)}"
         response = await self.session.get(url, headers=self._headers)
         if response.status != 200:
-            raise RuntimeError(
-                f"Failed to get the model description, detail: {await _get_error_string(response)}"
+            raise await _async_http_error(
+                "Failed to get the model description", response
             )
         response_data = await response.json()
         await _release_response(response)
@@ -2265,14 +2318,16 @@ class AsyncClient:
         response = await self.session.delete(url, headers=self._headers)
         if response.status != 200:
             raise RuntimeError(
-                f"Failed to register model, detail: {await _get_error_string(response)}"
+                f"Failed to unregister model, detail: {await _get_error_string(response)}"
             )
 
         response_data = await response.json()
         await _release_response(response)
         return response_data
 
-    async def list_model_registrations(self, model_type: str) -> List[Dict[str, Any]]:
+    async def list_model_registrations(
+        self, model_type: str, detailed: bool = False
+    ) -> List[Dict[str, Any]]:
         """
         List models registered on the server.
 
@@ -2280,6 +2335,8 @@ class AsyncClient:
         ----------
         model_type: str
             The type of the model.
+        detailed: bool
+            Whether to display detailed information.
 
         Returns
         -------
@@ -2294,7 +2351,11 @@ class AsyncClient:
         """
         await self._ensure_initialized()
         url = f"{self.base_url}/v1/model_registrations/{model_type}"
-        response = await self.session.get(url, headers=self._headers)
+        response = await self.session.get(
+            url,
+            headers=self._headers,
+            params={"detailed": "true" if detailed else "false"},
+        )
         if response.status != 200:
             raise RuntimeError(
                 f"Failed to list model registration, detail: {await _get_error_string(response)}"
@@ -2433,7 +2494,7 @@ class AsyncClient:
         response = await self.session.get(url, headers=self._headers)
         if response.status != 200:
             raise RuntimeError(
-                f"Failed to list model registration, detail: {await _get_error_string(response)}"
+                f"Failed to get model registration, detail: {await _get_error_string(response)}"
             )
 
         response_data = await response.json()
@@ -2528,17 +2589,153 @@ class AsyncClient:
         await _release_response(response)
         return response_data
 
+    async def check_component_update(
+        self, component: str, worker_address: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """Check the package source on the selected component's machine."""
+        if component not in {"api", "supervisor", "worker"}:
+            raise ValueError("Unknown component")
+        if component == "worker":
+            if not worker_address:
+                raise ValueError("worker_address is required")
+            path = f"workers/{quote(worker_address, safe='')}"
+        else:
+            path = component
+        await self._ensure_initialized()
+        response = await self.session.get(
+            f"{self.base_url}/v1/{path}/updates", headers=self._headers
+        )
+        if response.status != 200:
+            raise RuntimeError(
+                f"Failed to check updates: {await _get_error_string(response)}"
+            )
+        result = await response.json()
+        await _release_response(response)
+        return result
+
+    async def relaunch_api(
+        self,
+        python_executable: Optional[str] = None,
+        request_id: Optional[str] = None,
+        *,
+        version: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Replace the distributed API process while existing requests drain."""
+        await self._ensure_initialized()
+        response = await self.session.post(
+            f"{self.base_url}/v1/api/relaunch",
+            json={
+                "python_executable": python_executable,
+                "request_id": request_id,
+                **({"version": version} if version is not None else {}),
+            },
+            headers=self._headers,
+        )
+        if response.status != 202:
+            raise RuntimeError(
+                f"Failed to relaunch API: {await _get_error_string(response)}"
+            )
+        result = await response.json()
+        await _release_response(response)
+        return result
+
+    async def get_api_relaunch(self, operation_id: str) -> Dict[str, Any]:
+        await self._ensure_initialized()
+        response = await self.session.get(
+            f"{self.base_url}/v1/api-relaunches/{quote(operation_id, safe='')}",
+            headers=self._headers,
+        )
+        if response.status != 200:
+            raise RuntimeError(
+                f"Failed to get API relaunch: {await _get_error_string(response)}"
+            )
+        result = await response.json()
+        await _release_response(response)
+        return result
+
+    async def list_api_relaunches(self) -> List[Dict[str, Any]]:
+        await self._ensure_initialized()
+        response = await self.session.get(
+            f"{self.base_url}/v1/api-relaunches", headers=self._headers
+        )
+        if response.status != 200:
+            raise RuntimeError(
+                f"Failed to list API relaunches: {await _get_error_string(response)}"
+            )
+        result = await response.json()
+        await _release_response(response)
+        return result
+
+    async def relaunch_supervisor(
+        self,
+        python_executable: Optional[str] = None,
+        request_id: Optional[str] = None,
+        *,
+        version: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Replace the distributed Supervisor process while models remain running."""
+        await self._ensure_initialized()
+        response = await self.session.post(
+            f"{self.base_url}/v1/supervisor/relaunch",
+            json={
+                "python_executable": python_executable,
+                "request_id": request_id,
+                **({"version": version} if version is not None else {}),
+            },
+            headers=self._headers,
+        )
+        if response.status != 202:
+            raise RuntimeError(
+                f"Failed to relaunch Supervisor: {await _get_error_string(response)}"
+            )
+        result = await response.json()
+        await _release_response(response)
+        return result
+
+    async def get_supervisor_relaunch(self, operation_id: str) -> Dict[str, Any]:
+        await self._ensure_initialized()
+        response = await self.session.get(
+            f"{self.base_url}/v1/supervisor-relaunches/{quote(operation_id, safe='')}",
+            headers=self._headers,
+        )
+        if response.status != 200:
+            raise RuntimeError(
+                f"Failed to get Supervisor relaunch: {await _get_error_string(response)}"
+            )
+        result = await response.json()
+        await _release_response(response)
+        return result
+
+    async def list_supervisor_relaunches(self) -> List[Dict[str, Any]]:
+        await self._ensure_initialized()
+        response = await self.session.get(
+            f"{self.base_url}/v1/supervisor-relaunches", headers=self._headers
+        )
+        if response.status != 200:
+            raise RuntimeError(
+                f"Failed to list Supervisor relaunches: {await _get_error_string(response)}"
+            )
+        result = await response.json()
+        await _release_response(response)
+        return result
+
     async def relaunch_worker(
         self,
         worker_address: str,
         python_executable: Optional[str] = None,
         request_id: Optional[str] = None,
+        *,
+        version: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Relaunch a Worker and return its asynchronous operation status."""
         await self._ensure_initialized()
         response = await self.session.post(
             f"{self.base_url}/v1/workers/{quote(worker_address, safe='')}/relaunch",
-            json={"python_executable": python_executable, "request_id": request_id},
+            json={
+                "python_executable": python_executable,
+                "request_id": request_id,
+                **({"version": version} if version is not None else {}),
+            },
             headers=self._headers,
         )
         if response.status != 202:

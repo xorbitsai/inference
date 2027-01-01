@@ -494,6 +494,10 @@ export default function LaunchDialog({
       ),
     [model?.modelSpecs, modelFormatValue, modelSizeInBillionsKey, quantizationValue]
   );
+  const modelEnvironment =
+    modelEngineValue.toLowerCase() === 'mlx' && !launchFormValues.model_path
+      ? Object.entries(selectedSpec?.environment_variables || {})
+      : [];
   // Drafter conversions available for the selected spec, each flagged with
   // whether it is already downloaded. Empty when the spec declares a drafter
   // without alternatives, in which case there is nothing to pick.
@@ -2452,6 +2456,16 @@ export default function LaunchDialog({
                 </div>
               </div>
             )}
+          {!loading && modelEnvironment.length > 0 && (
+            <div className="flex flex-wrap items-baseline gap-x-2 rounded-lg bg-muted px-3 py-2 text-sm">
+              <span>{t('launchModel.modelEnvironmentDefaults')}</span>
+              {modelEnvironment.map(([name, value]) => (
+                <code key={name} className="break-all text-xs">
+                  {name}={value}
+                </code>
+              ))}
+            </div>
+          )}
           <Form
             id={formId}
             form={form}

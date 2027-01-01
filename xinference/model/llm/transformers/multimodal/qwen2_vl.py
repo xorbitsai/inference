@@ -194,6 +194,17 @@ class Qwen2VLChatModel(PytorchMultiModalModel):
                 **kwargs,
             ).eval()
 
+    def _render_chat_template(self, messages: List[Dict], **kwargs) -> Any:
+        # The processor's default template is the checkpoint's own. Nex-N2
+        # checkpoints (Pro-fp8 in particular) still require the system message
+        # first, while the catalog template accepts one mid-conversation, as the
+        # REST API does. Render with the catalog template so that all paths agree.
+        if self.model_family.model_name == "Nex-N2" and self.model_family.chat_template:
+            kwargs.setdefault("chat_template", self.model_family.chat_template)
+        return self._processor.apply_chat_template(
+            messages, tokenize=False, add_generation_prompt=True, **kwargs
+        )
+
     def build_inputs_from_messages(
         self,
         messages: List[Dict],
@@ -209,12 +220,7 @@ class Qwen2VLChatModel(PytorchMultiModalModel):
             )
             or {}
         )
-        text = self._processor.apply_chat_template(
-            messages,
-            tokenize=False,
-            add_generation_prompt=True,
-            **chat_template_kwargs,
-        )
+        text = self._render_chat_template(messages, **chat_template_kwargs)
         image_inputs, video_inputs = process_vision_info(messages)
         inputs = self._processor(
             text=[text],
@@ -296,12 +302,7 @@ class Qwen2VLChatModel(PytorchMultiModalModel):
                     )
                     or {}
                 )
-                text = self._processor.apply_chat_template(
-                    prompt,
-                    tokenize=False,
-                    add_generation_prompt=True,
-                    **chat_template_kwargs,
-                )
+                text = self._render_chat_template(prompt, **chat_template_kwargs)
                 inputs = self._processor(
                     text=[text],
                     images=None,
@@ -322,9 +323,7 @@ class Qwen2VLChatModel(PytorchMultiModalModel):
         import torch
         from qwen_vl_utils import process_vision_info
 
-        batch_text = self._processor.apply_chat_template(
-            prompts, tokenize=False, add_generation_prompt=True
-        )
+        batch_text = self._render_chat_template(prompts)
         image_inputs, video_inputs = process_vision_info(prompts)
         inputs = self._processor(
             text=batch_text,

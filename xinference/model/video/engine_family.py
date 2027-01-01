@@ -95,6 +95,12 @@ def _normalize_engine_name(model_name: str, model_engine: str) -> str:
     return model_engine
 
 
+def _option_matches(requested: str, expected: Any) -> bool:
+    if isinstance(requested, str) and isinstance(expected, str):
+        return requested.lower() == expected.lower()
+    return requested == expected
+
+
 def check_engine_by_model_name_and_engine(
     model_engine: str,
     model_name: str,
@@ -116,8 +122,10 @@ def check_engine_by_model_name_and_engine(
     for param in model_engines[model_engine]:
         if model_name != param["model_name"]:
             continue
-        if (model_format and model_format != param["model_format"]) or (
-            quantization and quantization != param["quantization"]
+        if (
+            model_format and not _option_matches(model_format, param["model_format"])
+        ) or (
+            quantization and not _option_matches(quantization, param["quantization"])
         ):
             continue
         engine_class = param["video_class"]
@@ -148,8 +156,8 @@ def check_engine_by_model_name_and_engine_with_virtual_env(
 
     expected_format = getattr(model_family, "model_format", None)
     expected_quantization = getattr(model_family, "quantization", None) or "none"
-    if (model_format and model_format != expected_format) or (
-        quantization and quantization != expected_quantization
+    if (model_format and not _option_matches(model_format, expected_format)) or (
+        quantization and not _option_matches(quantization, expected_quantization)
     ):
         raise VideoEngineConfigurationError(
             f"Video model {model_name} cannot be run on engine {model_engine} "

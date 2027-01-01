@@ -9,7 +9,13 @@ from .. import core
 from .test_speculative_config import _model_for_config
 
 
-@pytest.fixture(params=["DeepSeek-V4.1-Flash", "DeepSeek-V4.1-Flash-1017"])
+@pytest.fixture(
+    params=[
+        "DeepSeek-V4.1-Flash",
+        "DeepSeek-V4.1-Flash-1017",
+        "DeepSeek-V4.1-Flash-1214",
+    ]
+)
 def model_name(request):
     return request.param
 
@@ -136,10 +142,13 @@ async def test_native_prompt_encoder(model_name, raises_on_template_lookup):
 
 
 @pytest.mark.asyncio
-async def test_image_chat_preserves_openai_parts(monkeypatch, model_name):
+@pytest.mark.parametrize("legacy_version", [None, "0.30.0", "0.34.0"])
+async def test_image_chat_preserves_openai_parts(
+    monkeypatch, model_name, legacy_version
+):
     family = match_llm(model_name, download_hub="huggingface")
     assert family is not None
-    await _check_image_chat(monkeypatch, family)
+    await _check_image_chat(monkeypatch, family, legacy_version=legacy_version)
 
 
 @pytest.mark.asyncio
@@ -165,27 +174,74 @@ async def test_image_chat_after_alias_parent_refresh(monkeypatch):
     await _check_image_chat(monkeypatch, matched)
 
 
-async def _check_image_chat(monkeypatch, family):
+@pytest.mark.asyncio
+async def test_parallel_tool_images_follow_prompt_order(monkeypatch):
+    family = match_llm("DeepSeek-V4.1-Flash-1214", model_format="fp8")
+    assert family is not None
+    messages = [
+        {"role": "user", "content": "Compare the forecasts."},
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {
+                    "id": city,
+                    "type": "function",
+                    "function": {"name": "weather", "arguments": "{}"},
+                }
+                for city in ("Paris", "Rome", "Oslo")
+            ],
+        },
+    ]
+    for city in ("Oslo", "Paris", "Rome"):
+        messages.append(
+            {
+                "role": "tool",
+                "tool_call_id": city,
+                "content": [_image_part(city)],
+            }
+        )
+    await _check_image_chat(monkeypatch, family, messages, [1, 2, 0])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("image_order", [[], [1], [-1], [0, 0]])
+async def test_invalid_image_order_is_rejected(monkeypatch, image_order):
+    family = match_llm("DeepSeek-V4.1-Flash-1214", model_format="fp8")
+    assert family is not None
+    with pytest.raises(ValueError, match="image_order"):
+        await _check_image_chat(monkeypatch, family, image_order=image_order)
+
+
+def _image_part(name):
+    return {
+        "type": "image_url",
+        "image_url": {"url": f"https://example.com/{name}.png"},
+    }
+
+
+async def _check_image_chat(
+    monkeypatch, family, messages=None, image_order=(0,), *, legacy_version=None
+):
     import sys
     from types import ModuleType
 
+    monkeypatch.setattr(core, "VLLM_VERSION", version.parse(legacy_version or "0.35.0"))
     model = object.__new__(core.VLLMMultiModel)
     model.model_uid = "deepseek-v41-image-test"
     model.model_family = family
     model.reasoning_parser = None
-    messages = [
-        {
-            "role": "user",
-            "content": [
-                {"type": "text", "text": "describe"},
-                {
-                    "type": "image_url",
-                    "image_url": {"url": "https://example.com/test.png"},
-                },
-            ],
-        }
-    ]
+    expected = ["Paris", "Rome", "Oslo"]
+    if messages is None:
+        expected = ["test"]
+        messages = [
+            {
+                "role": "user",
+                "content": [{"type": "text", "text": "describe"}, _image_part("test")],
+            }
+        ]
     tools = [{"type": "function", "function": {"name": "weather"}}]
+    token_ids = [0] + [129264] * len(expected) + [42]
 
     class Tokenizer:
         chat_template = None
@@ -193,7 +249,15 @@ async def _check_image_chat(monkeypatch, family):
         def apply_chat_template(self, actual_messages, **kwargs):
             assert actual_messages == messages
             assert kwargs["tools"] == tools
-            return "native-image-prompt"
+            if legacy_version:
+                assert kwargs["tokenize"] is False
+                assert "image_order" not in kwargs
+                assert "return_dict" not in kwargs
+                return "v41-native-prompt"
+            assert kwargs["tokenize"] is True
+            assert kwargs["return_dict"] is False
+            kwargs["image_order"].extend(image_order)
+            return token_ids
 
     async def get_tokenizer(_):
         return Tokenizer()
@@ -202,12 +266,27 @@ async def _check_image_chat(monkeypatch, family):
         pass
 
     def process_vision_info(actual_messages, **kwargs):
-        assert actual_messages[0]["content"][1]["type"] == "image"
-        return ["decoded-image"], None, {}
+        return (
+            [
+                part["image"]
+                for message in actual_messages
+                for part in message["content"]
+                if part["type"] == "image"
+            ],
+            None,
+            {},
+        )
 
     async def generate(inputs, *args, **kwargs):
-        assert inputs["prompt"] == "native-image-prompt"
-        assert inputs["multi_modal_data"] == {"image": ["decoded-image"]}
+        if legacy_version:
+            assert "prompt_token_ids" not in inputs
+            assert inputs["prompt"] == "v41-native-prompt"
+        else:
+            assert "prompt" not in inputs
+            assert inputs["prompt_token_ids"] == token_ids
+        assert inputs["multi_modal_data"]["image"] == [
+            _image_part(name)["image_url"]["url"] for name in expected
+        ]
         return {"choices": []}
 
     media_module = ModuleType("qwen_omni_utils")
@@ -243,6 +322,7 @@ async def test_effort_none_disables_reasoning_in_chat(
 
     from ...core import chat_context_var
 
+    monkeypatch.setattr(core, "VLLM_VERSION", version.parse("0.35.0"))
     model = object.__new__(core.VLLMMultiModel)
     model.model_uid = "v41-effort-none"
     model.model_family = _model_for_config("DeepseekV41ForCausalLM").model_family
@@ -276,7 +356,10 @@ async def test_effort_none_disables_reasoning_in_chat(
             assert kwargs["enable_thinking"] is False
             assert kwargs["thinking"] is False
             assert kwargs["reasoning_effort"] == "none"
-            return "chat-mode-prompt"
+            assert kwargs["tokenize"] is True
+            if not use_tools:
+                assert kwargs["tools"] is None
+            return [0, 42, 43]
 
     async def get_tokenizer(_):
         return Tokenizer()
@@ -284,7 +367,7 @@ async def test_effort_none_disables_reasoning_in_chat(
     async def generate(inputs, config, **kwargs):
         assert chat_context_var.get()["enable_thinking"] is False
         assert not model.reasoning_parser.check_content_parser()
-        assert inputs["prompt"] == "chat-mode-prompt"
+        assert inputs["prompt_token_ids"] == [0, 42, 43]
         completion = {
             "id": "test-completion",
             "object": "text_completion",

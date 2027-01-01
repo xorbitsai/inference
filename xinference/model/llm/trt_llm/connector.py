@@ -22,6 +22,7 @@ import uuid
 import weakref
 from dataclasses import dataclass, field
 from itertools import groupby
+from typing import TYPE_CHECKING, Optional
 
 import torch
 import xoscar as xo
@@ -50,7 +51,10 @@ from ..xavier.backends.bytes.fragments import fragment_batch_pages, select_fragm
 from ..xavier.contract import KVCacheContract, build_prefix_keys, fingerprint_metadata
 from ..xavier.parallel import ParallelKV
 from .pd import request_state
-from .xavier import CONFIG_ENV, WORKER_CONFIG_ENV
+from .xavier import CONFIG_ENV, WORKER_CONFIG_ENV, shard_key
+
+if TYPE_CHECKING:
+    from .scale_in import PageTracker, RankPages
 
 logger = logging.getLogger(__name__)
 _clients: weakref.WeakSet = weakref.WeakSet()
@@ -64,11 +68,6 @@ _STAGING_BUDGET = 512 * 1024**2
 # Longest a rank trusts that a page it published is still stored. Mapped
 # shared pages expire hints at the first eviction; this bounds the rest.
 _HINT_TTL = 60.0
-
-
-def shard_key(key: str, rank: int, tensor_parallel_size: int) -> str:
-    """Name one tensor-parallel rank's share of a page; TP1 keys are unchanged."""
-    return key if tensor_parallel_size == 1 else f"{key}@tp{rank}"
 
 
 def _local_rank() -> int:
@@ -209,7 +208,11 @@ class XavierClient:
                         storage_format["pipeline_parallel_size"] = self.parallel.pp
                 from .compat import supports_tensor_parallel
 
-                if supports_tensor_parallel(storage_format["version"]):
+                # Managed replicas exchange tensors through the actor. A
+                # retiring rank can live on a different host than the store.
+                if supports_tensor_parallel(
+                    storage_format["version"]
+                ) and not self.config.get("scale_in_path"):
                     storage_format["shared_memory"] = True
                 self.namespace = self.rpc(
                     "configure", self.contract.to_dict(), storage_format
@@ -530,6 +533,8 @@ class XavierClient:
                     logger.warning(
                         "Could not release Xavier write slots", exc_info=True
                     )
+            if server := getattr(self, "scale_in_server", None):
+                self._loop.call_soon_threadsafe(server.close)
             self._closed = True
             self._loop.call_soon_threadsafe(self._loop.stop)
             self._thread.join(timeout=6)
@@ -830,9 +835,14 @@ class XavierMetadata:
     # (slot, page key, shared-memory slots or None, pin ticket): every rank
     # copies its own share of each pinned page.
     shard_loads: list = field(default_factory=list)
+    # Retiring replicas also need the pages completed during decode.
+    allocated: list = field(default_factory=list)
+    complete: list = field(default_factory=list)
 
 
 class XavierConnectorScheduler(KvCacheConnectorScheduler):
+    _tracker: Optional["PageTracker"] = None
+
     def __init__(self, llm_args):
         super().__init__(llm_args)
         self.client = XavierClient()
@@ -857,14 +867,22 @@ class XavierConnectorScheduler(KvCacheConnectorScheduler):
             else None
         )
         self._pending = {}
+        # Prompt snapshots guard admitted pages and seed the scale-in tracker.
+        self._prefixes: dict[int, tuple[list[int], list[str]]] = {}
         self._allocations = {}
         self._pd_requests = {}
         self._pd_sources = {}
         self._pd_destinations = {}
         # Pins for sharded loads, released once every rank has copied them.
         self._loading_pins = {}
+        if getattr(self.client, "config", {}).get("scale_in_path"):
+            from .scale_in import PageTracker
+
+            self._tracker = PageTracker(self.contract)
 
     def _forget_pending(self, request_id):
+        self._prefixes.pop(request_id, None)
+        self._allocations.pop(request_id, None)
         pending = self._pending.pop(request_id, None)
         if pending is not None and len(pending) == 4:
             self.client.release(pending[2])
@@ -893,7 +911,7 @@ class XavierConnectorScheduler(KvCacheConnectorScheduler):
                 state.engine_request_id = request_id
                 if self._history is not None:
                     return self._match_prefix(
-                        request, num_computed_tokens, self._history
+                        request, num_computed_tokens, self._history, state.tokens
                     )
                 return 0, False
             if num_computed_tokens:
@@ -909,47 +927,72 @@ class XavierConnectorScheduler(KvCacheConnectorScheduler):
             return 0, False  # TRT initialization requests do not share history.
         return self._match_prefix(request, num_computed_tokens, self.client)
 
-    def _match_prefix(self, request, num_computed_tokens, client):
+    def _match_prefix(self, request, num_computed_tokens, client, tokens=None):
         block = self.contract.block_size
         if num_computed_tokens % block:
             return 0, False
-        tokens = list(request.get_tokens(0))
-        # Leave at least the final prompt token for local logits computation.
-        keys = self._keys(tokens[: max(len(tokens) - 1, 0)])
+        request_id = request.request_id
+        if tokens is None:
+            tokens = request.get_tokens(0)
         start = num_computed_tokens // block
-        page_contract = getattr(client, "contract", self.contract)
-        page_bytes = page_contract.layer_nbytes * page_contract.num_layers
+        end = (len(tokens) - 1) // block
+        if start >= end:
+            return 0, False
+        # Hash all complete pages once, including a page ending at the last
+        # token. It can be published, but logits still require that token locally.
+        tokens = list(tokens)
+        keys = self._keys(tokens)
         if client.tensor_parallel_size > 1 or client.shared is not None:
             # Each rank reads its own shards: pin pages here, copy them later.
-            count, ticket, slots = client.pin_sharded_prefix(keys[start:])
+            count, ticket, slots = client.pin_sharded_prefix(keys[start:end])
             if count:
-                self._pending[request.request_id] = (
+                self._pending[request_id] = (
                     start,
                     keys[start : start + count],
                     ticket,
                     slots,
                 )
-            return count * block, False
-        pending_bytes = sum(
-            len(pending[1]) * page_bytes for pending in self._pending.values()
-        )
-        available = max(client.capacity_bytes - pending_bytes, 0) // page_bytes
-        pages = client.read_prefix(keys[start : start + available])
-        if pages:
-            self._pending[request.request_id] = (start, pages)
-        return len(pages) * block, False
+        else:
+            page_contract = getattr(client, "contract", self.contract)
+            page_bytes = page_contract.layer_nbytes * page_contract.num_layers
+            pending_bytes = sum(
+                len(pending[1]) * page_bytes for pending in self._pending.values()
+            )
+            available = max(client.capacity_bytes - pending_bytes, 0) // page_bytes
+            pages = client.read_prefix(keys[start : min(end, start + available)])
+            count = len(pages)
+            if pages:
+                self._pending[request_id] = (start, pages)
+        # Misses also need the keys when publishing newly computed pages.
+        self._prefixes[request_id] = (tokens, keys)
+        return count * block, False
 
     def update_state_after_alloc(self, request, block_ids):
-        state = self._pd_requests.get(request.request_id)
-        self._allocations[request.request_id] = (
-            (
-                []
-                if state is not None
-                and not (state.role == "prefill" and self._history is not None)
-                else self._keys(list(request.get_tokens(0)))
-            ),
-            list(block_ids),
-        )
+        request_id = request.request_id
+        state = self._pd_requests.get(request_id)
+        keys = []
+        if not self.client.pd_gpu or (
+            state is not None and state.role == "prefill" and self._history is not None
+        ):
+            tokens = list(request.get_tokens(0))
+            prefix = self._prefixes.pop(request_id, None)
+            if prefix is not None and prefix[0] == tokens:
+                keys = prefix[1]
+            else:
+                if state is not None and tuple(tokens) != state.tokens:
+                    self._forget_pending(request_id)
+                    raise ValueError("TRT-LLM P/D scheduler prompt differs")
+                if request_id in self._pending:
+                    self._forget_pending(request_id)
+                    raise ValueError(
+                        "TRT-LLM prompt changed after Xavier prefix admission"
+                    )
+                keys = self._keys(tokens)
+            # Retain the snapshot for reallocation of an admitted hit, or
+            # until the tracker validates the first forward's token delta.
+            if request_id in self._pending or self._tracker is not None:
+                self._prefixes[request_id] = (tokens, keys)
+        self._allocations[request_id] = (keys, list(block_ids))
 
     def build_connector_meta(self, scheduler_output):
         # Ranks copy pinned pages before the forward pass whose collectives
@@ -963,6 +1006,17 @@ class XavierConnectorScheduler(KvCacheConnectorScheduler):
                 pending[2] for pending in self._pending.values() if len(pending) == 4
             )
         metadata = XavierMetadata()
+        if self._tracker is not None:
+            try:
+                metadata.allocated, metadata.complete = self._tracker.update(
+                    scheduler_output, self._prefixes
+                )
+            except Exception:
+                # No worker will receive this batch's admitted pages.
+                for request in scheduler_output.new_requests:
+                    self._forget_pending(request.request_id)
+                    self._tracker.requests.pop(request.request_id, None)
+                raise
         # TRT omits newly suspended async loads from new_requests. Allocated
         # decode requests must still reach the worker to start their transfer.
         async_ids = {
@@ -981,6 +1035,7 @@ class XavierConnectorScheduler(KvCacheConnectorScheduler):
                 continue
             request_id = request.request_id
             pending = self._pending.pop(request_id, None)
+            self._prefixes.pop(request_id, None)
             keys, blocks = self._allocations.pop(request_id, ([], []))
             if not blocks:
                 blocks = list(request.new_block_ids)
@@ -1041,6 +1096,8 @@ class XavierConnectorScheduler(KvCacheConnectorScheduler):
         return metadata
 
     def request_finished(self, request, cache_block_ids):
+        if self._tracker is not None:
+            self._tracker.requests.pop(request.request_id, None)
         if getattr(getattr(self.client, "parallel", None), "size", 1) > 1:
             from .pd import forget_salt, request_identity
 
@@ -1049,7 +1106,6 @@ class XavierConnectorScheduler(KvCacheConnectorScheduler):
         ticket = self._loading_pins.pop(request.request_id, None)
         if ticket is not None:
             self.client.release(ticket)
-        self._allocations.pop(request.request_id, None)
         self._pd_requests.pop(request.request_id, None)
         destination = self._pd_destinations.pop(request.request_id, None)
         if destination is not None:
@@ -1068,6 +1124,8 @@ class XavierConnectorScheduler(KvCacheConnectorScheduler):
 
 
 class XavierConnectorWorker(KvCacheConnectorWorker):
+    _rank_pages: Optional["RankPages"] = None
+
     def __init__(self, llm_args):
         super().__init__(llm_args)
         self.client = XavierClient()
@@ -1144,6 +1202,10 @@ class XavierConnectorWorker(KvCacheConnectorWorker):
         # Map and page-lock shared pages while the engine loads; locking
         # gigabytes takes seconds and must not delay the first request.
         self.client.pages()
+        if self.client.config.get("scale_in_path"):
+            from .scale_in import RankPages
+
+            self._rank_pages = RankPages(self.client, self.rank, kv_cache_tensor)
         if self.client.pd_gpu:
             from .gpu import register_service
 
@@ -1160,6 +1222,9 @@ class XavierConnectorWorker(KvCacheConnectorWorker):
         metadata = self.get_connector_meta()
         if metadata is None:
             return
+        if self._rank_pages is not None and metadata.allocated:
+            self._validate_slots(metadata.allocated)
+            self._rank_pages.invalidate(metadata.allocated)
         self._validate_slots(
             [slot for slot, _ in metadata.loads]
             + [slot for slot, _, _, _ in metadata.shard_loads]
@@ -1292,10 +1357,14 @@ class XavierConnectorWorker(KvCacheConnectorWorker):
 
     def wait_for_save(self, stream):
         metadata = self.get_connector_meta()
-        if metadata is None or not (metadata.saves or metadata.pd_saves):
+        if metadata is None or not (
+            metadata.saves or metadata.pd_saves or metadata.complete
+        ):
             return
         self._validate_slots([slot for _, slot in metadata.saves])
         stream.synchronize()
+        if self._rank_pages is not None:
+            self._rank_pages.record(metadata.complete)
         for state, blocks in metadata.pd_saves:
             from .gpu import service
 

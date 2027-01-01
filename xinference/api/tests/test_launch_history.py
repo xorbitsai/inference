@@ -239,31 +239,29 @@ def test_history_device_metadata_does_not_corrupt_enabled_autostart(
     store, ui_n_gpu, launch_n_gpu
 ):
     launch = {
-        "model_name": "llama",
+        "model_name": "bge-small-en-v1.5",
         "model_uid": "uid-1",
         "model_type": "embedding",
+        "model_engine": "sentence_transformers",
         "n_gpu": launch_n_gpu,
     }
     store.upsert_autostart({"launch": launch}, username="alice")
 
     store.upsert(
-        "llama",
+        launch["model_name"],
         "uid-1",
         launch,
         username="alice",
         ui_data={"n_gpu": ui_n_gpu},
     )
 
-    row = store.list(model_name="llama", username="alice")[0]
+    row = store.list(model_name=launch["model_name"], username="alice")[0]
     assert row["data"]["n_gpu"] == launch_n_gpu
     assert row["ui_data"] == {"n_gpu": ui_n_gpu}
     autostart_entry = store.list_autostart()[0]
     assert autostart_entry["launch"]["n_gpu"] == launch_n_gpu
     normalized_launch = normalize_autostart_model_entry(autostart_entry)["launch"]
-    if launch_n_gpu is None:
-        assert "n_gpu" not in normalized_launch
-    else:
-        assert normalized_launch["n_gpu"] == launch_n_gpu
+    assert normalized_launch["n_gpu"] == launch_n_gpu
 
 
 def test_save_with_autostart_preserves_ui_metadata_in_either_write_order(store):
@@ -609,6 +607,57 @@ async def test_create_handler_requires_model_name(mock_api):
     with pytest.raises(HTTPException) as exc:
         await launch_history.create_launch_history(request=request, api=mock_api)
     assert exc.value.status_code == 400
+    mock_api._launch_history_store.upsert.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "body,detail",
+    [
+        ([], "Request body must be a JSON object"),
+        ("llama", "Request body must be a JSON object"),
+        (None, "Request body must be a JSON object"),
+        ({"model_name": "llama", "data": None}, "data must be a JSON object"),
+        ({"model_name": "llama", "data": []}, "data must be a JSON object"),
+        ({"model_name": "llama", "data": "vllm"}, "data must be a JSON object"),
+        ({"model_name": ["ok"]}, "model_name must be a string"),
+        ({"model_name": 1}, "model_name must be a string"),
+        ({"model_name": "ok", "model_uid": {}}, "model_uid must be a string"),
+        ({"model_name": "ok", "model_uid": 7}, "model_uid must be a string"),
+    ],
+)
+async def test_create_handler_rejects_non_object_body_and_data(mock_api, body, detail):
+    request = _request_with_json(body)
+    with pytest.raises(HTTPException) as exc:
+        await launch_history.create_launch_history(request=request, api=mock_api)
+    assert exc.value.status_code == 400
+    assert exc.value.detail == detail
+    mock_api._launch_history_store.upsert.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "body", [{"model_name": "ok"}, {"model_name": "ok", "model_uid": None}]
+)
+async def test_create_handler_defaults_a_missing_model_uid_to_empty(mock_api, body):
+    response = await launch_history.create_launch_history(
+        request=_request_with_json(body), api=mock_api
+    )
+    assert _json_body(response) == {"status": "ok"}
+    assert mock_api._launch_history_store.upsert.call_args.kwargs["model_uid"] == ""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error", [json.JSONDecodeError("Expecting value", "{", 1), RecursionError()]
+)
+async def test_create_handler_rejects_invalid_json(mock_api, error):
+    request = MagicMock()
+    request.json = AsyncMock(side_effect=error)
+    with pytest.raises(HTTPException) as exc:
+        await launch_history.create_launch_history(request=request, api=mock_api)
+    assert exc.value.status_code == 400
+    assert exc.value.detail == "Request body must be valid JSON"
     mock_api._launch_history_store.upsert.assert_not_called()
 
 

@@ -72,7 +72,7 @@ export async function postEventStreamFetcher<T = any>(
 
     if (!response.ok) {
       const error = await response.clone().json();
-      onError(getErrorText(error?.detail || errorText));
+      onError(getErrorText(error?.detail || error?.error?.message || errorText));
       return;
     }
     if (!data?.stream) {
@@ -98,12 +98,12 @@ export async function postEventStreamFetcher<T = any>(
         if (done) break;
 
         buffer += decoder.decode(value, { stream: true });
-        let pos;
-        while ((pos = buffer.indexOf('\r\n\r\n')) >= 0) {
-          // Check whether a complete data chunk is available.
-          const chunk = buffer.slice(0, pos);
-          buffer = buffer.slice(pos + 4);
-          parseEventData<T>(chunk, onData, onError); // Process each complete data chunk.
+        // OpenAI-compatible endpoints use either LF or CRLF. A network
+        // read may end inside a separator or contain several complete events.
+        const events = buffer.split(/\r?\n\r?\n/);
+        buffer = events.pop() ?? '';
+        for (const event of events) {
+          parseEventData<T>(event, onData, onError);
         }
       }
     } catch (err: any) {
@@ -130,7 +130,7 @@ export async function postEventStreamFetcher<T = any>(
 
 function parseEventData<T>(text: string, next: (data: T) => void, onError: (msg: string) => void) {
   // Split the received data segment.
-  const lines = text.split('\n');
+  const lines = text.split(/\r?\n/);
 
   for (const line of lines) {
     if (line.startsWith('data:')) {
@@ -142,7 +142,7 @@ function parseEventData<T>(text: string, next: (data: T) => void, onError: (msg:
       try {
         const json = JSON.parse(eventData);
         if (json?.error) {
-          onError(json.error);
+          onError(getErrorText(json.error.message ?? json.error));
         } else {
           next(json); // Handle the parsed JSON data.
         }

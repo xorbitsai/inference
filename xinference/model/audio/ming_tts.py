@@ -18,7 +18,7 @@ import threading
 from pathlib import Path
 from typing import TYPE_CHECKING, Optional
 
-from ...core.exceptions import InvalidAudioInputError
+from ...core.exceptions import InvalidAudioInputError, InvalidModelRequestError
 
 if TYPE_CHECKING:
     from .core import AudioModelFamilyV2
@@ -129,9 +129,11 @@ class MingTTSModel:
         from .utils import apply_audio_seed, audio_to_bytes
 
         if stream:
-            raise ValueError("Ming-3.0-tts does not support streaming generation.")
+            raise InvalidModelRequestError(
+                "Ming-3.0-tts does not support streaming generation."
+            )
         if not isinstance(input, str) or not input.strip():
-            raise ValueError("input must be a non-empty string")
+            raise InvalidModelRequestError("input must be a non-empty string")
         if self._model is None:
             raise RuntimeError("Ming TTS model is not loaded")
         if speed != 1.0:
@@ -145,12 +147,15 @@ class MingTTSModel:
         reference = options.pop("prompt_speech", None)
         prompt_text = options.pop("prompt_text", None)
         instruction = options.pop("instruction", options.pop("instruct", None))
-        language = normalize_target_language(
-            options.pop(
-                "language",
-                options.pop("target_language", options.pop("language_id", None)),
+        try:
+            language = normalize_target_language(
+                options.pop(
+                    "language",
+                    options.pop("target_language", options.pop("language_id", None)),
+                )
             )
-        )
+        except ValueError as e:
+            raise InvalidModelRequestError(str(e)) from e
         default_task = "seed" if reference is not None else "ip"
         if (
             self._tiny
@@ -160,9 +165,12 @@ class MingTTSModel:
             default_task = "multilingual"
         if instruction is not None:
             default_task = "freeform"
-        task = normalize_task(options.pop("task", default_task))
+        try:
+            task = normalize_task(options.pop("task", default_task))
+        except ValueError as e:
+            raise InvalidModelRequestError(str(e)) from e
         if task == "podcast":
-            raise ValueError(
+            raise InvalidModelRequestError(
                 "Podcast generation is not supported through the speech API"
             )
         if language is None and task in {"seed", "paralinguistic"}:
@@ -172,7 +180,9 @@ class MingTTSModel:
             language = None
         controls = options.pop("controls", {})
         if not isinstance(controls, dict) or set(controls) - _CONTROLS:
-            raise ValueError(f"controls must contain only {sorted(_CONTROLS)}")
+            raise InvalidModelRequestError(
+                f"controls must contain only {sorted(_CONTROLS)}"
+            )
         controls = controls.copy()
         for key in _CONTROLS - {"speed"}:
             if key in options:

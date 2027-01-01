@@ -287,6 +287,10 @@ msgstr ""
 "实现细节、性能诊断和开发者测试请参阅 `Xavier developer README "
 "<https://github.com/xorbitsai/inference/blob/main/xinference/model/llm/vllm/xavier/README.md>`_."
 
+#: ../../source/user_guide/pd_separation.rst:180
+msgid "For direct Xavier handoff between vLLM replicas, launch fails if Xinference detects incompatible KV cache data types after the engines initialize. Xavier still checks the cache layout during transfer."
+msgstr "当 vLLM 副本之间通过 Xavier 直接传输时，如果 Xinference 在引擎初始化后检测到两端的 KV 缓存数据类型不兼容，模型启动就会失败。Xavier 在传输时仍会检查缓存布局。"
+
 #: ../../source/user_guide/pd_separation.rst:145
 msgid "Transfer failures and incompatible KV cache layouts raise errors instead of silently recomputing the request."
 msgstr "传输失败或 KV 缓存布局不兼容时会报错，而不会静默地重新计算请求。"

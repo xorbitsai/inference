@@ -83,11 +83,15 @@ def match_rerank(
             _spec.model_id = _spec.model_id.format(quantization=q)
         return _spec
 
+    # Match model formats case-insensitively, as match_llm does.
+    requested_format = (
+        model_format.lower() if isinstance(model_format, str) else model_format
+    )
     for spec in specs:
         matched_quantization = _match_quantization(quantization, spec.quantization)
         if (
             model_format
-            and model_format != spec.model_format
+            and requested_format != spec.model_format.lower()
             or quantization
             and matched_quantization is None
         ):
@@ -109,6 +113,13 @@ def match_rerank(
     raise ValueError(
         f"Rerank model {model_name} with format {model_format} and quantization {quantization} not found."
     )
+
+
+def get_default_rerank_engine(model_format: str) -> str:
+    # unlike LLM and for compatibility,
+    # we use sentence_transformers as the default engine for all models,
+    # except GGUF specs which can only run on llama.cpp.
+    return "llama.cpp" if model_format == "ggufv2" else "sentence_transformers"
 
 
 # { rerank model name -> { engine name -> engine params } }

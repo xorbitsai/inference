@@ -43,6 +43,7 @@ require.cache[require.resolve('@/lib/auth-refresh-lock')]!.exports = {
     Promise.resolve(action({ owner: 'test', expires: Date.now() + 15000 })),
 };
 Object.defineProperty(globalThis, 'navigator', { configurable: true, value: dom.window.navigator });
+let hasRouterList = false;
 let compactMode = false;
 Object.defineProperty(window, 'matchMedia', {
   configurable: true,
@@ -77,7 +78,7 @@ require.cache[require.resolve('next/image')]!.exports = {
   __esModule: true,
   default: () => <span />,
 };
-let locale: Locale, isAdmin: boolean, hasModelsList: boolean;
+let locale: Locale, isAdmin: boolean, hasModelsList: boolean, hasModelsRead: boolean;
 const hidden = new Set<string>();
 require('@/contexts/i18n-context');
 require.cache[require.resolve('@/contexts/i18n-context')]!.exports = {
@@ -85,6 +86,7 @@ require.cache[require.resolve('@/contexts/i18n-context')]!.exports = {
 };
 require('@/contexts/global-context');
 require.cache[require.resolve('@/contexts/global-context')]!.exports = {
+  ...require('@/contexts/global-context'),
   useGlobal: () => ({
     globalReady: true,
     fetchGlobalAfterAuth() {},
@@ -96,7 +98,10 @@ require('@/hooks/use-menu-auth');
 require.cache[require.resolve('@/hooks/use-menu-auth')]!.exports = {
   useMenuAuth: () => ({
     isAdmin,
+    hasRouterList,
+    canRegisterModel: isAdmin,
     hasModelsList,
+    hasModelsRead,
     permissionsReady: true,
     canChangePassword: true,
     hasPageAccess: (path: string) => !hidden.has(path),
@@ -105,6 +110,7 @@ require.cache[require.resolve('@/hooks/use-menu-auth')]!.exports = {
 const extensions = require('@/lib/ui-extensions') as typeof import('@/lib/ui-extensions');
 const items = extensions.navigationExtensions as NavigationExtension[];
 const groups = extensions.navigationGroupExtensions as NavigationGroupExtension[];
+const { AppHeader } = require('./app-header') as typeof import('./app-header');
 const { Sidebar } = require('./sidebar') as typeof import('./sidebar');
 const { LayoutContent } = require('./layout-content') as typeof import('./layout-content');
 const { default: PageContainer } =
@@ -117,7 +123,9 @@ beforeEach(() => {
   locale = 'zh';
   isAdmin = true;
   hasModelsList = true;
+  hasRouterList = true;
   compactMode = false;
+  hasModelsRead = false;
   hidden.clear();
   items.length = groups.length = 0;
   host = document.body.appendChild(document.createElement('div'));
@@ -131,11 +139,43 @@ afterEach(async () => {
   items.length = groups.length = 0;
 });
 async function render() {
-  await act(async () => root.render(<Sidebar />));
+  await act(async () =>
+    root.render(
+      <>
+        <Sidebar />
+        <AppHeader />
+      </>
+    )
+  );
 }
 function section(path: string) {
   return host.querySelector(`a[href="${path}"]`)?.closest('section');
 }
+
+it('groups local deployment separately from gateway services and admin tools', async () => {
+  pathname = '/model-services';
+  await render();
+  const deployment = section('/launch-model')!;
+  const gateway = section('/model-services')!;
+  assert.notEqual(deployment, gateway);
+  assert.equal(section('/running-model'), deployment);
+  assert.equal(section('/register-model'), deployment);
+  assert.equal(section('/providers'), gateway);
+  assert.equal(section('/token-router'), undefined);
+  assert.match(gateway.textContent!, /menu.modelGateway.*menu.modelServices.*providers.title/);
+  isAdmin = false;
+  await render();
+  assert.ok(section('/model-services'));
+  assert.equal(section('/providers'), undefined);
+  assert.equal(section('/token-router'), undefined);
+  hasModelsList = false;
+  await render();
+  assert.ok(section('/model-services'));
+  hasRouterList = false;
+  await render();
+  assert.equal(section('/model-services'), undefined);
+  assert.doesNotMatch(host.textContent!, /menu.modelGateway/);
+});
 
 it('keeps legacy items in system and adds localized items to existing or custom sections', async () => {
   groups.push({ id: 'jobs', label: 'Jobs', labels: { zh: '任务' }, before: 'monitoring' });
@@ -208,12 +248,18 @@ it('keeps Model API and both project Star links available with expanded and coll
   }
 });
 
-it('puts the assistant in each page header and keeps its Widget mounted on navigation', async () => {
+function assistantLauncher() {
+  return host.querySelector<HTMLButtonElement>('header button[aria-label^="assistant."]');
+}
+
+it('keeps the assistant before generation history in the app header across navigation', async () => {
+  hasModelsRead = true;
   const get = request.get;
   const post = request.post;
   let sessions = 0;
   const renewals: unknown[] = [];
-  request.get = (async () => ({ enabled: true })) as typeof request.get;
+  request.get = (async (path: string) =>
+    path === '/v1/generation-tasks' ? { items: [] } : { enabled: true }) as typeof request.get;
   request.post = (async (path: string, data: unknown) => {
     if (path === '/v1/assistant/session/renew') {
       renewals.push(data);
@@ -239,15 +285,16 @@ it('puts the assistant in each page header and keeps its Widget mounted on navig
     });
   }
 
-  const getLauncher = () => host.querySelector<HTMLButtonElement>('main header [aria-expanded]')!;
-
   try {
     await renderRoute('/launch-model/llm', 'Launch models');
-    const launcher = getLauncher();
+    const launcher = assistantLauncher();
     assert.ok(launcher);
     assert.equal(launcher.getAttribute('aria-label'), 'assistant.ask');
-    assert.equal(launcher.closest('header')?.querySelector('h1')?.textContent, 'Launch models');
-    assert.equal(launcher.nextElementSibling?.textContent, 'Page action');
+    assert.equal(launcher.closest('main'), null);
+    assert.equal(launcher.nextElementSibling?.getAttribute('aria-label'), 'generations.recent');
+    assert.equal(host.querySelector('main header h1')?.textContent, 'Launch models');
+    assert.equal(host.querySelector('main header > button')?.textContent, 'Page action');
+    assert.equal(host.querySelector('main [aria-label="assistant.ask"]'), null);
     assert.equal(launcher.getAttribute('aria-expanded'), 'false');
     await act(async () => launcher.click());
     const panel = document.getElementById(launcher.getAttribute('aria-controls')!);
@@ -260,11 +307,9 @@ it('puts the assistant in each page header and keeps its Widget mounted on navig
     );
 
     await renderRoute('/running-model', 'Running models');
-    const nextLauncher = getLauncher();
-    assert.equal(
-      nextLauncher.closest('header')?.querySelector('h1')?.textContent,
-      'Running models'
-    );
+    const nextLauncher = assistantLauncher();
+    assert.equal(nextLauncher, launcher);
+    assert.equal(host.querySelector('main header h1')?.textContent, 'Running models');
     assert.equal(nextLauncher.getAttribute('aria-label'), 'assistant.close');
     assert.equal(nextLauncher.getAttribute('aria-expanded'), 'true');
     assert.equal(nextLauncher.getAttribute('aria-controls'), panel.id);
@@ -341,7 +386,7 @@ for (const closeDuringRefresh of [false, true]) {
           </LayoutContent>
         );
       });
-      const launcher = host.querySelector<HTMLButtonElement>('main header [aria-expanded]')!;
+      const launcher = assistantLauncher()!;
       await act(async () => launcher.click());
       assert.equal(refresh.mock.callCount(), 1);
       assert.deepEqual(sessionTokens, []);
@@ -396,7 +441,7 @@ it('keeps one-minute assistant access valid in a hidden tab', async (context) =>
       </LayoutContent>
     );
   });
-  const launcher = host.querySelector<HTMLButtonElement>('main header [aria-expanded]')!;
+  const launcher = assistantLauncher()!;
   await act(async () => launcher.click());
   assert.equal(renewals.length, 0);
   await act(async () => context.mock.timers.tick(ticketDelay));
@@ -427,7 +472,7 @@ it('closes the compact assistant on Escape from its own Widget iframe', async (c
       </LayoutContent>
     );
   });
-  const launcher = host.querySelector<HTMLButtonElement>('main header [aria-expanded]')!;
+  const launcher = assistantLauncher()!;
   await act(async () => launcher.click());
   const iframe = host.querySelector('iframe')!;
   assert.equal(iframe.closest('aside')?.getAttribute('aria-modal'), 'true');
@@ -475,12 +520,13 @@ it('shows the assistant only when model list access and the integration are avai
     hasModelsList = false;
     await renderPage();
     assert.equal(availabilityChecks, 0);
-    assert.equal(host.querySelector('main header [aria-expanded]'), null);
+    assert.equal(assistantLauncher(), null);
 
     hasModelsList = true;
+    hasRouterList = true;
     await renderPage();
     assert.equal(availabilityChecks, 1);
-    assert.equal(host.querySelector('main header [aria-expanded]'), null);
+    assert.equal(assistantLauncher(), null);
   } finally {
     request.get = get;
   }
@@ -495,8 +541,64 @@ function accountToken(id: number, name: string) {
     '.signature'
   );
 }
+it('keeps generation history and account controls outside the page action bar', async () => {
+  const auth = require('@/lib/auth-storage') as typeof import('@/lib/auth-storage');
+  const { GenerationContext } = require('./generation-context');
+  await auth.setAuthTokens(accountToken(11, 'alice'), 'refresh-A');
+  await act(async () => {
+    root.render(
+      <GenerationContext.Provider value={{ launcher: <button>Recent generations</button> }}>
+        <AppHeader />
+        <main>
+          <PageContainer title="Fine tuning" extraContent={<button>Create task</button>} />
+        </main>
+      </GenerationContext.Provider>
+    );
+  });
+  const header = host.querySelector('header')!;
+  assert.ok(header.textContent?.includes('Recent generations'));
+  assert.ok(host.querySelector('main header')?.textContent?.includes('Create task'));
+  assert.ok(!host.querySelector('main')?.textContent?.includes('Recent generations'));
+  const account = header.querySelector<HTMLButtonElement>(
+    '[aria-label^="preferences.accountSettings"]'
+  )!;
+  assert.equal(account.getAttribute('aria-expanded'), 'false');
+  // A disclosure over the account panel, not an ARIA menu: the panel is a plain
+  // container of links, so no menu popup role is advertised.
+  assert.equal(account.getAttribute('aria-haspopup'), null);
+  assert.equal(account.getAttribute('aria-controls'), 'account-menu-panel');
+  await act(async () => account.click());
+  assert.equal(account.getAttribute('aria-expanded'), 'true');
+  assert.equal(
+    header.querySelector('a[href="/account"]')?.textContent,
+    'preferences.accountSettings'
+  );
+  assert.equal(header.querySelectorAll('a[href^="/account"]').length, 1);
+  assert.ok(header.querySelector('[aria-label="common.loginOut"]'));
+  await act(async () => {
+    account.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+  });
+  assert.equal(account.getAttribute('aria-expanded'), 'false');
+  await act(async () => account.click());
+  assert.equal(account.getAttribute('aria-expanded'), 'true');
+  await act(async () => {
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+  });
+  assert.equal(account.getAttribute('aria-expanded'), 'false');
+  assert.equal(document.getElementById('account-menu-panel')?.hasAttribute('hidden'), true);
+});
+
 async function openPassword() {
-  const button = host.querySelector<HTMLButtonElement>(
+  const account = host.querySelector<HTMLButtonElement>(
+    '[aria-label^="preferences.accountSettings"]'
+  )!;
+  if (account.getAttribute('aria-expanded') !== 'true') {
+    await act(async () => account.click());
+  }
+  const panel = document.getElementById('account-menu-panel');
+  assert.ok(panel);
+  assert.equal(panel.hasAttribute('hidden'), false);
+  const button = panel.querySelector<HTMLButtonElement>(
     '[aria-label="userManagement.changePassword"]'
   );
   assert.ok(button);
@@ -984,4 +1086,17 @@ it('restores a forced-password login after a new page mount and completes safe r
     transport = originalAdapter;
     globalThis.fetch = originalFetch;
   }
+});
+
+it('leaves room for chat on narrow model pages without changing the desktop preference', async () => {
+  pathname = '/running-model/duplex-mini';
+  compactMode = true;
+  await render();
+  assert.ok(host.querySelector('button[aria-label="common.unfold"]'));
+  await act(async () => host.querySelector<HTMLButtonElement>('button')!.click());
+  assert.ok(host.querySelector('button[aria-label="common.packUp"]'));
+  await act(async () => host.querySelector<HTMLButtonElement>('button')!.click());
+  pathname = '/running-model';
+  await render();
+  assert.ok(host.querySelector('button[aria-label="common.packUp"]'));
 });

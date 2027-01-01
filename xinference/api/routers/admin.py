@@ -20,6 +20,12 @@ from pydantic import BaseModel
 
 from ... import __version__
 from ...constants import XINFERENCE_TOKEN_ROUTER_ENABLED
+from ...core.monitor_config_store import (
+    BUNDLED_DASHBOARD_UIDS,
+    GRAFANA_PATH,
+    MonitorConfigStore,
+    bundled_grafana_enabled,
+)
 from ...core.rpc_context import actor_call
 from ...core.virtual_env_manager import VirtualEnvConflictError
 from ...core.worker_relaunch import validate_relaunch_options
@@ -142,6 +148,15 @@ async def get_supervisor_info(
         raise HTTPException(status_code=500, detail=str(e))
 
 
+def _relaunch_body(raw: bytes) -> Any:
+    try:
+        return json.loads(raw) if raw else {}
+    except RecursionError:
+        # A body nested past the decoder's depth limit raises RecursionError,
+        # a RuntimeError, which the relaunch routes answer as a conflict.
+        raise ValueError("Request body must be valid JSON") from None
+
+
 async def _relaunch_service(
     request: Request, command: str, tracker: Optional[ReplicaDrainRequests] = None
 ) -> JSONResponse:
@@ -149,7 +164,7 @@ async def _relaunch_service(
 
     try:
         raw = await request.body()
-        body = json.loads(raw) if raw else {}
+        body = _relaunch_body(raw)
         if not isinstance(body, dict) or set(body) - {
             "python_executable",
             "request_id",
@@ -283,7 +298,7 @@ async def relaunch_worker(
 ) -> JSONResponse:
     try:
         raw = await request.body()
-        body = json.loads(raw) if raw else {}
+        body = _relaunch_body(raw)
         if not isinstance(body, dict) or set(body) - {
             "python_executable",
             "request_id",
@@ -414,7 +429,14 @@ async def cache_model(
 ) -> JSONResponse:
     """Download model artifacts into one worker cache without deployment."""
     try:
-        payload = await request.json()
+        try:
+            payload = await request.json()
+        except RecursionError:
+            # A body nested past the decoder's depth limit. RecursionError is a
+            # RuntimeError, so the handler below would report it as a 503.
+            raise HTTPException(
+                status_code=400, detail="Request body must be valid JSON"
+            ) from None
         if not isinstance(payload, dict):
             raise ValueError("Invalid input. Expected a JSON object.")
         internal_keys = sorted(key for key in payload if key.startswith("_"))
@@ -757,20 +779,34 @@ async def get_progress(
         raise HTTPException(status_code=500, detail=str(e))
 
 
+def _configured_dashboard_keys(store: MonitorConfigStore, bundled: bool) -> list[str]:
+    tabs = store.get_configured_dashboard_keys()
+    if bundled and not XINFERENCE_TOKEN_ROUTER_ENABLED:
+        return [key for key in tabs if key != "token_router"]
+    return tabs
+
+
 async def get_ui_config(request: Request) -> JSONResponse:
     store = request.app.state.monitor_config_store
     mon = store.get_all()
     dashboards = store.get_dashboards()
+    bundled = bundled_grafana_enabled(mon["grafana_url"])
 
     return JSONResponse(
         content={
             "grafana_url": mon["grafana_url"],
-            "grafana_datasource": mon["grafana_datasource"],
-            "grafana_alert_datasource": mon["grafana_alert_datasource"],
+            "grafana_bundled": bundled,
+            "grafana_dashboard_locales": BUNDLED_DASHBOARD_UIDS if bundled else {},
+            # Preserve external settings in the store, but never override the
+            # provisioned data source and cluster on the bundled dashboards.
+            "grafana_datasource": "" if bundled else mon["grafana_datasource"],
+            "grafana_alert_datasource": (
+                "" if bundled else mon["grafana_alert_datasource"]
+            ),
             "grafana_dashboard_uid": dashboards.get("overview", "xinference-overview"),
             "grafana_dashboards": dashboards,
-            "grafana_dashboards_configured": store.get_configured_dashboard_keys(),
-            "cluster_name": mon["cluster_name"],
+            "grafana_dashboards_configured": _configured_dashboard_keys(store, bundled),
+            "cluster_name": "" if bundled else mon["cluster_name"],
             "es_enabled": bool(os.environ.get("XINFERENCE_ES_URL", "")),
             "auth_advanced": os.environ.get("XINFERENCE_AUTH_ADVANCED", "true").lower()
             not in ("0", "false", "no"),
@@ -802,11 +838,14 @@ async def get_monitor_config(request: Request) -> JSONResponse:
     return JSONResponse(
         content={
             "grafana_url": all_cfg["grafana_url"],
+            "grafana_bundled_url": GRAFANA_PATH if bundled_grafana_enabled() else "",
             "grafana_datasource": all_cfg["grafana_datasource"],
             "grafana_alert_datasource": all_cfg["grafana_alert_datasource"],
             "cluster_name": all_cfg["cluster_name"],
             "grafana_dashboards": dashboards,
-            "grafana_dashboards_configured": store.get_configured_dashboard_keys(),
+            "grafana_dashboards_configured": _configured_dashboard_keys(
+                store, bundled_grafana_enabled(all_cfg["grafana_url"])
+            ),
             "sources": sources,
         }
     )
@@ -851,7 +890,12 @@ async def check_grafana(
     request: Request,
     body: CheckGrafanaRequest = Body(...),
 ) -> JSONResponse:
-    grafana_url = body.grafana_url.rstrip("/")
+    from .grafana import GRAFANA_ORIGIN
+
+    if bundled_grafana_enabled(body.grafana_url):
+        grafana_url = GRAFANA_ORIGIN + GRAFANA_PATH
+    else:
+        grafana_url = body.grafana_url.rstrip("/")
     if not grafana_url:
         return JSONResponse(
             content={"ok": False, "error": "Grafana URL is empty"},
@@ -1788,10 +1832,12 @@ def _parse_relative_time(
             return None
     # ISO 8601 timestamp (e.g. "2026-05-28T03:00:00.000Z")
     try:
-        return datetime.fromisoformat(expr.replace("Z", "+00:00"))
+        parsed = datetime.fromisoformat(expr.replace("Z", "+00:00"))
     except (ValueError, TypeError):
-        pass
-    return None
+        return None
+    # Without an offset the time is read as UTC, like the stored log times, so
+    # it can be compared with them.
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
 
 
 def _freeze_es_time_bounds(
@@ -2053,16 +2099,8 @@ async def _search_audit_from_file(
                 if not isinstance(entry, dict):
                     continue
 
-                ts_str = entry.get("@timestamp", "")
-                if t_from or t_to:
-                    try:
-                        ts = datetime.fromisoformat(ts_str.replace("Z", "+00:00"))
-                    except (ValueError, TypeError):
-                        continue
-                    if t_from and ts < t_from:
-                        continue
-                    if t_to and ts > t_to:
-                        continue
+                if not _audit_entry_in_time_range(entry, t_from, t_to):
+                    continue
 
                 if not all(
                     _match_substring(entry.get(field), needle)
@@ -2615,7 +2653,7 @@ def register_routes(api: "RESTfulAPI") -> None:
     )
 
     router.add_api_route(
-        "/v1/requests/{request_id}/progress",
+        "/v1/requests/{request_id:path}/progress",
         get_progress,
         methods=["GET"],
         dependencies=([Security(auth, scopes=["models:read"])] if is_auth else None),

@@ -15,11 +15,10 @@
         "#system_numpy# ; #engine# == \"transformers\"",
         "qwen_omni_utils==0.0.9 ; #engine# == \"vllm\"",
         "#system_numpy# ; #engine# == \"vllm\"",
-        "vllm==0.22.1 ; #engine# == \"vllm\"",
+        "vllm>=0.23,<0.24 ; #engine# == \"vllm\"",
         "transformers==4.57.6 ; #engine# == \"vllm\""
       ],
       "extra_index_url": [
-        "https://wheels.vllm.ai/0.22.1/cu130",
         "https://download.pytorch.org/whl/cu130"
       ],
       "index_strategy": "unsafe-best-match"

@@ -20,15 +20,35 @@ the same model and sampling code.
 """
 
 import asyncio
+import json
+import random
 import types
+from concurrent.futures import Future, ThreadPoolExecutor
 from typing import List
 
 import pytest
+import pytest_asyncio
 import torch
+from transformers import BatchEncoding
 from transformers.cache_utils import DynamicCache
 
+from .....api.tests.test_chat_stream_usage import _stream_completion
+from .....core.replica_load import EngineLoad, ReplicaLoad
+from .....types import LoRA
 from ....scheduler.batch import BatchScheduler
 from ....scheduler.chunked import ChunkedPrefillScheduler
+from ....scheduler.request import InferenceRequest
+from .. import prefill_sdpa as sdpa
+from ..chatglm import ChatglmPytorchChatModel
+from ._prefill_utils import (
+    _config,
+    _continuation_engine,
+    _family,
+    _llama_config,
+    _make_model,
+    _mistral_config,
+    _WordTokenizer,
+)
 
 # CI pins transformers 4.57 for some jobs; the chunked path falls back to step
 # batching there, so these tests only make sense on transformers >= 5.
@@ -42,171 +62,32 @@ if not (
     )
 
 
-class _WordTokenizer:
-    padding_side = "left"
-    eos_token_id = 2
-    pad_token_id = 1
-    bos_token_id = 1
+class _PiecesTokenizer(_WordTokenizer):
+    """Decode the n-th generated token to the n-th piece, whatever its id,
+    and clean up tokenization spaces like Hugging Face tokenizers do."""
 
-    def __call__(self, prompts, padding=False, **kwargs):
-        if isinstance(prompts, str):
-            prompts = [prompts]
-        rows = [
-            [(3 + sum(prompt.encode()) + i * 7) % 64 for i in range(9)]
-            for prompt in prompts
-        ]
-        if padding:
-            max_len = max(len(row) for row in rows)
-            rows = [[1] * (max_len - len(row)) + row for row in rows]
-        return types.SimpleNamespace(input_ids=rows)
+    def __init__(self, pieces):
+        self._pieces = pieces
 
     def decode(self, tokens, **kwargs):
-        return " ".join(str(token) for token in tokens)
-
-
-def _family():
-    return types.SimpleNamespace(
-        model_name="test",
-        model_family=None,
-        model_ability=["generate", "chat"],
-        model_specs=[
-            types.SimpleNamespace(
-                model_revision=None, model_format="pytorch", quantization="none"
-            )
-        ],
-        stop=None,
-        stop_token_ids=None,
-        reasoning_start_tag=None,
-        reasoning_end_tag=None,
-        tool_parser=None,
-        chat_template=None,
-        chat_tool_parser_group=None,
-    )
-
-
-def _llama_config():
-    from transformers import LlamaConfig
-
-    return LlamaConfig(
-        vocab_size=64,
-        hidden_size=32,
-        intermediate_size=64,
-        num_hidden_layers=2,
-        num_attention_heads=4,
-        num_key_value_heads=2,
-    )
-
-
-class _TinyCausalWrapper(torch.nn.Module):
-    """Small Qwen3.5-style hybrid model (linear + full attention layers)."""
-
-    def __init__(self, config, text_model_cls):
-        super().__init__()
-        self.config = config
-        self.model = text_model_cls(config)
-        self.lm_head = torch.nn.Linear(
-            config.hidden_size, config.vocab_size, bias=False
-        )
-
-    def get_input_embeddings(self):
-        return self.model.embed_tokens
-
-    def forward(
-        self,
-        input_ids=None,
-        attention_mask=None,
-        position_ids=None,
-        cache=None,
-        use_cache=True,
-        logits_to_keep=0,
-        past_key_values=None,
-        **kwargs,
-    ):
-        cache = cache if cache is not None else past_key_values
-        out = self.model(
-            input_ids=input_ids,
-            attention_mask=attention_mask,
-            position_ids=position_ids,
-            cache=cache,
-            use_cache=use_cache,
-        )
-        hidden = out.last_hidden_state
-        if logits_to_keep:
-            hidden = hidden[:, -logits_to_keep:, :]
-        return types.SimpleNamespace(
-            logits=self.lm_head(hidden),
-            cache=out.cache,
-            past_key_values=out.cache,
-        )
-
-
-def _mistral_config():
-    from transformers import MistralConfig
-
-    return MistralConfig(
-        vocab_size=64,
-        hidden_size=32,
-        intermediate_size=64,
-        num_hidden_layers=2,
-        num_attention_heads=4,
-        num_key_value_heads=2,
-        sliding_window=4,
-        max_position_embeddings=256,
-    )
-
-
-def _make_model(monkeypatch, tmp_path, model_config, hybrid=False, sliding=False):
-    from ..core import PytorchChatModel
-
-    model = PytorchChatModel("test-0", _family(), str(tmp_path), model_config)
-
-    if sliding:
-        from transformers import MistralForCausalLM
-
-        inner = MistralForCausalLM(_mistral_config()).eval()
-    elif hybrid:
-        from transformers.models.qwen3_5.configuration_qwen3_5 import Qwen3_5TextConfig
-        from transformers.models.qwen3_5.modeling_qwen3_5 import Qwen3_5TextModel
-
-        layer_types = ["linear_attention"] * 3 + ["full_attention"]
-        config = Qwen3_5TextConfig(
-            vocab_size=64,
-            hidden_size=32,
-            intermediate_size=64,
-            num_hidden_layers=len(layer_types),
-            num_attention_heads=4,
-            num_key_value_heads=2,
-            head_dim=8,
-            layer_types=layer_types,
-            linear_num_key_heads=2,
-            linear_num_value_heads=2,
-            linear_key_head_dim=8,
-            linear_value_head_dim=8,
-            linear_conv_kernel_dim=4,
-            max_position_embeddings=256,
-        )
-        inner = _TinyCausalWrapper(config, Qwen3_5TextModel).eval()
-        inner.get_memory_footprint = lambda: 0
-    else:
-        from transformers import LlamaForCausalLM
-
-        inner = LlamaForCausalLM(_llama_config()).eval()
-
-    tokenizer = _WordTokenizer()
-
-    def _load(**kwargs):
-        return inner, tokenizer
-
-    monkeypatch.setattr(model, "_load_model", _load)
-    monkeypatch.setattr(model, "_get_full_prompt", lambda *args, **kwargs: "hello")
-    model.load()
-    return model
-
-
-def _config(**overrides):
-    config = {"device": "cpu", "max_num_seqs": 4, "max_tokens": 8}
-    config.update(overrides)
-    return config
+        text = "".join(self._pieces[: len(tokens)])
+        if kwargs["clean_up_tokenization_spaces"]:
+            # Same replacements, in the same order, as
+            # PreTrainedTokenizerBase.clean_up_tokenization.
+            for old, new in (
+                (" .", "."),
+                (" ?", "?"),
+                (" !", "!"),
+                (" ,", ","),
+                (" ' ", "'"),
+                (" n't", "n't"),
+                (" 'm", "'m"),
+                (" 's", "'s"),
+                (" 've", "'ve"),
+                (" 're", "'re"),
+            ):
+                text = text.replace(old, new)
+        return text
 
 
 async def _chat(model, prompt, config):
@@ -226,6 +107,571 @@ async def _stream_text(model, prompt, config):
         if chunk["choices"]
     )
     return text, chunks
+
+
+@pytest_asyncio.fixture
+async def chunked_backlog_model(monkeypatch, tmp_path):
+    torch.manual_seed(1)
+    model = _make_model(
+        monkeypatch,
+        tmp_path,
+        _config(enable_chunked_prefill=True, max_num_seqs=1, max_num_batched_tokens=3),
+    )
+    assert isinstance(model._batch_scheduler, ChunkedPrefillScheduler)
+    try:
+        yield model
+    finally:
+        await model.stop_scheduler()
+
+
+@pytest.mark.asyncio
+async def test_chunked_backlog_allows_replica_drain(chunked_backlog_model):
+    from .....core.model import ModelActor
+
+    model = chunked_backlog_model
+    await _chat(model, "hello", {"max_tokens": 1, "temperature": 0.0})
+    assert model.get_engine_load() == EngineLoad()
+
+    actor = ModelActor.__new__(ModelActor)
+    actor._model = actor._engine_load_reporter = model
+    actor._model_state = "ready"
+    actor._replica_concurrency = 1
+    actor._serve_count = 0
+    actor._replica_idle_since = 0.0
+    load = await actor.get_replica_load()
+    assert load == ReplicaLoad(queued=0, oldest_wait=0.0, spare=1)
+    assert await actor.begin_replica_drain(0.0)
+
+
+@pytest.mark.asyncio
+async def test_chunked_backlog_tracks_waiting_queue(chunked_backlog_model, monkeypatch):
+    model = chunked_backlog_model
+    scheduler = model._batch_scheduler
+    now = 10.0
+    monkeypatch.setattr(
+        "xinference.model.scheduler.batch.time",
+        types.SimpleNamespace(monotonic=lambda: now),
+    )
+    messages = [{"role": "user", "content": "hello"}]
+
+    async def enqueue(**overrides):
+        future: Future[object] = Future()
+        config = {"max_tokens": 1, "temperature": 0.0, **overrides}
+        await scheduler.add_request(messages, future, "chat", config)
+        return future
+
+    original_prefetch = scheduler._prefetch_request
+
+    async def prefetch(req):
+        nonlocal now
+        now += 5
+        assert model.get_engine_load() == EngineLoad()
+        await original_prefetch(req)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(scheduler, "_prefetch_request", prefetch)
+        await enqueue()
+    now += 1
+    assert model.get_engine_load() == EngineLoad(waiting=1, backlog_seconds=1.0)
+    second = await enqueue()
+    for age in (2.0, 3.0, 4.0):
+        now += 1
+        assert await scheduler.step()
+        load = model.get_engine_load()
+        assert (load.waiting, load.backlog_seconds) == (1, age)
+
+    # Finish the second request without sampling load during the idle interval.
+    for _ in range(3):
+        assert await scheduler.step()
+    assert second.done()
+    now += 10
+    await enqueue(request_id="last")
+    now += 2
+    assert model.get_engine_load() == EngineLoad(waiting=1, backlog_seconds=2.0)
+
+    assert await scheduler.abort_request("last") == "DONE"
+    assert not await scheduler.step()
+    assert model.get_engine_load() == EngineLoad()
+
+
+@pytest.mark.parametrize("hybrid", [False, True])
+def test_reserved_kv_append_and_retry(monkeypatch, tmp_path, hybrid):
+    from ..kv_cache import _ReservedDynamicLayer
+
+    torch.manual_seed(7)
+    engine = _make_model(
+        monkeypatch, tmp_path, _config(), hybrid=hybrid
+    )._chunked_engine
+    assert engine._direct_prefill
+    ids = list(range(3, 16))
+    prefix = engine.pool.create("prefix")
+    engine._forward_arrays([prefix], [ids[:5]])
+    cache = engine.pool.create("request")
+    cache.reserve(len(ids))
+    cache.copy_from(prefix, 5)
+    layers = [t.idx for t in engine.traits.layers if t.attention]
+    before = {i: tuple(x.clone() for x in cache.attention_state(i)) for i in layers}
+
+    # Fail after a layer wrote the tail. No prefix or length should be published.
+    update = _ReservedDynamicLayer.update
+
+    def fail(*args, **kwargs):
+        update(*args, **kwargs)
+        raise RuntimeError("injected failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(_ReservedDynamicLayer, "update", fail)
+        with pytest.raises(RuntimeError, match="injected failure"):
+            engine._launch_arrays([cache], [[1, 2, 3]])
+
+    pending = engine._launch_arrays([cache], [ids[5:9]])
+    assert cache.length == 5
+    for i in layers:
+        layer = pending["out_cache"].layers[i]
+        assert isinstance(layer, _ReservedDynamicLayer)
+        assert layer._storage is cache._kv[i]
+        assert layer.get_seq_length() == 9
+        torch.testing.assert_close(cache.attention_state(i), before[i])
+        torch.testing.assert_close(prefix.attention_state(i), before[i])
+
+    engine._finish_arrays(pending)
+    assert cache.length == 9
+    for i in layers:
+        assert cache.attention_state(i)[0].shape[-2] == 9
+    logits = engine._forward_arrays([cache], [ids[9:]])
+    torch.testing.assert_close(
+        logits, engine._raw_forward_logits(ids), atol=1e-4, rtol=1e-4
+    )
+    assert cache.length == len(ids)
+    for i in layers:
+        torch.testing.assert_close(prefix.attention_state(i), before[i])
+
+
+def test_reserved_kv_requires_exclusive_capacity(monkeypatch, tmp_path):
+    from ..kv_cache import RequestKVCache, _ReservedDynamicLayer, gather_batch_cache
+
+    engine = _make_model(monkeypatch, tmp_path, _config())._chunked_engine
+    cache = RequestKVCache(engine.traits, block_size=1)
+    engine._forward_arrays([cache], [[3, 4, 5]])
+
+    def gather(width, rows=1):
+        result, _ = gather_batch_cache(
+            engine.traits,
+            [cache] * rows,
+            engine._model.config,
+            engine._input_device,
+            prefill_width=width,
+        )
+        return result.layers[0]
+
+    assert not isinstance(gather(2), _ReservedDynamicLayer)  # no reserve
+    cache.reserve(8)
+    assert not isinstance(gather(0), _ReservedDynamicLayer)  # persistent decode
+    assert not isinstance(gather(1), _ReservedDynamicLayer)
+    assert not isinstance(gather(2, 2), _ReservedDynamicLayer)
+    layer = gather(2)
+    assert isinstance(layer, _ReservedDynamicLayer)
+    # A model that appends a different width must use ordinary concatenation.
+    one = torch.ones_like(cache.attention_state(0)[0][:, :, :1])
+    keys, values = layer.update(one, one)
+    assert keys.shape[-2] == values.shape[-2] == 4
+    assert not keys.is_set_to(cache._kv[0][0][:, :, :4])
+    assert cache.attention_state(0)[0].shape[-2] == 3
+
+
+def test_continuation_late_hook_cannot_corrupt_prefix():
+    engine = _continuation_engine("llama")
+    assert engine.probe() and engine._direct_prefill
+    tokens = list(range(3, 19))
+    cache = engine.pool.create("custom")
+    cache.reserve(len(tokens))
+    engine._forward_arrays([cache], [tokens[:6]])
+    before = tuple(x.clone() for x in cache.attention_state(0))
+
+    def corrupt(model, args, kwargs, output):
+        kwargs[engine._cache_kwarg].layers[0].keys[:, :, :6].add_(1)
+        raise RuntimeError("custom forward failed")
+
+    with engine._model.register_forward_hook(corrupt, with_kwargs=True):
+        with pytest.raises(RuntimeError, match="custom forward failed"):
+            engine._forward_arrays([cache], [tokens[6:]])
+    assert cache.length == 6
+    torch.testing.assert_close(cache.attention_state(0), before, rtol=0, atol=0)
+    logits = engine._forward_arrays([cache], [tokens[6:]])
+    torch.testing.assert_close(logits, engine._raw_forward_logits(tokens))
+
+
+@pytest.mark.parametrize("global_hook", [False, True])
+def test_continuation_hook_during_gather(monkeypatch, global_hook):
+    from threading import Event
+
+    from .. import chunked_prefill as cp
+    from ..kv_cache import _ReservedDynamicLayer
+
+    engine = _continuation_engine("llama")
+    assert engine.probe() and engine._direct_prefill
+    cache = engine.pool.create("late")
+    cache.reserve(16)
+    engine._forward_arrays([cache], [[1, 2, 3]])
+    before = tuple(t.clone() for t in cache.attention_state(0))
+    ready, resume = Event(), Event()
+    gather = cp.gather_batch_cache
+
+    def pause(*args, **kwargs):
+        result = gather(*args, **kwargs)
+        if ready.is_set():
+            assert not isinstance(result[0].layers[0], _ReservedDynamicLayer)
+            return result
+        assert isinstance(result[0].layers[0], _ReservedDynamicLayer)
+        ready.set()
+        assert resume.wait(10)
+        return result
+
+    def corrupt(module, args, output):
+        if module is engine._model:
+            layer = engine._get_output_cache(output).layers[0]
+            layer.keys.zero_()
+            layer.values.zero_()
+            raise RuntimeError("late hook")
+
+    monkeypatch.setattr(cp, "gather_batch_cache", pause)
+    register = (
+        torch.nn.modules.module.register_module_forward_hook
+        if global_hook
+        else engine._model.register_forward_hook
+    )
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        job = pool.submit(engine._forward_arrays, [cache], [[4, 5]])
+        assert ready.wait(10)
+        with register(corrupt):
+            resume.set()
+            assert not sdpa.standard_decoder(engine._model)
+            with pytest.raises(RuntimeError, match="late hook"):
+                job.result(timeout=10)
+    assert cache.length == 3
+    torch.testing.assert_close(cache.attention_state(0), before, rtol=0, atol=0)
+
+
+def test_continuation_cache_attribute_access_is_isolated():
+    from ..kv_cache import _ReservedDynamicLayer
+
+    storage = [torch.randn(1, 2, 8, 4) for _ in range(2)]
+    prefix = tuple(t[:, :, :3].clone() for t in storage)
+    layer = _ReservedDynamicLayer(storage, 3, 2)
+    tail = torch.ones(1, 2, 2, 4)
+    result = layer.update(tail, tail)
+    assert all(t.is_set_to(s[:, :, :5]) for t, s in zip(result, storage))
+    # Even a hook registered after the last module check gets isolated tensors.
+    layer.keys.zero_()
+    layer.values.zero_()
+    assert layer.get_seq_length() == 5
+    for original, expected in zip(storage, prefix):
+        torch.testing.assert_close(original[:, :, :3], expected, atol=0, rtol=0)
+        torch.testing.assert_close(original[:, :, 3:5], tail)
+
+
+def test_continuation_probe_rejects_modified_prefix(monkeypatch):
+    from ..kv_cache import _ReservedDynamicLayer
+
+    engine = _continuation_engine("llama")
+    update = _ReservedDynamicLayer.update
+
+    def corrupt(self, *args, **kwargs):
+        keys, values = update(self, *args, **kwargs)
+        # Keep the logits unchanged so only the prefix check can detect this.
+        original = keys.clone()
+        keys[:, :, 0].add_(1)
+        return original, values
+
+    monkeypatch.setattr(_ReservedDynamicLayer, "update", corrupt)
+    assert engine.probe() and not engine._direct_prefill
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        torch.cuda.OutOfMemoryError("probe OOM"),
+        RuntimeError("CUDA error: device-side assert triggered"),
+    ],
+)
+def test_continuation_probe_propagates_device_error(monkeypatch, tmp_path, error):
+    from ..kv_cache import _ReservedDynamicLayer
+
+    model = _make_model(monkeypatch, tmp_path, _config())
+
+    def fail(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(_ReservedDynamicLayer, "update", fail)
+    with pytest.raises(type(error), match=str(error)):
+        model._create_chunked_engine()
+
+
+@pytest.fixture
+def sampling_engine():
+    from ..chunked_prefill import ChunkedPrefillEngine
+
+    model = types.SimpleNamespace(
+        _model=None,
+        _tokenizer=_WordTokenizer(),
+        get_builtin_stop_token_ids=lambda: (),
+        handle_batch_inference_results=lambda reqs: None,
+    )
+    return ChunkedPrefillEngine(model, {})
+
+
+def _sampling_request(ids, **config):
+    req = InferenceRequest("prompt", None, True, "generate", config)
+    req.sanitized_generate_config = {"max_tokens": 10, **config}
+    req.prompt_tokens = ids
+    return req
+
+
+@pytest.mark.parametrize("rows", [1, 2])
+def test_fp16_small_temperature_sampling(sampling_engine, rows):
+    # 8 / 1e-4 exceeds the fp16 maximum. Either maximum is a valid draw.
+    params = dict(repetition_penalty=1.0, top_p=1.0, top_k=0)
+    requests = [_sampling_request([1], temperature=1e-4, **params)]
+    if rows == 2:
+        requests.append(_sampling_request([1], temperature=0.0, **params))
+
+    logits = torch.tensor([[8.0, 8.0, 0.0, -1.0]] * rows, dtype=torch.float16)
+    tokens = sampling_engine._sample_tokens(requests, logits)
+
+    assert len(tokens) == rows
+    assert all(token in (0, 1) for token in tokens)
+
+
+@pytest.mark.parametrize("top_p", [1.0, 0.95])
+def test_fp16_small_temperature_keeps_neighbours_and_order(sampling_engine, top_p):
+    # The penalty drops token 10 below each row's own pair of top tokens.
+    params = dict(repetition_penalty=1.1, top_p=top_p, top_k=2)
+    temperatures = [0.8, 1e-4, 0.0, 0.8, 1e-4]
+    reqs = [_sampling_request([10], temperature=t, **params) for t in temperatures]
+    logits = torch.zeros((len(reqs), 11), dtype=torch.float16)
+    logits[:, 10] = 8.5
+    for row in range(len(reqs)):
+        logits[row, 2 * row : 2 * row + 2] = 8.0
+
+    tokens = sampling_engine._sample_tokens(reqs, logits)
+
+    assert [token // 2 for token in tokens] == list(range(len(reqs)))
+
+
+@pytest.mark.parametrize("rows", [1, 2])
+def test_fp16_greedy_with_small_temperature_applies_penalty(sampling_engine, rows):
+    # In fp16, 8 / 1.0001 rounds back to 8 even before temperature scaling.
+    # In float32 the unseen token wins in each row.
+    params = dict(temperature=1e-4, top_p=0.0, repetition_penalty=1.0001)
+    reqs = [_sampling_request([i], **params) for i in (1, 0)[:rows]]
+    logits = torch.tensor([[8.0, 8.0, 0.0, -1.0]] * rows, dtype=torch.float16)
+
+    assert sampling_engine._sample_tokens(reqs, logits) == [0, 1][:rows]
+
+
+def test_repetition_penalty_below_one_rewards_history(sampling_engine):
+    params = dict(temperature=0.0, repetition_penalty=0.8)
+    first = _sampling_request([1], **params)
+    second = _sampling_request([0, 0], **params)
+    second.append_new_token(2)
+    reqs = [first, second]
+    # Reward the prompt token (4 / 0.8) and the generated token (-5 * 0.8).
+    logits = torch.tensor([[4.5, 4.0, 0.0], [-9.0, -4.5, -5.0]])
+    assert sampling_engine._sample_tokens(reqs, logits) == [1, 2]
+    assert sampling_engine._greedy_token_ids(reqs, logits) is None
+
+
+@pytest.mark.parametrize("penalty", [0.0, 1.0])
+def test_no_repetition_penalty_keeps_greedy_path(sampling_engine, penalty):
+    req = _sampling_request([1], temperature=0.0, repetition_penalty=penalty)
+    logits = torch.tensor([[4.5, 4.0]])
+    assert sampling_engine._greedy_token_ids([req], logits) == [0]
+    assert sampling_engine._sample_tokens([req], logits) == [0]
+
+
+def test_batched_penalty_uses_only_each_rows_history(sampling_engine, mocker):
+    from .. import chunked_prefill
+
+    params = dict(temperature=0.0, repetition_penalty=2.0)
+    short = _sampling_request([1], **params)
+    long = _sampling_request([1, 1, 2, 3], **params)
+    long.append_new_token(0)
+    # Token 0 wins unless it occurred in the row. Duplicates should only
+    # penalise token 1 once, leaving it ahead of the unseen token 4.
+    logits = torch.tensor([[5.0, 8.0, 2.0, 1.0, 3.0]] * 2)
+    prepare = mocker.spy(chunked_prefill, "prepare_logits_processor")
+    assert sampling_engine._sample_tokens([short, long], logits) == [0, 1]
+    assert short.prompt_tokens == [1]
+    assert long.new_tokens == [0]
+    prepare.assert_called_once_with(0.0, 2.0, 1.0, -1)
+
+
+@pytest.mark.parametrize("top_p", [0.01, 0.85, 0.999])
+def test_batched_top_p_matches_single_row_cutoffs(top_p):
+    from transformers import TopPLogitsWarper
+
+    from ..chunked_prefill import _batched_top_p
+
+    # Low precision and many ties make rounding near the cutoff observable
+    # on CUDA. Always exercise the same mask comparison on CPU as well.
+    scores = torch.randn(4, 32768, generator=torch.Generator().manual_seed(5))
+    scores = scores.round().half()
+    scores[0, 1:] = -torch.inf
+    reference = TopPLogitsWarper(top_p)
+    for device in ["cpu", "cuda"] if torch.cuda.is_available() else ["cpu"]:
+        batch = scores.to(device)
+        expected = torch.cat([reference(None, row[None]) for row in batch])
+        assert torch.equal(_batched_top_p(batch, top_p), expected)
+
+
+def test_sampling_releases_scores_between_windows(sampling_engine, monkeypatch):
+    import weakref
+
+    from .. import chunked_prefill
+
+    # Windows count random draws, even with interleaved greedy rows and
+    # multiple sampling configurations. Each full window holds three rows.
+    monkeypatch.setattr(chunked_prefill, "_MAX_SAMPLING_ELEMENTS", 3 * 32)
+    temps = [0.8, 0.0, 1.2, 0.8, 0.0, 0.8, 1.2, 1.2, 0.8]
+    reqs = [_sampling_request([1, 2], temperature=t, top_p=0.9) for t in temps]
+    logits = torch.randn(len(reqs), 32)
+    original = logits.clone()
+    process = sampling_engine._process_scores
+    windows = []
+    refs = []
+
+    def track_scores(requests, scores, rows, params):
+        result = process(requests, scores, rows, params)
+        if params[0] > 0:
+            refs.append(weakref.ref(result))
+        return result
+
+    sample = sampling_engine._sample_window
+
+    def check_window(requests, scores, window):
+        assert all(ref() is None for ref in refs)
+        windows.append([row for row, _ in window])
+        return sample(requests, scores, window)
+
+    monkeypatch.setattr(sampling_engine, "_process_scores", track_scores)
+    monkeypatch.setattr(sampling_engine, "_sample_window", check_window)
+    sampling_engine._sample_tokens(reqs, logits)
+    assert windows == [[0, 2, 3], [5, 6, 7], [8]]
+    assert refs and all(ref() is None for ref in refs)
+    assert torch.equal(logits, original)
+
+
+@pytest.mark.parametrize("temperature", [0.0, 0.8])
+@pytest.mark.parametrize("penalty", [0.8, 1.1])
+def test_sampling_isolates_long_penalty_histories(
+    sampling_engine, monkeypatch, temperature, penalty
+):
+    from ..utils import _get_token_from_logits
+
+    # The longest row sits between two short rows with identical settings.
+    reqs = [
+        _sampling_request([i] * n, temperature=temperature, repetition_penalty=penalty)
+        for i, n in enumerate([6, 32768, 8])
+    ]
+    shapes = []
+    history = sampling_engine._penalty_history
+
+    def track_history(*args):
+        ids = history(*args)
+        shapes.append(tuple(ids.shape))
+        return ids
+
+    monkeypatch.setattr(sampling_engine, "_penalty_history", track_history)
+    with torch.random.fork_rng(devices=[]):
+        torch.random.default_generator.manual_seed(12)
+        logits = torch.randn(len(reqs), 1, 32)
+        state = torch.get_rng_state()
+        expected = [
+            _get_token_from_logits(req, i, logits, *req.get_generate_configs(2)[5:])
+            for i, req in enumerate(reqs)
+        ]
+        after = torch.get_rng_state()
+        torch.set_rng_state(state)
+        assert sampling_engine._sample_tokens(reqs, logits) == expected
+        assert torch.equal(torch.get_rng_state(), after)
+    assert sorted(shapes) == [(1, 32768), (2, 8)]
+
+
+@pytest.mark.parametrize(
+    "dtype", [torch.float32, torch.float16], ids=["float32", "float16"]
+)
+@pytest.mark.parametrize("max_rows", [1, 2, 16])
+def test_batched_sampling_preserves_draw_order(
+    sampling_engine, monkeypatch, max_rows, dtype
+):
+    from .. import chunked_prefill
+    from ..utils import _get_token_from_logits
+
+    sample = dict(temperature=0.8, repetition_penalty=1.1, top_k=12, top_p=0.95)
+    other = dict(temperature=1.2, top_p=0.75)
+    greedy = dict(temperature=0.0)
+    configs = [sample, other, greedy, sample, other, sample, dict(top_p=0.0)]
+    reqs = [_sampling_request([1, i, 3], **cfg) for i, cfg in enumerate(configs)]
+    monkeypatch.setattr(chunked_prefill, "_MAX_SAMPLING_ELEMENTS", 32 * max_rows)
+    with torch.random.fork_rng(devices=[]):
+        torch.random.default_generator.manual_seed(7)
+        logits = torch.randn(len(reqs), 2, 32).to(dtype)
+        logits[2, -1].zero_()  # a tie must follow topk, not the argmax fast path
+        for _ in range(5):
+            state = torch.get_rng_state()
+            expected = [
+                _get_token_from_logits(req, i, logits, *req.get_generate_configs(2)[5:])
+                for i, req in enumerate(reqs)
+            ]
+            after_draws = torch.get_rng_state()
+            torch.set_rng_state(state)
+            assert sampling_engine._sample_tokens(reqs, logits) == expected
+            assert torch.equal(torch.get_rng_state(), after_draws)
+            for req, token in zip(reqs, expected):
+                req.append_new_token(token)
+
+
+@pytest.mark.parametrize("temperature", [0.0, 0.8])
+@pytest.mark.parametrize("completed", [[1], [0, 2, 3, 4, 5, 6, 7]])
+def test_batched_sampling_skips_partial_prefills(
+    sampling_engine, monkeypatch, temperature, completed
+):
+    from .. import chunked_prefill
+
+    reqs = [
+        _sampling_request(
+            [1, 3] if i in completed else [1, 4, 5], temperature=temperature
+        )
+        for i in range(8)
+    ]
+    logits = torch.full((8, 16), -torch.inf)
+    for row in range(8):
+        logits[row, row + 3] = 1
+    monkeypatch.setattr(chunked_prefill, "_MAX_SAMPLING_ELEMENTS", 3 * 16)
+    stack = torch.stack
+    copies = []
+
+    def track_stack(tensors, *args, **kwargs):
+        result = stack(tensors, *args, **kwargs)
+        if result.ndim == 2 and result.size(1) == 16:
+            copies.append(result.size(0))
+        return result
+
+    monkeypatch.setattr(torch, "stack", track_stack)
+    monkeypatch.setattr(sampling_engine, "_finish_arrays", lambda arrays: logits)
+    pending = {
+        "kind": "prefill",
+        "arrays": None,
+        "group": [(req, 2) for req in reqs],
+        "caches": [None] * len(reqs),
+        "chunks": [req.prompt_tokens[:2] for req in reqs],
+    }
+    assert sampling_engine.finish_batch(pending) == [reqs[i] for i in completed]
+    for i, req in enumerate(reqs):
+        assert req.new_tokens == ([i + 3] if i in completed else [])
+        assert req.is_prefill == (i not in completed)
+    # Only the first window spans a gap. Contiguous rows use views.
+    assert copies == ([3] if len(completed) > 1 else [])
 
 
 @pytest.mark.asyncio
@@ -313,6 +759,40 @@ async def test_chunked_matches_legacy_streaming(monkeypatch, tmp_path, include_u
     )
 
 
+async def _stream_generate(model, prompt, config):
+    stream = await model.generate(prompt, dict(config, stream=True))
+    return [chunk async for chunk in stream]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("chunked", [False, True], ids=["batch", "chunked_prefill"])
+async def test_generate_stream_keeps_usage_chunk(monkeypatch, tmp_path, chunked):
+    torch.manual_seed(1)
+    overrides = {"enable_chunked_prefill": chunked}
+    if chunked:
+        overrides.update(prefill_chunk_size=4, max_num_batched_tokens=16)
+    model = _make_model(monkeypatch, tmp_path, _config(**overrides))
+    assert isinstance(model._batch_scheduler, ChunkedPrefillScheduler) is chunked
+    config = {
+        "max_tokens": 3,
+        "temperature": 0.0,
+        "stream_options": {"include_usage": True},
+    }
+    chunks = await _stream_generate(model, "stream me", config)
+
+    # What /v1/completions sends for these chunks: the totals once, on the
+    # usage-only chunk, and then [DONE].
+    items = await _stream_completion(monkeypatch, chunks, {"include_usage": True})
+    assert items[-1] == "[DONE]"
+    wire = [json.loads(bytes(item)[5:].strip()) for item in items[:-1]]
+    totals = [chunk for chunk in wire if chunk["usage"] is not None]
+    assert len(totals) == 1
+    assert wire[-1] is totals[0]
+    assert totals[0]["choices"] == []
+    assert totals[0]["usage"]["prompt_tokens"] == 9
+    assert totals[0]["usage"]["completion_tokens"] == 3
+
+
 @pytest.mark.asyncio
 async def test_chunked_stop_sequence(monkeypatch, tmp_path):
     torch.manual_seed(2)
@@ -334,6 +814,201 @@ async def test_chunked_stop_sequence(monkeypatch, tmp_path):
         legacy_result["choices"][0]["finish_reason"]
         == chunked_result["choices"][0]["finish_reason"]
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("chunked", [False, True], ids=["batch", "chunked_prefill"])
+async def test_stream_leaves_out_stop_token(monkeypatch, tmp_path, chunked):
+    """A stop token is left out of the streamed text, as in the
+    non-streaming result."""
+    torch.manual_seed(2)
+    overrides = {"enable_chunked_prefill": chunked}
+    if chunked:
+        overrides["prefill_chunk_size"] = 2
+    model = _make_model(monkeypatch, tmp_path, _config(**overrides))
+    assert isinstance(model._batch_scheduler, ChunkedPrefillScheduler) is chunked
+    config = {"max_tokens": 8, "temperature": 0.0, "stream_interval": 1}
+    tokens = (await _chat(model, "stop test", config))["choices"][0]["message"][
+        "content"
+    ].split()
+    # Stop on the first token that does not appear earlier in the output.
+    index = next(i for i in range(2, len(tokens)) if tokens[i] not in tokens[:i])
+    config["stop_token_ids"] = [int(tokens[index])]
+
+    result = await _chat(model, "stop test", config)
+    text, finish_reason = await _stream_text_and_reason(model, "stop test", config)
+
+    expected = " ".join(tokens[:index])
+    assert result["choices"][0]["message"]["content"] == expected
+    assert result["choices"][0]["finish_reason"] == "stop"
+    assert text == expected
+    assert finish_reason == "stop"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("chunked", [False, True], ids=["batch", "chunked_prefill"])
+async def test_scalar_stop_token_id_keeps_batch_alive(monkeypatch, tmp_path, chunked):
+    """The API takes a single stop token id as well as a list. One request
+    sending it must not fail the requests batched with it."""
+    torch.manual_seed(2)
+    model = _make_model(monkeypatch, tmp_path, _config(enable_chunked_prefill=chunked))
+    config = {"max_tokens": 8, "temperature": 0.0}
+    tokens = (await _chat(model, "stop test", config))["choices"][0]["message"][
+        "content"
+    ].split()
+    index = next(i for i in range(2, len(tokens)) if tokens[i] not in tokens[:i])
+
+    plain, scalar, other = await asyncio.gather(
+        _chat(model, "stop test", config),
+        _chat(model, "stop test", dict(config, stop_token_ids=int(tokens[index]))),
+        _chat(model, "stop test", config),
+    )
+
+    assert scalar["choices"][0]["message"]["content"] == " ".join(tokens[:index])
+    assert scalar["choices"][0]["finish_reason"] == "stop"
+    for result in (plain, other):
+        assert result["choices"][0]["message"]["content"] == " ".join(tokens)
+        assert result["choices"][0]["finish_reason"] == "length"
+
+
+@pytest.fixture
+def lora_model(monkeypatch, tmp_path):
+    """Load the same tiny model with the given LoRAs ("first" and "second")."""
+    from peft import LoraConfig, get_peft_model
+    from transformers import LlamaForCausalLM
+
+    torch.manual_seed(2)
+    for name in ("first", "second"):
+        lora_config = LoraConfig(
+            r=8, lora_alpha=64, target_modules=["q_proj", "v_proj", "up_proj"]
+        )
+        lora_config.init_lora_weights = False  # Random weights change the output.
+        lora = get_peft_model(LlamaForCausalLM(_llama_config()), lora_config)
+        lora.save_pretrained(tmp_path / name)
+
+    def load(*names, model_class=None, tokenizer=None, **overrides):
+        torch.manual_seed(3)
+        return _make_model(
+            monkeypatch,
+            tmp_path,
+            _config(**overrides),
+            tokenizer=tokenizer,
+            model_class=model_class,
+            peft_model=[LoRA(name, str(tmp_path / name)) for name in names],
+        )
+
+    return load
+
+
+async def _lora_answers(model, *requests):
+    """Serve ``(lora_name, max_tokens)`` requests together."""
+    results = await asyncio.gather(
+        *(
+            _chat(
+                model,
+                "lora test",
+                {"max_tokens": max_tokens, "temperature": 0.0, "lora_name": name},
+            )
+            for name, max_tokens in requests
+        ),
+        return_exceptions=True,
+    )
+    await model.stop_scheduler()
+    return [
+        (
+            str(result)
+            if isinstance(result, Exception)
+            else result["choices"][0]["message"]["content"].split()
+        )
+        for result in results
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("chunked", [False, True], ids=["batch", "chunked_prefill"])
+async def test_lora_name_selects_lora(lora_model, chunked):
+    """Requests served together run with the LoRA each of them names, or with
+    the first one if they name none."""
+    options = {"enable_chunked_prefill": chunked}
+    (first,) = await _lora_answers(lora_model("first", **options), (None, 8))
+    (second,) = await _lora_answers(lora_model("second", **options), (None, 8))
+    assert first != second
+
+    results = await _lora_answers(
+        lora_model("first", "second", **options),
+        ("second", 8),
+        ("first", 3),
+        (None, 8),
+        ("second", 5),
+        ("other", 8),
+        ("first", 8),
+    )
+
+    unknown = results.pop(4)
+    assert results == [second, first[:3], first, second[:5], first]
+    assert "LoRA `other` is not loaded" in unknown
+
+
+@pytest.mark.asyncio
+async def test_loras_do_not_share_a_prefix_cache(lora_model):
+    options = {"enable_prefix_cache": True, "prefix_cache_min_tokens": 2}
+    (second,) = await _lora_answers(lora_model("second", **options), (None, 8))
+    model = lora_model("first", "second", **options)
+    await _chat(model, "lora test", {"max_tokens": 1, "lora_name": "first"})
+    assert await _lora_answers(model, ("second", 8)) == [second]
+
+
+@pytest.mark.asyncio
+async def test_completion_does_not_switch_lora_of_glm_chats(lora_model):
+    """GLM chats call generate() themselves, always with the first LoRA."""
+    prompt = BatchEncoding({"input_ids": torch.tensor([[3, 10, 17]])})
+    tokenizer = _WordTokenizer()
+    tokenizer.apply_chat_template = lambda *args, **kwargs: prompt
+    model = lora_model(
+        "first", "second", model_class=ChatglmPytorchChatModel, tokenizer=tokenizer
+    )
+
+    def chat():
+        config = {"max_tokens": 8, "do_sample": False}
+        answer = model.chat([{"role": "user", "content": "hello"}], config)
+        return answer["choices"][0]["message"]["content"]
+
+    before = chat()
+    await model.generate("hello", {"max_tokens": 1, "lora_name": "second"})
+    after = chat()
+    await model.stop_scheduler()
+    assert after == before
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("chunked", [False, True], ids=["batch", "chunked_prefill"])
+async def test_ignore_eos_generates_past_end_tokens(monkeypatch, tmp_path, chunked):
+    """ignore_eos keeps generating past the EOS token and the family's stop
+    token ids, up to max_tokens."""
+    torch.manual_seed(2)
+    model = _make_model(monkeypatch, tmp_path, _config(enable_chunked_prefill=chunked))
+    config = {"max_tokens": 8, "temperature": 0.0, "stream_interval": 1}
+    tokens = (await _chat(model, "stop test", config))["choices"][0]["message"][
+        "content"
+    ].split()
+    index = next(i for i in range(2, len(tokens)) if tokens[i] not in tokens[:i])
+    end_token = int(tokens[index])
+    model._tokenizer.eos_token_id = end_token
+    model.model_family.stop_token_ids = [end_token]
+
+    stopped = await _chat(model, "stop test", config)
+    assert stopped["choices"][0]["message"]["content"] == " ".join(tokens[:index])
+    assert stopped["choices"][0]["finish_reason"] == "stop"
+
+    config["ignore_eos"] = True
+    result = await _chat(model, "stop test", config)
+    text, finish_reason = await _stream_text_and_reason(model, "stop test", config)
+
+    assert result["choices"][0]["message"]["content"] == " ".join(tokens)
+    assert result["choices"][0]["finish_reason"] == "length"
+    assert result["usage"]["completion_tokens"] == len(tokens)
+    assert text == " ".join(tokens)
+    assert finish_reason == "length"
 
 
 @pytest.mark.asyncio
@@ -640,6 +1315,140 @@ async def test_chunked_sliding_window_model(monkeypatch, tmp_path):
             == chunked_result["choices"][0]["message"]["content"]
         )
     await chunked.stop_scheduler()
+
+
+def _prompt_ids(prompt: str) -> List[int]:
+    length, seed = map(int, prompt.split(":"))
+    rng = random.Random(seed * 7919 + length)
+    return [rng.randrange(3, 64) for _ in range(length)]
+
+
+def _sized_prompt_call(self, prompts, padding=False, **kwargs):
+    if isinstance(prompts, str):
+        prompts = [prompts]
+    return types.SimpleNamespace(input_ids=[_prompt_ids(prompt) for prompt in prompts])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "sliding, force_uniform",
+    [(True, False), (True, True), (False, False)],
+    ids=["sliding", "forced_uniform_control", "full_attention"],
+)
+async def test_mixed_length_prefill_keeps_first_token(
+    monkeypatch, tmp_path, sliding, force_uniform
+):
+    """The short row has three tokens left while its neighbor still has five."""
+    torch.manual_seed(0)
+    monkeypatch.setattr(_WordTokenizer, "__call__", _sized_prompt_call)
+    config = _config(prefill_chunk_size=5, max_num_batched_tokens=64)
+    model = _make_model(monkeypatch, tmp_path, config, sliding=sliding)
+    monkeypatch.setattr(
+        model, "_get_full_prompt", lambda messages, tools, gen: messages[-1]["content"]
+    )
+    scheduler = model._batch_scheduler
+    assert isinstance(scheduler, ChunkedPrefillScheduler)
+    if force_uniform:
+        scheduler._uniform_prefill_chunks = True
+
+    original_step = scheduler.step
+    original_launch = model._chunked_engine.launch_batch
+    prefill_chunks = []
+
+    async def gated_step():
+        if len(scheduler._waiting_queue) < 2:
+            return False
+        scheduler.step = original_step
+        return await original_step()
+
+    def launch(group):
+        prefill_chunks.append([n for req, n in group if req.is_prefill])
+        return original_launch(group)
+
+    long_prompt, short_prompt = "20:31", "13:32"
+    generation = {"max_tokens": 1, "temperature": 0.0, "repetition_penalty": 1.0}
+    with torch.inference_mode():
+        ids = torch.tensor([_prompt_ids(short_prompt)])
+        logits = model._model(input_ids=ids, use_cache=False).logits
+        token = int(logits[0, -1].argmax())
+    expected = "" if token == _WordTokenizer.eos_token_id else str(token)
+
+    try:
+        alone = await _chat(model, short_prompt, generation)
+        monkeypatch.setattr(model._chunked_engine, "launch_batch", launch)
+        scheduler.step = gated_step
+        _, shared = await asyncio.wait_for(
+            asyncio.gather(
+                _chat(model, long_prompt, generation),
+                _chat(model, short_prompt, generation),
+            ),
+            timeout=120,
+        )
+    finally:
+        scheduler.step = original_step
+        await model.stop_scheduler()
+
+    assert alone["choices"][0]["message"]["content"] == expected
+    assert shared["choices"][0]["message"]["content"] == expected
+    assert [5, 5] in prefill_chunks
+    assert any(len(set(chunks)) > 1 for chunks in prefill_chunks) == (not sliding)
+    if not force_uniform:
+        assert model.chunked_prefill_capabilities()["uniform_prefill_chunks"] is sliding
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("window", [32, 33], ids=["at_context", "above_context"])
+async def test_sliding_window_covers_context(monkeypatch, mocker, tmp_path, window):
+    from ..chunked_prefill import ChunkedPrefillEngine
+
+    probe = mocker.spy(ChunkedPrefillEngine, "_assert_close")
+    torch.manual_seed(0)
+    config = _mistral_config()
+    config.max_position_embeddings = 32
+    config.sliding_window = window
+    model = _make_model(
+        monkeypatch,
+        tmp_path,
+        _config(
+            prefill_chunk_size=20, max_num_batched_tokens=22, enable_prefix_cache=True
+        ),
+        sliding=True,
+        mistral_config=config,
+    )
+    scheduler = model._batch_scheduler
+    assert isinstance(scheduler, ChunkedPrefillScheduler)
+    capabilities = model.chunked_prefill_capabilities()
+    assert capabilities["uniform_prefill_chunks"] is False
+    assert model._chunked_engine.traits.has_sliding
+    assert capabilities["decode_cache"] is False
+    assert capabilities["prefix_cache"] is False
+
+    assert all(
+        not call.args[1].startswith("equal-chunk") for call in probe.call_args_list
+    )
+
+    monkeypatch.setattr(_WordTokenizer, "__call__", _sized_prompt_call)
+    monkeypatch.setattr(model, "_get_full_prompt", lambda prompt, *_: prompt)
+
+    async def submit(prompt):
+        result = asyncio.get_running_loop().create_future()
+        await scheduler.add_request(
+            prompt, result, "generate", {"max_tokens": 1, "temperature": 0.0}
+        )
+        return result
+
+    try:
+        cached = await submit("23:31")
+        assert await scheduler.step()
+        assert not cached.done()
+        # (22 cached, 1 new) and (0 cached, 11 new) would occupy 33 columns.
+        fresh = await submit("11:32")
+        launch = mocker.spy(model._chunked_engine, "launch_batch")
+        assert await scheduler.step()
+        assert cached.result() and fresh.result()
+        assert launch.call_count == (2 if window == 32 else 1)
+    finally:
+        await scheduler.stop()
 
 
 @pytest.mark.asyncio
@@ -1227,6 +2036,121 @@ async def test_stop_string_at_max_tokens_parity(monkeypatch, tmp_path):
     await chunked.stop_scheduler()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("enable_chunked_prefill", [False, True])
+async def test_stream_does_not_send_partial_stop_string(
+    monkeypatch, tmp_path, enable_chunked_prefill
+):
+    """A stop string that spans tokens must not leak its start into the
+    stream before the later tokens complete it."""
+    torch.manual_seed(63)
+    model = _make_model(
+        monkeypatch,
+        tmp_path,
+        _config(enable_chunked_prefill=enable_chunked_prefill),
+    )
+    prompt = "partial stop prompt"
+    config = {"max_tokens": 6, "temperature": 0.0, "stream_interval": 1}
+    text = (await _chat(model, prompt, config))["choices"][0]["message"]["content"]
+    # The word tokenizer decodes one number per token, so the last two words
+    # come from two tokens.
+    words = text.split(" ")
+    stop_str = " ".join(words[-2:])
+    assert text.find(stop_str) == len(text) - len(stop_str), text
+
+    stream = await _stream_text_and_reason(model, prompt, dict(config, stop=[stop_str]))
+    assert stream == (text[: -len(stop_str)], "stop")
+    await model.stop_scheduler()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("enable_chunked_prefill", [False, True])
+async def test_stream_sends_role_once_while_stop_prefix_is_held(
+    monkeypatch, tmp_path, enable_chunked_prefill
+):
+    """Holding a stop prefix from the first token on must not repeat the
+    opening role delta."""
+    torch.manual_seed(63)
+    model = _make_model(
+        monkeypatch,
+        tmp_path,
+        _config(enable_chunked_prefill=enable_chunked_prefill),
+        tokenizer=_PiecesTokenizer(["5", "2", "2", "2", "2", "2"]),
+    )
+    config = {"max_tokens": 6, "temperature": 0.0, "stream_interval": 1}
+    text, chunks = await _stream_text(model, "role prompt", dict(config, stop=["522"]))
+    roles = [
+        chunk["choices"][0]["delta"]["role"]
+        for chunk in chunks
+        if chunk["choices"] and "role" in chunk["choices"][0]["delta"]
+    ]
+    assert roles == ["assistant"]
+    assert text == ""
+    assert chunks[-1]["choices"][0]["finish_reason"] == "stop"
+    await model.stop_scheduler()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("enable_chunked_prefill", [False, True])
+@pytest.mark.parametrize(
+    "pieces,stop,expected",
+    [
+        # "Hello world", "Hello world " and then "Hello world!": cleanup drops
+        # the space before "!".
+        (["Hello", " world", " ", "!", " Bye", "."], " world!", ("Hello", "stop")),
+        # GPT-2 ids [15496, 995, 705, 220, 0] decode to "Hello world '", then
+        # "Hello world'" (" ' " collapses) and then "Hello world '!" (" !" takes
+        # the space first, so the one before "'" comes back).
+        (["Hello", " world", " '", " ", "!", " Bye"], " world '!", ("Hello", "stop")),
+        # The apostrophe sent at "Hello world'" would be repeated once the
+        # space before it comes back.
+        (
+            ["Hello", " world", " '", " ", "!", " Bye"],
+            "xyz",
+            ("Hello world '! Bye", "length"),
+        ),
+        # GPT-2 ids [15496, 995, 705, 85, 68] decode to "Hello world '", then
+        # "Hello world 'v" and then "Hello world've": the stop appears before
+        # the last character once the "e" lets cleanup remove the space.
+        (["Hello", " world", " '", "v", "e", " Bye"], "world'", ("Hello ", "stop")),
+        # The same with the stop further from the end.
+        (["Hello", " world", " '", "v", "e", " Bye"], "rld'", ("Hello wo", "stop")),
+        # Cleanup leaves two spaces before the apostrophe until the "!" brings
+        # back the third, which completes a stop that ends in spaces.
+        (
+            ["Hello", " world", "   ' ", "!", " Bye", "."],
+            "world   ",
+            ("Hello ", "stop"),
+        ),
+        # "Hello n '" becomes "Hellon't": " ' " collapses and leaves " n't", so
+        # the space four characters from the end goes too.
+        (["Hello", " n", " '", " t", " Bye", "."], "xyz", ("Hellon't Bye.", "length")),
+    ],
+)
+async def test_stream_holds_stop_prefix_through_space_cleanup(
+    monkeypatch, tmp_path, enable_chunked_prefill, pieces, stop, expected
+):
+    """Space cleanup changes the end of the text when the next token arrives,
+    so the start of the stop string must stay held until it completes."""
+    torch.manual_seed(63)
+    model = _make_model(
+        monkeypatch,
+        tmp_path,
+        _config(enable_chunked_prefill=enable_chunked_prefill),
+        tokenizer=_PiecesTokenizer(pieces),
+    )
+    config = {"max_tokens": 6, "temperature": 0.0, "stop": [stop]}
+    content = (await _chat(model, "cleanup prompt", config))["choices"][0]["message"][
+        "content"
+    ]
+    assert content == expected[0]
+    stream = await _stream_text_and_reason(
+        model, "cleanup prompt", dict(config, stream_interval=1)
+    )
+    assert stream == expected
+    await model.stop_scheduler()
+
+
 def test_qwen2_vl_chunked_prompt_keeps_template_kwargs():
     """The chunked tokenizer hook must forward per-request chat template kwargs
     (e.g. enable_thinking) to the processor, like direct chat does."""
@@ -1254,6 +2178,7 @@ def test_qwen2_vl_chunked_prompt_keeps_template_kwargs():
 
     model._processor = _RecordingProcessor()
     model.reasoning_parser = None
+    model.model_family = types.SimpleNamespace(model_name="qwen3.5", chat_template=None)
     reqs = [
         types.SimpleNamespace(
             generate_config={"chat_template_kwargs": {"enable_thinking": True}}
@@ -2452,3 +3377,71 @@ def test_sync_cleanup_late_success_after_timeout_removes_entry(monkeypatch, tmp_
             except Exception:  # pragma: no cover - defensive
                 pass
         model.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("chunked", [False, True], ids=["batch", "chunked_prefill"])
+@pytest.mark.parametrize("stream", [False, True], ids=["nostream", "stream"])
+async def test_empty_stop_string_in_list_is_ignored(
+    monkeypatch, tmp_path, chunked, stream
+):
+    """stop=[""] should behave like stop="", which is ignored, instead of
+    ending generation before the first token."""
+    torch.manual_seed(2)
+    overrides = {"enable_chunked_prefill": chunked}
+    if chunked:
+        overrides["prefill_chunk_size"] = 2
+    model = _make_model(monkeypatch, tmp_path, _config(**overrides))
+    config = {"max_tokens": 8, "temperature": 0.0, "stream_interval": 1}
+
+    async def run(stop):
+        cfg = dict(config)
+        if stop is not None:
+            cfg["stop"] = stop
+        if stream:
+            text, chunks = await _stream_text(model, "stop test", cfg)
+            reasons = [c["choices"][0]["finish_reason"] for c in chunks if c["choices"]]
+            return text, reasons[-1] if reasons else None
+        choice = (await _chat(model, "stop test", cfg))["choices"][0]
+        return choice["message"]["content"], choice["finish_reason"]
+
+    try:
+        baseline = await run(None)
+        assert baseline[0]
+        assert await run([""]) == baseline
+
+        # A real stop string next to the empty one still stops.
+        words = baseline[0].split()
+        stop_word = words[len(words) // 2]
+        assert await run(["", stop_word]) == await run([stop_word])
+        assert (await run([stop_word]))[1] == "stop"
+    finally:
+        await model.stop_scheduler()
+
+
+@pytest.mark.parametrize("stop,expected", [([""], []), (["", "end"], ["end"])])
+@pytest.mark.parametrize("endpoint", ["completions", "messages"])
+def test_generate_only_empty_stop(endpoint, stop, expected):
+    from .....api.restful_api import (
+        CreateCompletionRequest,
+        _parse_llm_request,
+        parse_anthropic_request,
+    )
+    from ..core import PytorchModel
+
+    if endpoint == "messages":
+        body = parse_anthropic_request(
+            {
+                "model": "test",
+                "messages": [{"role": "user", "content": "hi"}],
+                "max_tokens": 4,
+                "stop_sequences": stop,
+            }
+        ).to_openai_body()
+    else:
+        body = _parse_llm_request(
+            CreateCompletionRequest, {"model": "test", "prompt": "hi", "stop": stop}
+        ).dict(exclude_unset=True)
+    model = types.SimpleNamespace(model_uid="generate-only")
+    config = PytorchModel._sanitize_generate_config(model, {"stop": body["stop"]})
+    assert config["stop"] == expected

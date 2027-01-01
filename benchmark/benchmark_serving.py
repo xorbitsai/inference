@@ -17,6 +17,7 @@ import asyncio
 import json
 import logging
 import random
+from time import perf_counter
 from typing import List, Optional, Tuple
 
 import numpy as np
@@ -93,43 +94,38 @@ class ServingBenchmarkRunner(ConcurrentBenchmarkRunner):
             ignore_eos,
         )
         self.request_rate = request_rate
-        self.queue = None  # delay the creation of the queue
 
-    async def _run(self):
-        tasks = []
+    async def _run(self) -> None:
+        # Workers share one arrival process. Schedule against the start of the
+        # run so response time doesn't get added to every inter-arrival gap.
+        requests = enumerate(self.input_requests)
+        deadline = perf_counter()
+        self.left = len(self.input_requests)
 
-        for _ in range(self.concurrency):
-            tasks.append(asyncio.create_task(self.worker()))
+        async def worker() -> None:
+            nonlocal deadline
+            for index, request in requests:
+                # Claim the request and its deadline before yielding control.
+                if index and self.request_rate != float("inf"):
+                    deadline += np.random.exponential(1.0 / self.request_rate)
+                    delay = deadline - perf_counter()
+                    if delay > 0:
+                        await asyncio.sleep(delay)
+                await self.send_request(request)
+                self.left -= 1
+                print("\rdone_request, left %d    " % self.left, end="")
 
-        await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-
-    async def warm_up(self, num_requests: int = 5):
-        if self.queue is None:
-            self.queue = asyncio.Queue(len(self.input_requests))
-
-        logger.info(f"Enqueuing {len(self.input_requests)} requests.")
-        for req in iter(self.input_requests):
-            await self.queue.put(req)
-        await super().warm_up(num_requests)
-
-    async def worker(self):
-        """
-        wait request dispatch by run(), and then send_request.
-        When all request is done, most worker will hang on self.queue,
-        but at least one worker will exit"""
-        while self.left > 0:
-            request = await self.queue.get()
-            await self.send_request(request)
-            self.left -= 1
-            print("\rdone_request, left %d    " % (self.left), end="")
-
-            if self.request_rate != float("inf"):
-                # If the request rate is infinity, then we don't need to wait.
-                # Sample the request interval from the exponential distribution.
-                interval = np.random.exponential(1.0 / self.request_rate)
-                # The next request will be sent after the interval.
-                await asyncio.sleep(interval)
-        print("")
+        tasks = [
+            asyncio.create_task(worker())
+            for _ in range(min(self.concurrency, len(self.input_requests)))
+        ]
+        try:
+            await asyncio.gather(*tasks)
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+        print()
 
 
 def main(args: argparse.Namespace):
@@ -145,6 +141,8 @@ def main(args: argparse.Namespace):
     model_uid = args.model_uid
 
     logger.info("Preparing for benchmark.")
+    if args.concurrency < 1:
+        raise ValueError("--concurrency must be positive.")
     if args.request_rate <= 0.0:
         raise ValueError("--request-rate must be positive.")
 

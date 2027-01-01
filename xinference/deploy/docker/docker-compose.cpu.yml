@@ -5,3 +5,5 @@ services:
   xinference:
     image: ${XINFERENCE_IMAGE:-xprobe/xinference:latest-cpu}
     deploy: !reset null
+  monitor-init:
+    image: ${XINFERENCE_IMAGE:-xprobe/xinference:latest-cpu}
