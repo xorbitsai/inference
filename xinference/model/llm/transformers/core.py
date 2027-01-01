@@ -22,6 +22,7 @@ from typing import Any, Dict, Iterable, Iterator, List, Optional, Set, Tuple, Un
 import torch
 
 from ....constants import XINFERENCE_MAX_TOKENS, XINFERENCE_TRUST_REMOTE_CODE
+from ....core.exceptions import InvalidModelRequestError
 from ....core.replica_load import EngineLoad
 from ....device_utils import (
     get_device_preferred_dtype,
@@ -64,6 +65,22 @@ from .utils import (
 
 logger = logging.getLogger(__name__)
 
+# Parameters this engine does not implement, with values that ask for nothing.
+_IGNORED_PARAMS = {
+    "frequency_penalty": 0,
+    "guided_choice": None,
+    "guided_decoding_backend": None,
+    "guided_grammar": None,
+    "guided_json": None,
+    "guided_json_object": None,
+    "guided_regex": None,
+    "guided_whitespace_pattern": None,
+    "logprobs": None,
+    "presence_penalty": 0,
+    "response_format": {"type": "text"},
+    "seed": None,
+}
+
 # !!!!! Do not add model_name to this list; register architectures via `register_non_default_model` instead!
 NON_DEFAULT_MODEL_LIST: List[str] = []
 
@@ -104,6 +121,7 @@ class PytorchModel(LLM):
     # Multimodal models set this to True: their regular path is direct chat, so
     # batching is only enabled when the chunked prefill engine works.
     _require_chunked_batching = False
+    _peft_model: Optional[List[LoRA]] = None
 
     def __init__(
         self,
@@ -123,6 +141,25 @@ class PytorchModel(LLM):
         self._batch_scheduler: Optional[Any] = None
         self._chunked_engine = None
         self._chunked_runner = None
+        self._warned_params: Set[str] = set()
+
+    def warn_ignored_params(self, generate_config: Optional[Dict]) -> None:
+        """Log each requested but unsupported parameter once per model."""
+        config = generate_config or {}
+        ignored = [
+            name
+            for name, noop in _IGNORED_PARAMS.items()
+            if config.get(name) is not None
+            and config[name] is not False  # logprobs=0 is a request, False is not
+            and config[name] != noop
+            and name not in self._warned_params
+        ]
+        if ignored:
+            self._warned_params.update(ignored)
+            logger.warning(
+                "Transformers engine ignores unsupported parameters: %s",
+                ", ".join(ignored),
+            )
 
     def _sanitize_model_config(
         self, pytorch_model_config: Optional[PytorchModelConfig]
@@ -271,6 +308,24 @@ class PytorchModel(LLM):
                 logger.info(
                     f"PEFT adaptor '{peft_model.lora_name}' successfully loaded for model '{self.model_uid}'."
                 )
+
+    def check_lora_name(self, lora_name: Optional[str]) -> None:
+        """Raise if the model has LoRAs, but not the one that a request names."""
+        loaded = [lora.lora_name for lora in self._peft_model or []]
+        if lora_name and loaded and lora_name not in loaded:
+            raise InvalidModelRequestError(f"LoRA `{lora_name}` is not loaded")
+
+    def get_lora_name(self, req: InferenceRequest) -> Optional[str]:
+        """Name of the LoRA that ``req`` runs with, None if no LoRA is loaded."""
+        if not self._peft_model:
+            return None
+        lora_name = (req.generate_config or {}).get("lora_name")
+        return lora_name or self._peft_model[0].lora_name
+
+    def _activate_lora(self, req: InferenceRequest) -> None:
+        lora_name = self.get_lora_name(req)
+        if lora_name and lora_name != self._model.active_adapter:
+            self._model.set_adapter(lora_name)
 
     def apply_bnb_quantization(
         self, kwargs: Optional[Dict[str, Any]] = None
@@ -533,6 +588,7 @@ class PytorchModel(LLM):
 
     async def generate(self, prompt: str, generate_config: Optional[dict] = None):
         """Generate method that handles both batching and non-batching"""
+        self.check_lora_name((generate_config or {}).get("lora_name"))
         if self._batch_scheduler:
             await self._ensure_scheduler_started()
             # Use batching path
@@ -705,11 +761,13 @@ class PytorchModel(LLM):
     def chunked_forward(self, specs: List[Tuple[InferenceRequest, int]]):
         if self._chunked_engine is None:  # pragma: no cover - defensive
             raise RuntimeError("chunked prefill engine is not initialised")
+        self._activate_lora(specs[0][0])
         return self._chunked_engine.run_batch(specs)
 
     def chunked_launch(self, specs: List[Tuple[InferenceRequest, int]]):
         if self._chunked_engine is None:  # pragma: no cover - defensive
             raise RuntimeError("chunked prefill engine is not initialised")
+        self._activate_lora(specs[0][0])
         return self._chunked_engine.launch_batch(specs)
 
     def chunked_finish(self, pending):
@@ -1152,6 +1210,10 @@ class PytorchModel(LLM):
         from .utils import batch_inference_one_step
 
         self.prepare_batch_inference(req_list)
+        active_requests = [r for r in req_list if not r.stopped]
+        if active_requests:
+            # The scheduler only batches requests that share the same LoRA.
+            self._activate_lora(active_requests[0])
         batch_inference_one_step(
             self, req_list, self.model_uid, self._model, self._tokenizer
         )
@@ -1305,6 +1367,7 @@ class PytorchChatModel(PytorchModel, ChatModelMixin):
         generate_config: Optional[PytorchGenerateConfig] = None,
     ) -> Union[ChatCompletion, Iterator[ChatCompletionChunk]]:
         """Chat method that handles both batching and non-batching"""
+        self.check_lora_name((generate_config or {}).get("lora_name"))
         if generate_config and generate_config.get("tool_choice") == "none":
             generate_config = generate_config.copy()
             generate_config.pop("tools", None)

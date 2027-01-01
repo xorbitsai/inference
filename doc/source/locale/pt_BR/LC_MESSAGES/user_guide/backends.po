@@ -205,6 +205,10 @@ msgstr ""
 "O Transformers suporta a grande maioria dos modelos recém-lançados. É o "
 "motor padrão usado para modelos no formato Pytorch."
 
+#: ../../source/user_guide/backends.rst:113
+msgid "The Transformers engine does not support the ``seed``, ``presence_penalty``, ``frequency_penalty``, ``logprobs``, ``response_format`` and ``guided_*`` request parameters. It ignores them and logs a warning the first time each one is used."
+msgstr "O motor Transformers não oferece suporte aos parâmetros de requisição ``seed``, ``presence_penalty``, ``frequency_penalty``, ``logprobs``, ``response_format`` e ``guided_*``. Ele os ignora e registra um aviso na primeira vez que cada um é usado."
+
 #: ../../source/user_guide/backends.rst:120
 msgid "vLLM"
 msgstr "vLLM"

@@ -741,7 +741,7 @@ def list_cached_models(
     if not cached_models:
         print("There are no cache files.")
         return
-    headers = list(cached_models[0].keys())
+    headers = list(dict.fromkeys(key for model in cached_models for key in model))
 
     print("cached_model: ")
     table_data = []

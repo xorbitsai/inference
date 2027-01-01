@@ -110,6 +110,8 @@ transformers
 ============
 Transformers supports the inference of most state-of-art models. It is the default backend for models in PyTorch format.
 
+The Transformers engine does not support the ``seed``, ``presence_penalty``, ``frequency_penalty``, ``logprobs``, ``response_format`` and ``guided_*`` request parameters. It ignores them and logs a warning the first time each one is used.
+
 .. _vllm_backend:
 
 vLLM

@@ -1548,3 +1548,181 @@ def test_cache_breakpoints_handle_inline_system_and_billing_header_blocks():
         parse_anthropic_request(
             _base_request(messages=[{"role": "system", "content": "No user turn"}])
         )
+
+
+@pytest.mark.asyncio
+async def test_stream_ignores_null_error_field_on_openai_chunks():
+    chunks = [
+        {
+            "choices": [{"delta": {"content": "Hello"}, "finish_reason": None}],
+            "error": None,
+            "usage": None,
+        },
+        {
+            "choices": [{"delta": {"content": " world"}, "finish_reason": "stop"}],
+            "error": None,
+            "usage": {"prompt_tokens": 12, "completion_tokens": 4},
+        },
+    ]
+    payloads = await _collect_stream(chunks, "req_null_error")
+    _assert_sequential_blocks(payloads)
+    message = _parse_sdk_stream(payloads)
+    assert [block.text for block in message.content] == ["Hello world"]
+    assert message.usage.input_tokens == 12
+    assert message.usage.output_tokens == 4
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "raw_error,expected_type,expected_message",
+    [
+        ("upstream worker disconnected", "api_error", "upstream worker disconnected"),
+        (
+            {"type": None, "message": None},
+            "api_error",
+            "Upstream stream failed",
+        ),
+    ],
+)
+async def test_stream_formats_non_dict_and_nullable_error_payloads(
+    raw_error, expected_type, expected_message
+):
+    async def chunks():
+        yield {"error": raw_error}
+        yield {"choices": [{"delta": {"content": "unreachable"}}]}
+
+    events = [
+        event
+        async for event in anthropic_stream_events(chunks(), "model", "req_err_norm")
+    ]
+    assert [event["event"] for event in events] == ["message_start", "error"]
+    assert json.loads(events[-1]["data"]) == anthropic_error_response(
+        expected_type, expected_message, "req_err_norm"
+    )
+
+
+@pytest.mark.asyncio
+async def test_reasoning_alias_is_preserved_in_sync_and_stream_responses():
+    sync_response = openai_to_anthropic(
+        {
+            "choices": [
+                {
+                    "message": {"reasoning": "deliberate first", "content": "42"},
+                    "finish_reason": "stop",
+                }
+            ],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 5},
+        },
+        "virtual-model",
+        include_thinking=True,
+    )
+    parsed_sync = Message(**sync_response)
+    assert [block.type for block in parsed_sync.content] == ["thinking", "text"]
+    assert parsed_sync.content[0].thinking == "deliberate first"
+    assert parsed_sync.content[0].signature.startswith("xinference_v1:")
+    assert parsed_sync.content[1].text == "42"
+
+    stream_payloads = await _collect_stream(
+        [
+            {"choices": [{"delta": {"reasoning": "step 1"}, "finish_reason": None}]},
+            {"choices": [{"delta": {"content": "answer"}, "finish_reason": "stop"}]},
+        ],
+        "req_reasoning_alias",
+        include_thinking=True,
+    )
+    _assert_sequential_blocks(stream_payloads)
+    parsed_stream = _parse_sdk_stream(stream_payloads)
+    assert [block.type for block in parsed_stream.content] == ["thinking", "text"]
+    assert parsed_stream.content[0].thinking == "step 1"
+    assert parsed_stream.content[0].signature.startswith("xinference_v1:")
+    assert parsed_stream.content[1].text == "answer"
+
+
+@pytest.mark.asyncio
+async def test_stream_preserves_usage_across_null_fields_and_dict_tool_arguments():
+    async def source():
+        yield {
+            "usage": {
+                "prompt_tokens": 120,
+                "prompt_tokens_details": {"cached_tokens": 80},
+                "cache_creation_input_tokens": 10,
+            },
+            "choices": [],
+        }
+        yield {
+            "choices": [
+                {
+                    "delta": {
+                        "tool_calls": [
+                            {
+                                "index": 0,
+                                "id": "call_dict_1",
+                                "function": {
+                                    "name": "get_weather",
+                                    "arguments": {"city": "Paris", "metric": True},
+                                },
+                            }
+                        ]
+                    },
+                    "finish_reason": "tool_calls",
+                }
+            ],
+            "usage": {
+                "prompt_tokens": None,
+                "prompt_tokens_details": None,
+                "cache_creation_input_tokens": None,
+                "completion_tokens": 9,
+            },
+        }
+
+    payloads = [
+        json.loads(event["data"])
+        async for event in anthropic_stream_events(
+            source(), "model", "req_partial_usage", input_tokens=25
+        )
+    ]
+    _assert_sequential_blocks(payloads)
+    message = _parse_sdk_stream(payloads)
+    assert message.stop_reason == "tool_use"
+    assert [(b.id, b.name, b.input) for b in message.content] == [
+        ("call_dict_1", "get_weather", {"city": "Paris", "metric": True})
+    ]
+    assert message.usage.input_tokens == 30
+    assert message.usage.cache_read_input_tokens == 80
+    assert message.usage.cache_creation_input_tokens == 10
+    assert message.usage.output_tokens == 9
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "argument_sequence,expected_input",
+    [
+        ([{}, '{"city":', '"Paris"}'], {"city": "Paris"}),
+        ([{}], {}),
+        ([{"city": "Paris", "metric": True}], {"city": "Paris", "metric": True}),
+    ],
+)
+async def test_stream_tool_arguments_handle_empty_dict_placeholder_and_dicts(
+    argument_sequence, expected_input
+):
+    chunks = []
+    for idx, arguments in enumerate(argument_sequence):
+        is_first = idx == 0
+        is_last = idx == len(argument_sequence) - 1
+        function_delta = {"arguments": arguments}
+        if is_first:
+            function_delta["name"] = "get_weather"
+        chunks.append(
+            _tool_chunk(
+                [{"index": 0, "id": "call_dict_seq", "function": function_delta}],
+                finish_reason="tool_calls" if is_last else None,
+            )
+        )
+
+    payloads = await _collect_stream(chunks, "req_dict_seq")
+    _assert_sequential_blocks(payloads)
+    message = _parse_sdk_stream(payloads)
+    assert message.stop_reason == "tool_use"
+    assert [(b.id, b.name, b.input) for b in message.content] == [
+        ("call_dict_seq", "get_weather", expected_input)
+    ]

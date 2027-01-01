@@ -1,0 +1,201 @@
+[
+  {
+    "version": 2,
+    "context_length": 1048576,
+    "model_name": "Hy4",
+    "model_lang": [
+      "en",
+      "zh"
+    ],
+    "model_ability": [
+      "chat",
+      "vision",
+      "tools",
+      "reasoning",
+      "hybrid"
+    ],
+    "model_description": "Tencent Hy4 is a multimodal mixture-of-experts model with 774B total and 49B active parameters.",
+    "model_specs": [
+      {
+        "model_format": "pytorch",
+        "model_size_in_billions": 774,
+        "activated_size_in_billions": 49,
+        "model_src": {
+          "huggingface": {
+            "quantizations": [
+              "none"
+            ],
+            "model_id": "tencent/Hy4",
+            "model_revision": "main",
+            "model_metadata": {
+              "vocab_size": 120832,
+              "num_attention_heads": 64,
+              "num_key_value_heads": 8,
+              "head_dim": 64,
+              "hidden_size": 6144,
+              "num_hidden_layers": 78,
+              "num_experts_per_tok": 8,
+              "architecture_type": "mla",
+              "num_experts": 256,
+              "intermediate_size": 2048,
+              "config_sha256": "dab00b0f4c9265f650eabccc1033bd6aa29080cf1459856a9f2a06ae074d7714",
+              "config_source": "https://huggingface.co/tencent/Hy4/resolve/main/config.json"
+            }
+          },
+          "modelscope": {
+            "quantizations": [
+              "none"
+            ],
+            "model_id": "Tencent-Hunyuan/Hy4",
+            "model_revision": "master",
+            "model_metadata": {
+              "vocab_size": 120832,
+              "num_attention_heads": 64,
+              "num_key_value_heads": 8,
+              "head_dim": 64,
+              "hidden_size": 6144,
+              "num_hidden_layers": 78,
+              "num_experts_per_tok": 8,
+              "architecture_type": "mla",
+              "num_experts": 256,
+              "intermediate_size": 2048,
+              "config_sha256": "dab00b0f4c9265f650eabccc1033bd6aa29080cf1459856a9f2a06ae074d7714",
+              "config_source": "https://modelscope.cn/models/Tencent-Hunyuan/Hy4/resolve/master/config.json"
+            }
+          }
+        }
+      },
+      {
+        "model_format": "fp8",
+        "model_size_in_billions": 774,
+        "activated_size_in_billions": 49,
+        "model_src": {
+          "huggingface": {
+            "quantizations": [
+              "fp8"
+            ],
+            "model_id": "tencent/Hy4-FP8",
+            "model_revision": "main",
+            "model_metadata": {
+              "vocab_size": 120832,
+              "num_attention_heads": 64,
+              "num_key_value_heads": 8,
+              "head_dim": 64,
+              "hidden_size": 6144,
+              "num_hidden_layers": 78,
+              "num_experts_per_tok": 8,
+              "architecture_type": "mla",
+              "num_experts": 256,
+              "intermediate_size": 2048,
+              "config_sha256": "2ae591dd0bc9a9a053d4655743ff8f587e5fa7c5af53f6b93df1661ae0c8d423",
+              "config_source": "https://huggingface.co/tencent/Hy4-FP8/resolve/main/config.json"
+            }
+          },
+          "modelscope": {
+            "quantizations": [
+              "fp8"
+            ],
+            "model_id": "Tencent-Hunyuan/Hy4-FP8",
+            "model_revision": "master",
+            "model_metadata": {
+              "vocab_size": 120832,
+              "num_attention_heads": 64,
+              "num_key_value_heads": 8,
+              "head_dim": 64,
+              "hidden_size": 6144,
+              "num_hidden_layers": 78,
+              "num_experts_per_tok": 8,
+              "architecture_type": "mla",
+              "num_experts": 256,
+              "intermediate_size": 2048,
+              "config_sha256": "2ae591dd0bc9a9a053d4655743ff8f587e5fa7c5af53f6b93df1661ae0c8d423",
+              "config_source": "https://modelscope.cn/models/Tencent-Hunyuan/Hy4-FP8/resolve/master/config.json"
+            }
+          }
+        }
+      },
+      {
+        "model_format": "ggufv2",
+        "model_size_in_billions": 774,
+        "activated_size_in_billions": 49,
+        "model_src": {
+          "huggingface": {
+            "quantizations": [
+              "Q4_K_M"
+            ],
+            "multimodal_projectors": [
+              "mmproj-HY4-VL-BF16.gguf"
+            ],
+            "model_id": "AngelSlim/Hy4-GGUF",
+            "model_revision": "main",
+            "model_file_name_template": "Hy4-{quantization}.gguF"
+          }
+        }
+      },
+      {
+        "model_format": "ggufv2",
+        "model_size_in_billions": 774,
+        "activated_size_in_billions": 49,
+        "model_src": {
+          "huggingface": {
+            "quantizations": [
+              "IQ2"
+            ],
+            "multimodal_projectors": [
+              "mmproj-HY4-VL-BF16.gguf"
+            ],
+            "model_id": "AngelSlim/Hy4-GGUF",
+            "model_revision": "main",
+            "model_file_name_template": "Hy4-{quantization}.gguf"
+          }
+        }
+      }
+    ],
+    "chat_template": "{#- ----------‑‑‑ special token variables ‑‑‑---------- -#}\n{%- set HYTK = ':opensource' %}\n{%- set hy_start_token = '<｜hy_start{}｜>'.format(HYTK) %}\n{%- set hy_middle_token = '<｜hy_middle{}｜>'.format(HYTK) %}\n{%- set hy_end_token = '<｜hy_end{}｜>'.format(HYTK) %}\n{%- set image_start_token = '<｜hy_image▁start{}｜>'.format(HYTK) %}\n{%- set image_pad_token = '<｜hy_image▁pad{}｜>'.format(HYTK) %}\n{%- set image_end_token = '<｜hy_image▁end{}｜>'.format(HYTK) %}\n{%- set video_start_token = '<｜hy_video▁start{}｜>'.format(HYTK) %}\n{%- set video_pad_token = '<｜hy_video▁pad{}｜>'.format(HYTK) %}\n{%- set video_end_token = '<｜hy_video▁end{}｜>'.format(HYTK) %}\n{%- set think_begin_token = '<think{}>'.format(HYTK) %}\n{%- set think_end_token = '</think{}>'.format(HYTK) %}\n{%- set toolcalls_begin_token = '<tool_calls{}>'.format(HYTK) %}\n{%- set toolcalls_end_token = '</tool_calls{}>'.format(HYTK) %}\n{%- set toolcall_begin_token = '<tool_call{}>'.format(HYTK) %}\n{%- set toolcall_end_token = '</tool_call{}>'.format(HYTK) %}\n{%- set argkey_begin_token = '<arg_key{}>'.format(HYTK) %}\n{%- set argkey_end_token = '</arg_key{}>'.format(HYTK) %}\n{%- set argvalue_begin_token = '<arg_value{}>'.format(HYTK) %}\n{%- set argvalue_end_token = '</arg_value{}>'.format(HYTK) %}\n{%- set toolresponse_begin_token = '<tool_response{}>'.format(HYTK) %}\n{%- set toolresponse_end_token = '</tool_response{}>'.format(HYTK) %}\n{%- set reasoning_mode_token = '<｜reasoning_mode{}｜>'.format(HYTK) %}\n\n{#- ----------‑‑‑ hyperparameters variables ‑‑‑---------- -#}\n{%- if not add_generation_prompt is defined %}\n    {%- set add_generation_prompt = false %}\n{%- endif %}\n{%- if not preserved_thinking is defined %}\n    {%- if not tools %}\n        {%- set preserved_thinking = false %}\n    {%- else %}\n        {%- set preserved_thinking = true %}\n    {%- endif %}\n{%- endif %}\n\n{%- if enable_thinking is false or reasoning_effort == 'none' %}\n    {%- set reasoning_effort = 'no_think' %}\n{%- elif not reasoning_effort is defined %}\n    {%- set reasoning_effort = 'high' %}\n{%- elif reasoning_effort not in ['no_think', 'high'] %}\n    {%- if reasoning_effort is none %}\n        {{- raise_exception('reasoning_effort error : None, should be no_think/high') }}\n    {%- else %}\n        {{- raise_exception('reasoning_effort error : ' + reasoning_effort + ', should be no_think/high') }}\n    {%- endif %}\n{%- endif %}\n\n{%- if fallback_strategy is defined and fallback_strategy == 'reasoning_toolcall_retry' %}\n    {%- set reasoning_effort = 'high' %}\n    {%- set add_generation_prompt = false %}\n{%- endif %}\n{%- if not raw_last_assistant is defined %}\n    {%- set raw_last_assistant = false %}\n{%- endif %}\n{%- if not add_vision_id is defined %}\n    {%- set add_vision_id = false %}\n{%- endif %}\n{%- set image_count = namespace(value=0) %}\n{%- set video_count = namespace(value=0) %}\n\n{%- macro tool_to_json(tool) -%}\n    {%- set ns_tool = namespace(first=true) -%}\n    {{- '{' -}}\n    {%- for k, v in tool.items() -%}\n        {%- if k != 'defer_loading' and k != 'strict' -%}\n            {%- if not ns_tool.first -%}{{- ', ' -}}{%- endif -%}\n            {%- set ns_tool.first = false -%}\n            {{- '\"' ~ k ~ '\": ' ~ (v | tojson(ensure_ascii=False)) -}}\n        {%- endif -%}\n    {%- endfor -%}\n    {{- '}' -}}\n{%- endmacro -%}\n\n{%- macro render_content(content, do_vision_count=true, is_system_content=false) -%}\n    {%- if content is string -%}\n        {{- content -}}\n    {%- elif content is iterable and content is not mapping -%}\n        {%- for item in content -%}\n            {%- if item is mapping and item.type == 'text' -%}\n                {{- item.text -}}\n            {%- elif item is mapping and ('image' in item or 'image_url' in item or item.type in ['image', 'image_url']) -%}\n                {%- if is_system_content -%}\n                    {{- raise_exception('System message cannot contain images.') -}}\n                {%- endif -%}\n                {%- if do_vision_count -%}\n                    {%- set image_count.value = image_count.value + 1 -%}\n                {%- endif -%}\n                {%- if add_vision_id -%}\n                    {{- 'Picture ' ~ image_count.value ~ ': ' -}}\n                {%- endif -%}\n                {{- image_start_token ~ image_pad_token ~ image_end_token -}}\n            {%- elif item is mapping and ('video' in item or 'video_url' in item or item.type in ['video', 'video_url']) -%}\n                {%- if is_system_content -%}\n                    {{- raise_exception('System message cannot contain videos.') -}}\n                {%- endif -%}\n                {%- if do_vision_count -%}\n                    {%- set video_count.value = video_count.value + 1 -%}\n                {%- endif -%}\n                {%- if add_vision_id -%}\n                    {{- 'Video ' ~ video_count.value ~ ': ' -}}\n                {%- endif -%}\n                {{- video_start_token ~ video_pad_token ~ video_end_token -}}\n            {%- elif item is string -%}\n                {{- item -}}\n            {%- else -%}\n                {{- item | string -}}\n            {%- endif -%}\n        {%- endfor -%}\n    {%- elif content is none -%}\n        {{- '' -}}\n    {%- else -%}\n        {{- content | string -}}\n    {%- endif -%}\n{%- endmacro -%}\n\n{%- macro render_tools_prompt() -%}\n    {{- '# Tools\\n\\nYou may call one or more functions to assist with the user query.' -}}\n    {{- '\\n\\nYou are provided with function signatures within <tools></tools> XML tags:' -}}\n    {{- '\\n<tools>\\n' -}}\n    {%- set tool_ns = namespace(first=true) -%}\n    {%- for tool in tools -%}\n        {%- set t = tool['function'] if tool is mapping and 'function' in tool else tool -%}\n        {%- if t.defer_loading is not defined or not t.defer_loading -%}\n            {%- if not tool_ns.first -%}{{- '\\n' -}}{%- endif -%}\n            {%- set tool_ns.first = false -%}\n            {{- tool_to_json(t) -}}\n        {%- endif -%}\n    {%- endfor -%}\n    {{- '\\n</tools>\\n\\n' -}}\n    {{- 'For function call returns, you should first print ' ~ toolcalls_begin_token -}}\n    {{- '\\nFor each function call, you should return object like:\\n' -}}\n    {{- toolcall_begin_token ~ '{function-name}' -}}\n    {{- argkey_begin_token ~ '{arg-key-1}' ~ argkey_end_token -}}\n    {{- argvalue_begin_token ~ '{arg-value-1}' ~ argvalue_end_token -}}\n    {{- argkey_begin_token ~ '{arg-key-2}' ~ argkey_end_token -}}\n    {{- argvalue_begin_token ~ '{arg-value-2}' ~ argvalue_end_token -}}\n    {{- '...' -}}\n    {{- toolcall_end_token -}}\n    {{- '\\nAt the end of function call returns, you should print ' ~ toolcalls_end_token -}}\n{%- endmacro -%}\n\n{#- adjacent tool_search_output parts share one <tools> block, so a tool search result has the same shape as the tools prompt -#}\n{%- macro render_tool_response(message) -%}\n    {%- set content = message['content'] -%}\n    {{- toolresponse_begin_token -}}\n    {%- if content is string -%}\n        {{- content -}}\n    {%- elif content is iterable and content is not mapping -%}\n        {%- set tools_ns = namespace(open=false) -%}\n        {%- for item in content -%}\n            {%- set is_search_output = item is mapping and item.type is defined and item.type == 'tool_search_output' -%}\n            {%- if is_search_output and not tools_ns.open -%}\n                {{- '<tools>\\n' -}}\n                {%- set tools_ns.open = true -%}\n            {%- elif not is_search_output and tools_ns.open -%}\n                {{- '</tools>' -}}\n                {%- set tools_ns.open = false -%}\n            {%- endif -%}\n            {%- if is_search_output -%}\n                {%- if item.tools is defined and item.tools is iterable -%}\n                    {%- for tool in item.tools -%}\n                        {%- set t = tool['function'] if tool is mapping and 'function' in tool else tool -%}\n                        {{- tool_to_json(t) ~ '\\n' -}}\n                    {%- endfor -%}\n                {%- endif -%}\n            {%- elif item is mapping and item.output is defined -%}\n                {{- render_content(item.output) -}}\n            {%- else -%}\n                {{- render_content([item]) -}}\n            {%- endif -%}\n        {%- endfor -%}\n        {%- if tools_ns.open -%}\n            {{- '</tools>' -}}\n        {%- endif -%}\n    {%- else -%}\n        {{- render_content(content) -}}\n    {%- endif -%}\n    {{- toolresponse_end_token -}}\n{%- endmacro -%}\n\n{#- consecutive tool messages are clustered into a single tool message whose content is the list of the original tool messages; the result is written to merged_ns.messages (a macro cannot return a list) -#}\n{%- set merged_ns = namespace(messages=[]) %}\n{%- macro merge_tool_responses(messages) -%}\n    {%- set merge_ns = namespace(result=[], cluster=[]) -%}\n    {%- for message in messages -%}\n        {%- if message['role'] == 'tool' -%}\n            {%- set merge_ns.cluster = merge_ns.cluster + [message] -%}\n        {%- else -%}\n            {%- if merge_ns.cluster -%}\n                {%- set merge_ns.result = merge_ns.result + [{'role': 'tool', 'content': merge_ns.cluster}] -%}\n                {%- set merge_ns.cluster = [] -%}\n            {%- endif -%}\n            {%- set merge_ns.result = merge_ns.result + [message] -%}\n        {%- endif -%}\n    {%- endfor -%}\n    {%- if merge_ns.cluster -%}\n        {%- set merge_ns.result = merge_ns.result + [{'role': 'tool', 'content': merge_ns.cluster}] -%}\n    {%- endif -%}\n    {%- set merged_ns.messages = merge_ns.result -%}\n{%- endmacro -%}\n\n{#- render one tool cluster, reordered to follow the tool_call order of the preceding assistant turn; any missing / ambiguous id falls back to the original tool message order for the whole cluster -#}\n{%- macro render_tool_responses(tool_messages, tool_call_ids) -%}\n    {%- set order_ns = namespace(ordered=[], matched=true) -%}\n    {%- if tool_call_ids and tool_call_ids | length == tool_messages | length -%}\n        {%- for tool_call_id in tool_call_ids -%}\n            {%- set hit_ns = namespace(count=0, message=none) -%}\n            {%- for tool_message in tool_messages -%}\n                {%- set message_id = tool_message['tool_call_id'] if tool_message['tool_call_id'] is defined else tool_message['id'] -%}\n                {%- if message_id is defined and message_id == tool_call_id -%}\n                    {%- set hit_ns.count = hit_ns.count + 1 -%}\n                    {%- set hit_ns.message = tool_message -%}\n                {%- endif -%}\n            {%- endfor -%}\n            {%- if hit_ns.count == 1 -%}\n                {%- set order_ns.ordered = order_ns.ordered + [hit_ns.message] -%}\n            {%- else -%}\n                {%- set order_ns.matched = false -%}\n            {%- endif -%}\n        {%- endfor -%}\n    {%- else -%}\n        {%- set order_ns.matched = false -%}\n    {%- endif -%}\n    {%- for tool_message in (order_ns.ordered if order_ns.matched else tool_messages) -%}\n        {{- render_tool_response(tool_message) -}}\n    {%- endfor -%}\n{%- endmacro -%}\n\n{%- set _ = merge_tool_responses(messages) %}\n{%- set normed_messages = merged_ns.messages %}\n\n{%- set ns = namespace(last_user_index=-1, has_leading_system=false) %}\n{%- if normed_messages and normed_messages[0].role == 'system' %}\n    {%- set ns.has_leading_system = true %}\n{%- endif %}\n{%- for message in normed_messages %}\n    {%- if message['role'] == 'user' %}\n        {%- set ns.last_user_index = loop.index0 %}\n    {%- endif %}\n{%- endfor %}\n\n{#- no leading system: synthesize one for tools and/or reasoning_mode -#}\n{%- if not ns.has_leading_system %}\n    {{- hy_start_token ~ 'system' ~ hy_middle_token -}}\n    {%- if tools %}\n        {{- render_tools_prompt() -}}\n    {%- endif %}\n    {{- reasoning_mode_token ~ 'reasoning_effort:' ~ reasoning_effort -}}\n    {{- hy_end_token -}}\n{%- endif %}\n\n{%- set last_ns = namespace(last_is_assistant=false) %}\n{%- set prev_ns = namespace(tool_call_ids=[]) %}\n{%- for message in normed_messages %}\n    {%- if message['role'] == 'system' %}\n        {{- hy_start_token ~ 'system' ~ hy_middle_token -}}\n        {#- tools / reasoning_mode only attach to the leading system (messages[0]) -#}\n        {%- if loop.first %}\n            {%- if tools %}\n                {{- render_tools_prompt() -}}\n            {%- endif %}\n            {%- set content = render_content(message['content']) -%}\n            {%- if tools and content -%}\n                {{- '\\n\\n' -}}\n            {%- endif -%}\n            {{- content -}}\n            {{- reasoning_mode_token ~ 'reasoning_effort:' ~ reasoning_effort -}}\n        {%- else %}\n            {{- render_content(message['content']) -}}\n        {%- endif %}\n        {{- hy_end_token -}}\n    {%- elif message['role'] == 'user' %}\n        {{- hy_start_token ~ 'user' ~ hy_middle_token -}}\n        {{- render_content(message['content']) -}}\n        {{- hy_end_token -}}\n    {%- elif message['role'] == 'assistant' %}\n        {%- set content_body = render_content(message['content']) -%}\n        {#- 'reasoning' takes precedence, fall back to 'reasoning_content' when it is empty -#}\n        {%- set reasoning_text = '' %}\n        {%- if message['reasoning'] is defined and message['reasoning'] is string and message['reasoning'] %}\n            {%- set reasoning_text = message['reasoning'] %}\n        {%- elif message['reasoning_content'] is defined and message['reasoning_content'] is string and message['reasoning_content'] %}\n            {%- set reasoning_text = message['reasoning_content'] %}\n        {%- endif %}\n        {#- no_think overrides preserved_thinking: history is always emitted with empty think tags -#}\n        {%- if reasoning_effort != 'no_think' and (preserved_thinking or loop.index0 > ns.last_user_index) and reasoning_text %}\n            {%- set content = think_begin_token ~ reasoning_text ~ think_end_token ~ content_body %}\n        {%- else %}\n            {%- set content = think_begin_token ~ think_end_token ~ content_body %}\n        {%- endif %}\n        {{- hy_start_token ~ 'assistant' ~ hy_middle_token -}}\n        {%- if message['tool_calls'] is defined and message['tool_calls'] %}\n            {#- remember the tool_call ids of this turn to order the following tool responses; an incomplete id set means \"do not reorder\" -#}\n            {%- set ids_ns = namespace(ids=[], complete=true) %}\n            {%- for tool in message['tool_calls'] %}\n                {%- set tool_call_id = tool['id'] if tool['id'] is defined and tool['id'] else tool['tool_call_id'] %}\n                {%- if tool_call_id is defined and tool_call_id %}\n                    {%- set ids_ns.ids = ids_ns.ids + [tool_call_id] %}\n                {%- else %}\n                    {%- set ids_ns.complete = false %}\n                {%- endif %}\n            {%- endfor %}\n            {%- set prev_ns.tool_call_ids = ids_ns.ids if ids_ns.complete else [] %}\n            {{- content -}}\n            {{- toolcalls_begin_token -}}\n            {%- for tool in message['tool_calls'] -%}\n                {%- set func = tool['function'] if tool is mapping and 'function' in tool else tool -%}\n                {%- set arguments = func['arguments'] -%}\n                {{- toolcall_begin_token ~ func['name'] -}}\n                {%- for key, value in arguments.items() -%}\n                    {{- argkey_begin_token ~ key ~ argkey_end_token -}}\n                    {%- if value is not string -%}\n                        {%- set value = value | tojson(ensure_ascii=False) -%}\n                    {%- endif -%}\n                    {{- argvalue_begin_token ~ value ~ argvalue_end_token -}}\n                {%- endfor -%}\n                {{- toolcall_end_token -}}\n            {%- endfor -%}\n            {{- toolcalls_end_token -}}\n        {%- else %}\n            {%- if loop.last and raw_last_assistant %}\n                {{- content_body -}}\n            {%- else %}\n                {{- content -}}\n            {%- endif %}\n        {%- endif %}\n        {#- continuation / prefill: last assistant is still open, do not close with hy_end -#}\n        {%- if not (loop.last and raw_last_assistant) and not (loop.last and fallback_strategy is defined and fallback_strategy == 'reasoning_toolcall_retry') %}\n            {{- hy_end_token -}}\n        {%- endif %}\n    {%- elif message['role'] == 'tool' %}\n        {{- hy_start_token ~ 'tool' ~ hy_middle_token -}}\n        {{- render_tool_responses(message['content'], prev_ns.tool_call_ids) -}}\n        {{- hy_end_token -}}\n    {%- else %}\n        {{- hy_start_token ~ message['role'] ~ hy_middle_token -}}\n        {{- render_content(message['content']) -}}\n        {{- hy_end_token -}}\n    {%- endif %}\n    {%- if message['role'] != 'assistant' or not (message['tool_calls'] is defined and message['tool_calls']) %}\n        {%- set prev_ns.tool_call_ids = [] %}\n    {%- endif %}\n    {%- if loop.last and message['role'] == 'assistant' %}\n        {%- set last_ns.last_is_assistant = true %}\n    {%- endif %}\n{%- endfor %}\n{%- if add_generation_prompt %}\n    {%- if not last_ns.last_is_assistant %}\n        {%- if reasoning_effort == 'no_think' %}\n            {{- hy_start_token ~ 'assistant' ~ hy_middle_token ~ think_begin_token ~ think_end_token -}}\n        {%- else %}\n            {{- hy_start_token ~ 'assistant' ~ hy_middle_token ~ think_begin_token -}}\n        {%- endif %}\n    {%- endif %}\n{%- endif %}\n",
+    "stop_token_ids": [
+      120025
+    ],
+    "architectures": [
+      "HYV4VLForConditionalGeneration"
+    ],
+    "model_type": "hy_v4_vl",
+    "tool_parser": "hy4",
+    "reasoning_start_tag": "<think:opensource>",
+    "reasoning_end_tag": "</think:opensource>",
+    "reasoning_effort": {
+      "values": [
+        "high",
+        "no_think",
+        "none"
+      ],
+      "aliases": {
+        "none": "no_think"
+      }
+    },
+    "virtualenv": {
+      "packages": [
+        "vllm>=0.35.0 ; #engine# == \"vllm\"",
+        "#system_numpy# ; #engine# == \"vllm\"",
+        "qwen-omni-utils ; #engine# == \"vllm\"",
+        "audioread ; #engine# == \"vllm\"",
+        "transformers>=5.27.1 ; #engine# == \"Transformers\"",
+        "accelerate>=1.1.0 ; #engine# == \"Transformers\"",
+        "compressed-tensors ; #engine# == \"Transformers\"",
+        "xgrammar>=0.2.3 ; #engine# == \"Transformers\"",
+        "#system_torch# ; #engine# == \"Transformers\"",
+        "#system_torchvision# ; #engine# == \"Transformers\"",
+        "pillow ; #engine# == \"Transformers\"",
+        "sglang @ git+https://github.com/sgl-project/sglang.git@b57aaa8a164e55cb1c982896d6b3d7ac356f7f20#subdirectory=python ; #engine# == \"sglang\"",
+        "qwen-vl-utils!=0.0.9 ; #engine# == \"sglang\"",
+        "xllamacpp>=2026.12.13499 ; #engine# == \"llama.cpp\""
+      ],
+      "online_only_engines": {
+        "sglang": {
+          "reason": "Hy4 requires the pinned SGLang source from GitHub. For an offline launch, preinstall a build with HYV4VLForConditionalGeneration and use --disable-virtual-env."
+        }
+      }
+    },
+    "featured": false,
+    "updated_at": 1798687442
+  }
+]

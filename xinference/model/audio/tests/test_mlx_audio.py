@@ -21,6 +21,7 @@ from types import ModuleType, SimpleNamespace
 import numpy as np
 import pytest
 
+from ....core.exceptions import InvalidModelRequestError
 from ..mlx_audio import MLXAudioSTTModel, MLXAudioTTSModel
 
 
@@ -500,7 +501,7 @@ def test_mlx_breeze_rejects_missing_transcript_and_cleans_temp_audio(monkeypatch
     with pytest.raises(ValueError, match="transcript"):
         model.speech("Hello", "", prompt_speech=b"reference")
     assert paths and all(not os.path.exists(path) for path in paths)
-    with pytest.raises(RuntimeError, match="Streaming"):
+    with pytest.raises(InvalidModelRequestError, match="Streaming"):
         model.speech("Hello", "", stream=True)
 
 
@@ -613,7 +614,6 @@ def test_mlx_audio_tts_voxcpm_maps_reference_and_instruction():
     ids=["srt", "word-timestamps"],
 )
 def test_mlx_audio_stt_rejects_unsupported_options_as_invalid_request(options, match):
-    from ....core.exceptions import InvalidModelRequestError
 
     class FakeModel:
         sample_rate = 16000
