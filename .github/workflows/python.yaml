@@ -530,13 +530,14 @@ jobs:
     uses: ./.github/workflows/install-script.yaml
 
   build_test_job:
-    name: build_test_job (${{ matrix.os }}, ${{ matrix.python-version }}, ${{ matrix.module }})
+    name: build_test_job (${{ matrix.os }}, ${{ matrix.python-version }}, ${{ matrix.module }}, ${{ matrix.shard }})
     runs-on: ${{ matrix.os }}
     needs: [lint, changes]
     if: ${{ github.event_name != 'pull_request_review' && needs.changes.outputs.docs_only != 'true' }}
     env:
       CONDA_ENV: test
       TEST_SUITE: full
+      LINUX_SHARD: ${{ matrix.shard }}
     defaults: &python-test-defaults
       run:
         shell: bash -l {0}
@@ -548,6 +549,7 @@ jobs:
         # full_matrix_linux_test_job below.
         python-version: [ "3.14" ]
         module: [ "xinference" ]
+        shard: [ "core-deploy", "remaining" ]
 
     # Share installation and test commands with the jobs below.
     steps: &python-test-steps
@@ -899,6 +901,12 @@ jobs:
               "$@"
           }
 
+          run_linux_tests() {
+            local -a linux_tests
+            read -r -a linux_tests <<< "$LINUX_TEST_PATHS"
+            run_pytest -vv "${linux_tests[@]}"
+          }
+
           if [ "$MODULE" == "metal" ]; then
             status=0
             mkdir -p test-results
@@ -933,6 +941,26 @@ jobs:
               --ignore xinference/client/tests/test_async_client.py \
               "${platform_tests[@]}"
           else
+            # Use the same directories for selection and exclusion. New
+            # packages outside these directories stay in the remaining shard.
+            shard_dirs=(xinference/core xinference/deploy)
+            targets=(xinference)
+            status=0
+            case "${LINUX_SHARD:-}" in
+              core-deploy) targets=("${shard_dirs[@]}") ;;
+              remaining)
+                # Surface fast failures early, but still run the main suite.
+                run_linux_tests || {
+                  status=$?
+                  echo "::error::Linux supplemental tests failed (exit $status)"
+                }
+                for dir in "${shard_dirs[@]}"; do
+                  targets+=(--ignore "$dir")
+                done
+                ;;
+              "") ;;
+              *) echo "::error::Unknown Linux shard: $LINUX_SHARD"; exit 1 ;;
+            esac
             run_pytest \
               -vv \
               --ignore xinference/core/tests/test_continuous_batching.py \
@@ -949,12 +977,13 @@ jobs:
               --ignore xinference/client/tests/test_client.py \
               --ignore xinference/client/tests/test_async_client.py \
               --ignore xinference/model/llm/mlx \
-              xinference
+              "${targets[@]}"
+            [ "$status" -eq 0 ]
           fi
 
-          if [ "$MODULE" != "metal" ] && [ "$TEST_PLATFORM" == "ubuntu-latest" ]; then
-            read -r -a linux_tests <<< "$LINUX_TEST_PATHS"
-            run_pytest -vv "${linux_tests[@]}"
+          # Keep the unsharded Linux matrix (including 3.11 coverage) unchanged.
+          if [ "$TEST_PLATFORM" == "ubuntu-latest" ] && [ -z "${LINUX_SHARD:-}" ]; then
+            run_linux_tests
           fi
 
           if [ "$MODULE" != "metal" ] && [ "$TEST_PLATFORM" == "macos-latest" ]; then
@@ -975,6 +1004,17 @@ jobs:
           name: metal-test-results-${{ matrix.python-version }}
           path: test-results/
           if-no-files-found: ignore
+
+  # Keep the original check name and require both matrix jobs to pass.
+  linux_test_result:
+    name: build_test_job (ubuntu-latest, 3.14, xinference)
+    needs: build_test_job
+    if: ${{ !cancelled() && needs.build_test_job.result != 'skipped' }}
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Check Linux shards
+        run: test "${{ needs.build_test_job.result }}" = success
 
   chunked_prefill_transformers5_job:
     name: chunked prefill (transformers 5.x, ubuntu-latest, 3.12)
