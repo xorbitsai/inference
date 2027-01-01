@@ -445,9 +445,11 @@ async def test_minicpmo55_session_tools(monkeypatch, cls):
             )
         assert (await _receive(ws))["type"] == "tool.rejected"
         if cls is VLLMMiniCPMO55:
-            handle.create_item.assert_awaited_once_with(
-                {"type": "function_call_output", "call_id": "c1", "output": "ok"}
-            )
+            handle.create_item.assert_awaited_once()
+            item = handle.create_item.await_args.args[0]
+            assert item["id"] and item["id"] != item["call_id"]
+            assert item["type"] == "function_call_output"
+            assert item["call_id"] == "c1" and item["output"] == "ok"
         else:
             handle.answer_call.assert_awaited_once_with("c1", "ok")
 

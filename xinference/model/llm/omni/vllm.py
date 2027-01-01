@@ -22,6 +22,7 @@ import json
 from importlib.resources import files
 from pathlib import Path
 from typing import AsyncIterator
+from uuid import uuid4
 
 from ...utils import allow_trust_remote_code
 from .core import OmniModel, OmniSession
@@ -213,9 +214,16 @@ class VLLMSession(OmniSession):
         await self._submit_control(self.native.append_text, text)
 
     async def _answer(self, key: str, name: str, text: str) -> None:
+        # DuplexOmni.create_item expects a new conversation item ID in
+        # addition to the call ID that correlates the result with the request.
         await self._submit_control(
             self.native.create_item,
-            {"type": "function_call_output", "call_id": key, "output": text},
+            {
+                "id": f"item_{uuid4().hex}",
+                "type": "function_call_output",
+                "call_id": key,
+                "output": text,
+            },
         )
 
     async def _append(self, block: bytes, frames: list[str]) -> None:
