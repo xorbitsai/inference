@@ -5,13 +5,26 @@ on:
     types: [opened, reopened, synchronize, ready_for_review]
     paths: &handoff_paths
       - '.github/workflows/kv-handoff-gpu.yaml'
+      - 'xinference/core/model.py'
       - 'xinference/core/model_generation.py'
+      - 'xinference/core/model_reload.py'
+      - 'xinference/core/supervisor.py'
       - 'xinference/core/tests/test_model_generation_gpu.py'
+      - 'xinference/core/worker.py'
+      - 'xinference/model/llm/sglang/gc_lifecycle.py'
       - 'xinference/model/llm/vllm/core.py'
       - 'xinference/model/llm/vllm/kv_handoff*.py'
+      - 'xinference/model/llm/vllm/xavier/shard_restore.py'
       - 'xinference/model/llm/vllm/xavier/transfer.py'
       - 'xinference/model/llm/vllm/xavier/v1_connector.py'
+      - 'xinference/model/llm/xavier/backends/config.py'
       - 'xinference/model/llm/xavier/backends/lmcache.py'
+      - 'xinference/model/llm/xavier/backends/torch/backend.py'
+      - 'xinference/model/llm/xavier/backends/torch/gpu_transfer.py'
+      - 'xinference/model/llm/xavier/backends/torch/request_transfer.py'
+      - 'xinference/model/llm/xavier/backends/torch/shard_gpu_transfer.py'
+      - 'xinference/model/llm/xavier/backends/torch/snapshot.py'
+      - 'xinference/model/llm/xavier/tests/test_backends.py'
   push:
     branches: [main]
     paths: *handoff_paths

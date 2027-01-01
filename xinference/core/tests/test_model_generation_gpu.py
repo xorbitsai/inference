@@ -59,6 +59,8 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from string import Template
+from textwrap import indent
 from types import SimpleNamespace
 
 import httpx
@@ -83,7 +85,8 @@ else:
     worker()
 """
 
-GPU_TEST_POLICY = """
+GPU_TEST_POLICY = Template(
+    """
 try:
     import os
     from xinference.core import worker
@@ -149,6 +152,7 @@ try:
     worker._kill_gpu_orphans_by_ppid = no_reap
     worker._kill_orphan_gpu_pids = no_reap
     worker.WorkerActor._cleanup_gpu_orphans_on_startup = no_reap
+$lmcache_policy
 except BaseException:
     # sitecustomize normally suppresses import failures. Never continue into
     # a real Worker when the shared-GPU test's cleanup protection failed.
@@ -157,6 +161,7 @@ except BaseException:
     traceback.print_exc()
     os._exit(90)
 """
+)
 
 
 def _lmcache_disk_ready(actor, *, evict_l1=False):
@@ -169,10 +174,10 @@ def _lmcache_disk_ready(actor, *, evict_l1=False):
         for s in status["store_controllers"].values()
     ):
         return
+    # The directory can outlive evicted files. The actual probe read
+    # verifies L2 residency once the writes have drained.
     stats = store.get_stats()
     if stats["resident_pages"] or not stats["pages"]:
-        return
-    if len(list(store._storage._disk_path.rglob("*.data"))) < stats["pages"]:
         return
     if not evict_l1:
         return stats
@@ -188,14 +193,15 @@ def _lmcache_disk_ready(actor, *, evict_l1=False):
 def protected_gpu_environment(root, environment, target_python, *, lmcache=False):
     policy = root / "gpu-test-policy"
     policy.mkdir()
-    code = GPU_TEST_POLICY
+    lmcache_policy = ""
     if lmcache:
         # The source and target installations need not include test modules.
-        code += (
+        lmcache_policy = (
             "from xinference.model.llm.vllm.xavier.transfer import TransferActor\n"
             + inspect.getsource(_lmcache_disk_ready)
             + "TransferActor.lmcache_disk_ready = _lmcache_disk_ready\n"
         )
+    code = GPU_TEST_POLICY.substitute(lmcache_policy=indent(lmcache_policy, "    "))
     (policy / "sitecustomize.py").write_text(code)
     environment = dict(environment)
     environment["PYTHONPATH"] = str(policy) + (
