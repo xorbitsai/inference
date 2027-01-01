@@ -14,6 +14,7 @@
 
 """Custom models must not reuse the cache directory of another model."""
 
+import importlib
 import json
 import os
 import subprocess
@@ -26,6 +27,7 @@ import pytest
 
 from ... import constants
 from ..cache_manager import CacheManager
+from ..custom import RegistryManager
 
 
 @pytest.fixture
@@ -635,3 +637,46 @@ def test_migrate_v1_llm_keeps_every_quantization(isolated_cache_home, tmp_path):
         ("ggufv2", "q8_0"),
         ("pytorch", "none"),
     ]
+
+
+@pytest.mark.parametrize(
+    "model_type, release", [("embedding", "1.7"), ("rerank", "1.7"), ("rerank", "1.8")]
+)
+def test_load_custom_model_saved_without_specs(
+    isolated_cache_home, tmp_path, monkeypatch, model_type, release
+):
+    package = importlib.import_module(f"xinference.model.{model_type}")
+    registry = RegistryManager.get_registry(model_type)
+    model_dir = tmp_path / "model"
+    monkeypatch.setattr(package, "XINFERENCE_MODEL_DIR", str(model_dir), raising=False)
+    monkeypatch.setattr(package, f"{model_type.upper()}_MODEL_DESCRIPTIONS", {})
+    source = {
+        "model_hub": "modelscope",
+        "model_id": "test/without-specs",
+        "model_revision": "main",
+        "model_uri": str(isolated_cache_home),
+    }
+    saved = {
+        **source,
+        "model_name": "registry-without-specs",
+        "language": ["en"],
+        "max_tokens": 512,
+        "virtualenv": None,
+    }
+    if model_type == "embedding":
+        saved["dimensions"] = 768
+    if release == "1.8":
+        saved["version"] = 2
+        model_dir /= "v2"
+    (model_dir / model_type).mkdir(parents=True)
+    path = model_dir / model_type / "registry-without-specs.json"
+    path.write_text(json.dumps(saved))
+
+    package.register_custom_model()
+
+    family = registry.find_model("registry-without-specs")
+    assert family is not None
+    registry.unregister("registry-without-specs", remove_file=False)
+    (spec,) = family.model_specs
+    assert spec.dict() == {**source, "model_format": "pytorch", "quantization": "none"}
+    assert source.keys().isdisjoint(family.dict())
