@@ -230,13 +230,17 @@ class SDAPIDiffusionModelMixin:
         seed = kwargs.get("seed")
         outputs = []
         created = None
+        progressor = kwargs["progressor"]
+        # Each of the n_iter batches reports progress within its own stage.
+        progressor.split_stages(n_iter)
         # batch_size is per iteration in SD WebUI, so run n_iter separate batches.
         for i in range(n_iter):
             if isinstance(seed, int) and seed != -1:
                 kwargs["seed"] = seed + i * batch_size
-            result = await self._sdapi_call(
-                method, response_format="b64_json", **kwargs
-            )
+            with progressor:
+                result = await self._sdapi_call(
+                    method, response_format="b64_json", **kwargs
+                )
             outputs.extend(item["b64_json"] for item in result["data"])
             if created is None:
                 created = result["created"]

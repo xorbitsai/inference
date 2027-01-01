@@ -536,6 +536,43 @@ async def test_basic_non_sd_txt2img_honors_batch_size_and_n_iter():
     ]
 
 
+@pytest.mark.asyncio
+async def test_basic_non_sd_txt2img_reports_progress_per_iteration(monkeypatch):
+    from ....api.schemas.requests import SDAPITxt2imgRequst
+    from ....core import progress_tracker
+
+    reported = []
+
+    def fake_actor_call(ref, method, request_id, progress, *args, **kwargs):
+        reported.append(progress)
+
+        async def noop():
+            pass
+
+        return noop()
+
+    monkeypatch.setattr(progress_tracker, "actor_call", fake_actor_call)
+    progressor = progress_tracker.Progressor(
+        "request", None, asyncio.get_running_loop()
+    )
+
+    model = FakeModel()
+    model._model_spec = match_diffusion("FLUX.1-schnell", "huggingface")
+    at_batch_end = []
+
+    async def basic(n=1, progressor=None, **kwargs):
+        progressor.set_progress(1.0)
+        at_batch_end.append(reported[-1])
+        return {"data": [{"b64_json": "image"}] * n, "created": 42}
+
+    model.text_to_image = basic
+    request = SDAPITxt2imgRequst(prompt="cat", batch_size=2, n_iter=3)
+    result = await model.txt2img(**request.dict(), progressor=progressor)
+    assert len(result["images"]) == 6
+    assert at_batch_end == pytest.approx([1 / 3, 2 / 3, 1.0])
+    assert reported[-1] == pytest.approx(1.0)
+
+
 def test_adetailer_installed_api_contract(monkeypatch):
     package = pytest.importorskip("adetailer")
     from .. import adetailer
