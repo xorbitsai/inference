@@ -426,6 +426,7 @@ class FakeModel:
         self.calls = []
         self.released = 0
         self.abort_request = AsyncMock(return_value="DONE")
+        self.is_vllm_backend = AsyncMock(return_value=False)
 
     async def chat(self, messages, kwargs, raw_params=None, request_id=None):
         self.calls.append((messages, kwargs, raw_params))
@@ -754,7 +755,14 @@ async def test_reject_ambiguous_tool_names(responses_effort, reverse):
 
 
 def test_custom_input_given_as_json_string_and_item_reference():
-    req = parse_responses_request({"model": "m", "input": "x", "tools": CODEX_TOOLS})
+    req = parse_responses_request(
+        {
+            "model": "m",
+            "input": "x",
+            "tools": CODEX_TOOLS,
+            "tool_choice": {"type": "custom", "name": "apply_patch"},
+        }
+    )
     response = chat_to_response(
         {
             "choices": [
@@ -1681,6 +1689,15 @@ def test_image_tool_outputs_reach_the_model():
     [
         (None, "required"),
         ([], {"type": "function", "name": "call_control"}),
+        (CODEX_TOOLS, {"type": "custom", "name": "shell"}),
+        (
+            CODEX_TOOLS,
+            {
+                "type": "allowed_tools",
+                "mode": "auto",
+                "tools": [{"type": "function", "name": "apply_patch"}],
+            },
+        ),
         ([{"type": "web_search"}], {"type": "web_search"}),
         (
             [{"type": "web_search"}],
@@ -1692,7 +1709,7 @@ def test_image_tool_outputs_reach_the_model():
         ),
     ],
 )
-async def test_reject_tool_choice_without_callable_tools(
+async def test_reject_tool_choice_without_matching_tools(
     responses_effort, stream, tools, choice
 ):
     post, model, _ = responses_effort
