@@ -130,6 +130,7 @@ from ..utils import (
     QWEN_TOOL_CALL_SYMBOLS,
     ChatModelMixin,
     continuous_usage_requested,
+    drop_repeated_bos,
     generate_completion_chunk,
     hy4_prompt_is_closed,
     prompt_opens_reasoning,
@@ -5016,6 +5017,7 @@ class VLLMChatModel(VLLMModel, ChatModelMixin):
             tokenizer=tokenizer,
             **full_context_kwargs,
         )
+        full_prompt = drop_repeated_bos(full_prompt, tokenizer)
 
         return full_prompt, tools, chat_template_kwargs, generate_config
 
@@ -5548,7 +5550,7 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
         if "prompt_token_ids" in prompt:
             return prompt
 
-        prompt_str = prompt["prompt"]
+        prompt_str = drop_repeated_bos(prompt["prompt"], tokenizer)
         multi_modal_data = prompt.get("multi_modal_data")
 
         token_ids = await asyncio.to_thread(

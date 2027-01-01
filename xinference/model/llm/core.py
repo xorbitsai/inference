@@ -163,7 +163,9 @@ class LLM(abc.ABC):
         prepare_prompt = getattr(self, "_prepare_reasoning_prompt", None)
         if prepare_prompt is not None:
             prompt = prepare_prompt(prompt, config)
-        return len(tokenizer.encode(prompt))
+        from .utils import drop_repeated_bos
+
+        return len(tokenizer.encode(drop_repeated_bos(prompt, tokenizer)))
 
     def _reasoning_effort_capability(self):
         resolver = getattr(self.model_family, "get_reasoning_effort", None)

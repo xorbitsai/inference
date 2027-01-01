@@ -89,6 +89,7 @@ from ..utils import (
     ChatModelMixin,
     _decode_image,
     continuous_usage_requested,
+    drop_repeated_bos,
     generate_completion_chunk,
     get_context_length_from_config,
     normalize_response_format,
@@ -1591,6 +1592,7 @@ class MLXModel(PrefillMixin, LLM, ChatModelMixin):
                 tokenizer=tokenizer,
                 **context_kwargs,
             )
+            prefix_prompt = drop_repeated_bos(prefix_prompt, cache_tokenizer)
             prompt_tokens = (
                 cache_tokenizer.encode(full_prompt)
                 if full_prompt_tokens is None
@@ -2846,6 +2848,7 @@ class MLXChatModel(MLXModel, ChatModelMixin):
         full_prompt = self.get_full_context(
             messages, chat_template, tokenizer=tokenizer, **full_context_kwargs
         )
+        full_prompt = drop_repeated_bos(full_prompt, self._tokenizer)
 
         full_prompt = self._prepare_reasoning_prompt(full_prompt, generate_config)
 
@@ -3772,6 +3775,8 @@ class MLXVisionModel(MLXModel, ChatModelMixin):
             if video_inputs:
                 raise ValueError("Not support video input now.")
             if not images:
+                # With images, the processor decides about special tokens.
+                prompt = drop_repeated_bos(prompt, self._tokenizer)
                 full_prompt_tokens = (
                     self._tokenizer.encode(prompt) if cache_control else None
                 )

@@ -48,6 +48,7 @@ from ..qwen4 import QWEN4_MOE_ARCHITECTURE
 from ..utils import (
     CHAT_TEMPLATE_TOOL_PARSER_GROUPS,
     ChatModelMixin,
+    drop_repeated_bos,
     strip_empty_stop_strings,
     with_prompt_reasoning,
 )
@@ -1451,7 +1452,10 @@ class PytorchChatModel(PytorchModel, ChatModelMixin):
                 if not r.stopped and r.is_prefill and r.call_ability != "generate":
                     config = r.generate_config
                     tools = config.get("tools")
-                    r.full_prompt = self._get_full_prompt(r.prompt, tools, config)
+                    r.full_prompt = drop_repeated_bos(
+                        self._get_full_prompt(r.prompt, tools, config),
+                        self._tokenizer,
+                    )
                     if tools:
                         r.tools = tools
             except Exception as e:
