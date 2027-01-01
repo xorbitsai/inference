@@ -1265,6 +1265,8 @@ class ChatModelMixin:
             "choices": choices_list,
             "usage": usage,
         }
+        if "prompt_logprobs" in chunk:
+            chat_chunk["prompt_logprobs"] = chunk["prompt_logprobs"]
         if started_indices is not None:
             # With n > 1 every choice index starts its own message.
             role_choices = [

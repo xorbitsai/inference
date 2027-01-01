@@ -260,3 +260,11 @@ msgstr "スケールイン時にはどちらのバックエンドでも vLLM 0.3
 
 msgid "For scale-in with either backend, use vLLM 0.34.x, 0.35.0 or 0.36.0 for Qwen3.5, Qwen3.6 and Qwen3.8 (including Flash-Next), and vLLM 0.36.0 for Qwen4-35B-A3B. Check the model environment version before launch. Enable hybrid KV cache management and prefix caching. Set ``language_model_only=True`` for multimodal checkpoints. Xavier preserves attention KV and aligned recurrent states, including the convolution state and indexer data where present. A missing state prevents reuse at that boundary."
 msgstr "どちらのバックエンドでも、スケールイン時は Qwen3.5、Qwen3.6、Qwen3.8（Flash-Next を含む）には vLLM 0.34.x、0.35.0 または 0.36.0、Qwen4-35B-A3B には vLLM 0.36.0 を使用します。起動前にモデル環境のバージョンを確認してください。ハイブリッド KV キャッシュ管理とプレフィックスキャッシュを有効にします。マルチモーダルのチェックポイントでは ``language_model_only=True`` を設定します。Xavier はアテンションの KV と境界を揃えた再帰状態を保持し、畳み込み状態とインデクサーデータがあればそれらも保持します。状態が欠けている境界では再利用できません。"
+
+#: user_guide/vllm_enhancement.rst
+msgid "The router uses the capabilities reported by each loaded replica. Automatic tool calls and forced tool choice are checked separately. For prompt token scores, use ``prompt_logprobs`` with a non-negative integer on a compatible vLLM replica. If a compatible replica is temporarily unavailable, retry after HTTP 503."
+msgstr "ルーターは各レプリカが読み込み後に報告した機能を使用し、ツールの自動呼び出しとツール選択の強制を個別に判定します。プロンプト内の各トークンの対数確率を取得するには、対応する vLLM レプリカで ``prompt_logprobs`` に 0 以上の整数を指定します。対応レプリカが一時的に利用できず HTTP 503 が返された場合は、しばらくしてから再試行してください。"
+
+#: ../../user_guide/vllm_enhancement.rst:220
+msgid "For ordinary replicas with different engines, Xinference filters out incompatible engines before balancing load. For example, ``tools`` excludes TRT-LLM, ``logprobs`` requires vLLM or SGLang, and ``n>1`` requires vLLM. If no engine supports the requested combination, the API returns HTTP 400. Model and engine restrictions still apply. P/D routing is unchanged."
+msgstr "異なるエンジンを使用する通常のレプリカでは、Xinference は負荷を分散する前に、リクエストに対応していないエンジンを除外します。例えば、``tools`` を指定すると TRT-LLM は対象外になり、``logprobs`` には vLLM または SGLang、``n>1`` には vLLM が必要です。指定した組み合わせに対応するエンジンがない場合、API は HTTP 400 を返します。モデルとエンジンの制限は引き続き適用されます。P/D ルーティングに変更はありません。"

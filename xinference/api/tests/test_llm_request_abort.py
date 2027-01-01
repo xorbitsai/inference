@@ -405,11 +405,21 @@ async def test_chat_routing_key_is_scoped_to_the_credential(monkeypatch):
     supervisor.get_chat_model.reset_mock()
     await api.create_chat_completion(_Request(body))
     supervisor.get_model.assert_awaited_with("affinity-model")
+    supervisor.get_chat_model.assert_not_awaited()
+    supervisor.get_chat_model.return_value = (model, False)
     for priority in (0, 1):
         await api.create_chat_completion(
             _Request(dict(long_request, priority=priority))
         )
-    supervisor.get_chat_model.assert_not_awaited()
+        feature = "priority" if priority else "zero_priority"
+        supervisor.get_chat_model.assert_awaited_with(
+            "affinity-model",
+            None,
+            "",
+            routing_request={"required_features": (feature,)},
+        )
+        assert "_chat_reservation_id" not in model.chat.await_args.kwargs
+    assert supervisor.get_chat_model.await_count == 2
 
     await api.create_chat_completion(_Request(dict(long_request, priority_hint=-1)))
     call = supervisor.get_chat_model.await_args
@@ -418,7 +428,12 @@ async def test_chat_routing_key_is_scoped_to_the_credential(monkeypatch):
 
     supervisor.get_chat_model.reset_mock()
     await api.create_chat_completion(_Request(dict(body, priority_hint=-1, priority=0)))
-    supervisor.get_chat_model.assert_not_awaited()
+    supervisor.get_chat_model.assert_awaited_once_with(
+        "affinity-model",
+        None,
+        "",
+        routing_request={"required_features": ("zero_priority",)},
+    )
 
 
 @pytest.mark.asyncio

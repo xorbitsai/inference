@@ -58,6 +58,7 @@ DRAIN_CALLBACKS = {
     "register_pd_replica",
     "unregister_pd_replica",
     "call_collective_manager",
+    "update_replica_capabilities",
     "restore_model_reload_config",
     "plan_worker_relaunch",
     "report_worker_relaunch",
@@ -318,6 +319,11 @@ class SupervisorUpgradeState:
                 for uid, info in owner._model_uid_to_replica_info.items()
                 if info.prefill_routing
             ],
+            "replica_capabilities": {
+                uid: dict(info.replica_capabilities)
+                for uid, info in owner._model_uid_to_replica_info.items()
+                if info.replica_capabilities
+            },
             "system_settings": dict(owner._system_settings),
             "uptime": owner._uptime,
             "replica_autoscaling": {
@@ -416,6 +422,7 @@ class SupervisorUpgradeState:
                         "replica_model_uid": uid,
                         "n_worker": len(addresses),
                         "shard": shard,
+                        "description": models[uid],
                     }
                 )
             return (
@@ -432,6 +439,33 @@ class SupervisorUpgradeState:
         workers = await asyncio.gather(
             *(inspect_worker(address) for address in snapshot["workers"])
         )
+        # Old snapshots contain the routes but no feature map. Detect mixed
+        # deployments across Workers, never from just the first replica.
+        from .replica_capabilities import retained_capabilities
+        from .utils import parse_replica_model_uid
+
+        groups: dict = {}
+        for _, worker, state in workers:
+            for row in state["replicas"]:
+                description = row.pop("description")
+                uid = row["replica_model_uid"]
+                model_uid, _ = parse_replica_model_uid(uid)
+                if (
+                    model_uid not in snapshot.get("replica_capabilities", {})
+                    and model_uid not in snapshot["routes"].get("_pd_model_mapping", {})
+                    and row["n_worker"] == 1
+                ):
+                    groups.setdefault(model_uid, []).append((worker, row, description))
+        for members in groups.values():
+            engines = {
+                str(desc.get("model_engine", "")).lower() for _, _, desc in members
+            }
+            if len(engines) > 1:
+                for worker, row, desc in members:
+                    row["inference_capabilities"] = await retained_capabilities(
+                        worker, row["replica_model_uid"], desc
+                    )
+
         owner._initialize_worker_ownership()
         observed: dict = {}
         observed_coordinators = {}
@@ -461,6 +495,10 @@ class SupervisorUpgradeState:
             info = owner._model_uid_to_replica_info.get(uid)
             if info is not None:
                 info.prefill_routing = True
+        for uid, capabilities in snapshot.get("replica_capabilities", {}).items():
+            info = owner._model_uid_to_replica_info.get(uid)
+            if info is not None:
+                info.replica_capabilities = dict(capabilities)
         # Protocol-v1 Supervisors predating P-side history omit this new field.
         routes = {"_xavier_history_mapping": {}, **snapshot["routes"]}
         for name in ROUTING_FIELDS:

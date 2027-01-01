@@ -117,6 +117,7 @@ from ..core.exceptions import (
 )
 from ..core.http_protocol import create_hardened_http_protocol
 from ..core.model_runtime import check_assistant_chat_admission
+from ..core.replica_capabilities import routing_options
 from ..core.replica_config import ReplicaConfig
 from ..core.rpc_context import actor_call, correlate_model_ref
 from ..core.supervisor import (
@@ -537,9 +538,11 @@ def _parse_llm_request(schema, raw_body: dict):
     _drop_null_openai_params(raw_body)
     # Resolve/validate the raw salt after authorization, allowing provider overrides.
     try:
-        return schema.parse_obj(
-            {key: value for key, value in raw_body.items() if key != "cache_salt"}
-        )
+        params = {key: value for key, value in raw_body.items() if key != "cache_salt"}
+        extra = params.get("extra_body")
+        if isinstance(extra, dict) and "prompt_logprobs" in extra:
+            params.setdefault("prompt_logprobs", extra["prompt_logprobs"])
+        return schema.parse_obj(params)
     except ValidationError as exc:
         errors = exc.errors()
         raise InferenceRequestRejected(
@@ -4489,7 +4492,10 @@ class RESTfulAPI(CancelMixin):
         if admission_response is not None:
             return admission_response
         model = await require_model(
-            self._get_supervisor_ref, model_uid, self._report_error_event
+            self._get_supervisor_ref,
+            model_uid,
+            self._report_error_event,
+            **routing_options(kwargs, n=body.n),
         )
         is_vllm_backend = await model.is_vllm_backend()
         model_desc = await (await self._get_supervisor_ref()).describe_model(
@@ -4502,6 +4508,7 @@ class RESTfulAPI(CancelMixin):
             model_desc.get("model_engine"),
             is_vllm_backend,
             stream=bool(body.stream),
+            supports_multiple_choices=model_desc.get("supports_multiple_choices"),
         )
         if not is_vllm_backend:
             await _reject_unknown_lora(model, kwargs.get("lora_name"))
@@ -4824,12 +4831,13 @@ class RESTfulAPI(CancelMixin):
                 raise NotImplementedError(
                     "Token counting for Token Router virtual models is not available"
                 )
+            config = canonical.to_openai_body()
             model = await require_model(
                 self._get_supervisor_ref,
                 canonical.requested_model,
                 self._report_error_event,
+                **routing_options(config, messages=canonical.messages),
             )
-            config = canonical.to_openai_body()
             config.pop("model", None)
             config.pop("messages", None)
             # Use the identical backend preparation as generation (including effort).
@@ -5096,7 +5104,10 @@ class RESTfulAPI(CancelMixin):
 
         try:
             model = await require_model(
-                self._get_supervisor_ref, model_uid, self._report_error_event
+                self._get_supervisor_ref,
+                model_uid,
+                self._report_error_event,
+                **routing_options(openai_body, messages=canonical.messages),
             )
             is_vllm_backend = (
                 hasattr(model, "is_vllm_backend") and await model.is_vllm_backend()
@@ -5542,7 +5553,10 @@ class RESTfulAPI(CancelMixin):
 
         try:
             model = await require_model(
-                self._get_supervisor_ref, model_uid, self._report_error_event
+                self._get_supervisor_ref,
+                model_uid,
+                self._report_error_event,
+                **routing_options(req.chat_body, messages=req.chat_body["messages"]),
             )
         except HTTPException as exc:
             mark_inference_rejection(request, getattr(exc, "reason", "untagged"))
@@ -7848,6 +7862,7 @@ class RESTfulAPI(CancelMixin):
             _PREFILL_CLEANUPS.add(task)
             task.add_done_callback(_PREFILL_CLEANUPS.discard)
 
+        constraints = routing_options(kwargs, n=body.n, messages=messages)
         placement = routing_key is not None or interactive or prefix is not None
         prefix_hint = prefix
         reservation_id = ""
@@ -7863,7 +7878,10 @@ class RESTfulAPI(CancelMixin):
                 allow_fallback and route is not None and route.fallback_on_overload
             )
             routed_metadata = None
-            routing_request: Dict[str, Any] = {"interactive": interactive}
+            routing_request: Dict[str, Any] = {
+                "interactive": interactive,
+                **constraints,
+            }
             if inference_diagnostics.ENABLED:
                 routing_request["diagnostic_id"] = (
                     inference_diagnostics.chat_inference_id(request_id)
@@ -7906,6 +7924,7 @@ class RESTfulAPI(CancelMixin):
                         routing_request=(
                             routing_request
                             if interactive
+                            or constraints
                             or allow_fallback
                             or "messages" in routing_request
                             else None
@@ -8039,7 +8058,10 @@ class RESTfulAPI(CancelMixin):
                 model_uid = target
         else:
             model = await require_model(
-                self._get_supervisor_ref, model_uid, self._report_error_event
+                self._get_supervisor_ref,
+                model_uid,
+                self._report_error_event,
+                **constraints,
             )
         if (
             minimum_context_window is not None
@@ -8178,6 +8200,7 @@ class RESTfulAPI(CancelMixin):
             is_vllm_backend,
             stream=bool(body.stream),
             tools=has_tools,
+            supports_multiple_choices=desc.get("supports_multiple_choices"),
         )
         if not is_vllm_backend:
             await _reject_unknown_lora(model, kwargs.get("lora_name"))
@@ -8649,6 +8672,7 @@ class RESTfulAPI(CancelMixin):
         is_vllm_backend: bool,
         stream: bool = False,
         tools: bool = False,
+        supports_multiple_choices: Optional[bool] = None,
     ) -> None:
         if n is None or n == 1:
             return
@@ -8664,7 +8688,17 @@ class RESTfulAPI(CancelMixin):
             raise InferenceRequestRejected(
                 400, "n > 1 is not supported with tools", reason="invalid_n"
             )
-        if not (is_vllm_backend or model_engine in {"llama.cpp", "llama_cpp"}):
+        if is_vllm_backend and kwargs.get("temperature") == 0:
+            raise InferenceRequestRejected(
+                400, "vLLM requires temperature > 0 for n > 1", reason="invalid_n"
+            )
+        if supports_multiple_choices is None:
+            # Homogeneous deployments and retained Supervisors have no snapshot.
+            supports_multiple_choices = is_vllm_backend or model_engine in {
+                "llama.cpp",
+                "llama_cpp",
+            }
+        if not supports_multiple_choices:
             raise InferenceRequestRejected(
                 400,
                 "n > 1 is not supported by this model backend",
@@ -8975,7 +9009,7 @@ class RESTfulAPI(CancelMixin):
     def extract_guided_params(raw_body: dict) -> dict:
         kwargs = {}
         raw_extra_body: dict = raw_body.get("extra_body")  # type: ignore
-        if raw_body.get("guided_json"):
+        if raw_body.get("guided_json") is not None:
             kwargs["guided_json"] = raw_body.get("guided_json")
         if raw_body.get("guided_regex") is not None:
             kwargs["guided_regex"] = raw_body.get("guided_regex")
@@ -8997,7 +9031,7 @@ class RESTfulAPI(CancelMixin):
                 400, "extra_body must be an object", reason="extra_body"
             )
         if raw_extra_body is not None:
-            if raw_extra_body.get("guided_json"):
+            if raw_extra_body.get("guided_json") is not None:
                 kwargs["guided_json"] = raw_extra_body.get("guided_json")
             if raw_extra_body.get("guided_regex") is not None:
                 kwargs["guided_regex"] = raw_extra_body.get("guided_regex")

@@ -2393,6 +2393,23 @@ class TestVLLMSanitizeGenerateConfig:
             {"response_format": response_format}
         )
 
+    @pytest.mark.parametrize("count", [0, 1])
+    def test_prompt_scores_and_empty_schema_are_preserved(self, count):
+        from types import SimpleNamespace
+
+        from ..core import VLLMChatModel
+
+        config = VLLMChatModel._sanitize_generate_config(
+            {"prompt_logprobs": count, "guided_json": {}}
+        )
+        assert config["prompt_logprobs"] == count
+        assert config["guided_json"] == {}
+        score = SimpleNamespace(logprob=float("-inf"), rank=1, decoded_token="x")
+        assert VLLMChatModel._prompt_logprobs([None, {42: score}]) == [
+            None,
+            {"42": {"logprob": -9999.0, "rank": 1, "decoded_token": "x"}},
+        ]
+
     def test_json_schema_serialized_key(self):
         # Real serialized shape (field name, not alias).
         sanitized = self._sanitize(

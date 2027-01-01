@@ -75,6 +75,7 @@ def _anthropic_api_with_prepare_error(monkeypatch, error):
     model.prepare_anthropic_request = AsyncMock(side_effect=error)
     model.chat = AsyncMock(return_value="{}")
     supervisor.get_model = AsyncMock(return_value=model)
+    supervisor.get_chat_model = AsyncMock(return_value=(model, False))
     api._get_supervisor_ref = AsyncMock(return_value=supervisor)
     return api, model
 
