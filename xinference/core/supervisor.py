@@ -547,6 +547,8 @@ class InitialModelLaunch:
     delete_requested: bool = False
     launch_id: str = field(default_factory=lambda: uuid.uuid4().hex)
     services: Dict[str, List[xo.ActorRefType]] = field(default_factory=dict)
+    # The claims that it cancelled. They hold again if it fails.
+    former_claims: Dict[Tuple[str, int], Set[str]] = field(default_factory=dict)
 
 
 # A drain holds a replica out of routing and blocks Supervisor maintenance, so
@@ -889,10 +891,14 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         return lock
 
     async def _run_initial_model_launch(
-        self, model_uid: str, launch: Coroutine[Any, Any, None], wait_ready: bool
+        self,
+        model_uid: str,
+        launch: Coroutine[Any, Any, None],
+        wait_ready: bool,
+        former_claims: Dict[Tuple[str, int], Set[str]],
     ) -> None:
         task = asyncio.create_task(launch)
-        operation = InitialModelLaunch(task)
+        operation = InitialModelLaunch(task, former_claims=former_claims)
         self._initial_model_launches[model_uid] = operation
         if model_uid in getattr(self, "_retired_xavier_models", ()):
             self._retired_xavier_models.remove(model_uid)
@@ -954,6 +960,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 "Initial launch cleanup pending for %s", model_uid, exc_info=True
             )
         finally:
+            if not operation.cancelling:
+                SupervisorActor._restore_claims(self, operation)
             if self._initial_model_launches.get(model_uid) is operation:
                 try:
                     await self._status_guard_ref.update_instance_info(
@@ -973,6 +981,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 raise ValueError(f"Model launch ownership changed, uid: {model_uid}")
             if operation.task.done():
                 await self._cleanup_failed_initial_model_launch(model_uid, operation)
+                SupervisorActor._restore_claims(self, operation)
                 await self._status_guard_ref.remove_failed_instance_info(model_uid)
 
     async def _cleanup_failed_initial_model_launch(
@@ -1467,9 +1476,9 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
     def claim_lost_replica(self, worker_address: str, replica_model_uid: str) -> bool:
         """Let a restarted Worker load a replica again that it lost.
 
-        The model UID stays reserved until the Worker registers without the
-        replica, or is gone. The registration of the loaded replica checks the
-        claim once more, because it may have been deleted or replaced meanwhile.
+        The model UID stays reserved until the Worker registers the replica or
+        registers without it, or is gone. Every registration of the replica checks
+        the claim again, because it may have been deleted or replaced meanwhile.
         """
         key = self._get_model_uid_and_replica_index(replica_model_uid)
         if key is None or not self._claim_is_valid(worker_address, replica_model_uid):
@@ -1517,11 +1526,19 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             # Its Worker may have restarted without having registered yet.
             lost[(model_uid, replica_id)] = set()
             return
-        for key in lost:
-            if key[0] == model_uid:
-                lost[key] = set()
-                # A new launch does not have to wait for the Worker.
-                self._recovering_replicas.pop(key, None)
+        for key in SupervisorActor._get_claims(self, model_uid):
+            lost[key] = set()
+            # A new launch does not have to wait for the Worker.
+            self._recovering_replicas.pop(key, None)
+
+    def _get_claims(self, model_uid: str) -> Dict[Tuple[str, int], Set[str]]:
+        lost = getattr(self, "_lost_replica_workers", {})
+        return {key: workers for key, workers in lost.items() if key[0] == model_uid}
+
+    def _restore_claims(self, operation: InitialModelLaunch) -> None:
+        """Let Workers bring back what a failed launch did not replace."""
+        if operation.former_claims:
+            self._lost_replica_workers.update(operation.former_claims)
 
     @contextmanager
     def _refuse_claims(self, uid: str) -> Iterator[None]:
@@ -6457,6 +6474,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         if pd_enabled:
             self._pd_model_mapping[model_uid] = None
         # Redeploy clears any stale unexpected-termination markers for this uid.
+        former_claims = SupervisorActor._get_claims(self, model_uid)
         self._clear_unexpected_down_replicas(model_uid)
         instance_info = InstanceInfo(
             model_name=model_name,
@@ -6468,7 +6486,9 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             instance_created_ts=int(time.time()),
         )
         await self._status_guard_ref.set_instance_info(model_uid, instance_info)
-        await self._run_initial_model_launch(model_uid, _launch_model(), wait_ready)
+        await self._run_initial_model_launch(
+            model_uid, _launch_model(), wait_ready, former_claims
+        )
         return model_uid
 
     @functools.wraps(_launch_builtin_model)
@@ -6694,6 +6714,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         )
         self._model_uid_to_replica_info[model_uid] = info
         # Redeploy clears any stale unexpected-termination markers for this uid.
+        former_claims = SupervisorActor._get_claims(self, model_uid)
         self._clear_unexpected_down_replicas(model_uid)
         instance_info = InstanceInfo(
             model_name=model_name,
@@ -6706,7 +6727,9 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             instance_created_ts=int(time.time()),
         )
         await self._status_guard_ref.set_instance_info(model_uid, instance_info)
-        await self._run_initial_model_launch(model_uid, _launch_model(), wait_ready)
+        await self._run_initial_model_launch(
+            model_uid, _launch_model(), wait_ready, former_claims
+        )
         return model_uid
 
     async def get_launch_builtin_model_progress(self, model_uid: str) -> float:
@@ -7345,6 +7368,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         async with self._get_model_replica_lock(model_uid):
             if operation.delete_requested:
                 await self._status_guard_ref.remove_failed_instance_info(model_uid)
+            else:
+                SupervisorActor._restore_claims(self, operation)
             self._initial_model_launches.pop(model_uid, None)
 
     async def _published_instances(self, guard, **filters) -> List[InstanceInfo]:

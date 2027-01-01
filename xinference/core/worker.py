@@ -1594,8 +1594,8 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         self._pending_recovery_launch_args: Dict[str, Dict] = {}
         self._recovering_gpu_placements: Dict[str, List[int]] = {}
         self._startup_recovery_lock = asyncio.Lock()
-        # Replicas that startup recovery loads again, until the Supervisor takes
-        # them back. True once they have loaded.
+        # Replicas that startup recovery claimed, for as long as they run. True
+        # once they have loaded.
         self._claimed_replicas: Dict[str, bool] = {}
         self._stop_rejected_lock = asyncio.Lock()
         self._stop_rejected_task: Optional[asyncio.Task] = None
@@ -3550,12 +3550,6 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                     self._cache_tracker_ref = cache_tracker_ref
                     self._progress_tracker_ref = None
                     self._registered = True
-                    # Loaded replicas that the Supervisor serves need no further
-                    # check. The others are checked again once they have loaded.
-                    for state in replica_states:
-                        uid = state["replica_model_uid"]
-                        if state.get("loaded") and uid not in (rejected or ()):
-                            self._claimed_replicas.pop(uid, None)
                     self._supervisor_ref_generation += 1
                     generation = self._supervisor_ref_generation
 
@@ -3794,11 +3788,10 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                     "instance_created_ts": created_ts,
                 }
             )
-            claims = getattr(self, "_claimed_replicas", {})
-            if replica_model_uid in claims:
-                # The Supervisor checks the claim before it publishes the route.
+            if replica_model_uid in getattr(self, "_claimed_replicas", ()):
+                # The Supervisor checks the claim before it publishes the route,
+                # every time: its answer can be outdated when it arrives here.
                 replica_states[-1]["claimed"] = True
-                replica_states[-1]["loaded"] = claims[replica_model_uid]
             if prefill_routing_enabled(
                 launch_args.get("model_engine"), launch_args.get("prefill_admission")
             ):
@@ -10200,10 +10193,10 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             "stopping": LaunchStatus.TERMINATING.name,
             "stopped": LaunchStatus.TERMINATED.name,
         }
-        # The next registration reports what became of a claimed replica.
-        if self._status_guard_ref is not None and model_uid not in getattr(
-            self, "_claimed_replicas", ()
-        ):
+        # The next registration reports a claimed replica that is still loading.
+        if self._status_guard_ref is not None and getattr(
+            self, "_claimed_replicas", {}
+        ).get(model_uid, True):
             try:
                 origin_uid, rank_suffix = parse_replica_model_uid(model_uid)
                 replica_id = rank_suffix if rank_suffix >= 0 else 0

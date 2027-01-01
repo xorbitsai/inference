@@ -5544,6 +5544,7 @@ async def lost_model(monkeypatch):
             side_effect=lambda *args: supervisor.claim_lost_replica(*args)
         ),
         add_worker=AsyncMock(side_effect=supervisor.add_worker),
+        place_launch=AsyncMock(side_effect=RuntimeError),
         workers={},
     )
 
@@ -5560,10 +5561,16 @@ async def lost_model(monkeypatch):
         if self.address in supervisor.ref.workers:
             await supervisor.ref.workers[self.address].terminate_model(model_uid)
 
+    async def get_model_count(self):
+        # Every launch starts with this question.
+        return await supervisor.ref.place_launch()
+
     monkeypatch.setattr(xo, "actor_ref", actor_ref)
     for name, method in (
         ("get_model_registration", AsyncMock(return_value=None)),
         ("describe_model", AsyncMock(return_value={})),
+        ("get_gpu_allocation_status", AsyncMock(return_value={})),
+        ("get_model_count", get_model_count),
         ("terminate_model", terminate_model),
     ):
         monkeypatch.setattr(DummyReplicaWorkerRef, name, method, raising=False)
@@ -5582,19 +5589,23 @@ async def _lose_replica(supervisor, replica_uid, address="worker-1"):
     await supervisor.add_worker(address, replica_states=[])
 
 
+async def _launch(supervisor, n_worker=1):
+    await supervisor.launch_builtin_model(
+        model_uid="model-a",
+        model_name="demo-model",
+        model_size_in_billions=None,
+        model_format=None,
+        quantization=None,
+        model_engine=None,
+        model_type="LLM",
+        n_worker=n_worker,
+    )
+
+
 async def _refuse_launch(supervisor, address="worker-1"):
     for n_worker in (1, 2):
         with pytest.raises(ValueError, match=f"being recovered on worker {address}"):
-            await supervisor.launch_builtin_model(
-                model_uid="model-a",
-                model_name="demo-model",
-                model_size_in_billions=None,
-                model_format=None,
-                quantization=None,
-                model_engine=None,
-                model_type="LLM",
-                n_worker=n_worker,
-            )
+            await _launch(supervisor, n_worker)
 
 
 async def _report_status(worker):
@@ -5645,6 +5656,55 @@ async def _delete(supervisor):
         await supervisor.terminate_model("model-a")
 
 
+async def _lose_all_replicas(supervisor):
+    for address in ("worker-2", "worker-3"):
+        await supervisor.add_worker(address, replica_states=[])
+    assert "model-a" not in supervisor._model_uid_to_replica_info
+
+
+async def _fail_to_launch(supervisor):
+    await _lose_all_replicas(supervisor)
+    # The second launch has to finish the rollback of the first one.
+    supervisor._cleanup_distributed_actors.side_effect = [ConnectionError, None, None]
+    for n_worker in (1, 2):
+        with pytest.raises(RuntimeError):
+            await _launch(supervisor, n_worker)
+
+
+async def _cancel_launch(supervisor, delete=False):
+    await _lose_all_replicas(supervisor)
+    supervisor.ref.place_launch = asyncio.Event().wait
+    launch = asyncio.create_task(_launch(supervisor))
+    while "model-a" not in supervisor._initial_model_launches:
+        assert not launch.done()
+        await asyncio.sleep(0)
+    if delete:
+        launch_id = supervisor._initial_model_launches["model-a"].launch_id
+        await supervisor.terminate_model("model-a", launch_id=launch_id)
+    else:
+        await supervisor.cancel_launch_builtin_model("model-a")
+    with pytest.raises(RuntimeError, match="launch cancelled"):
+        await launch
+
+
+async def _delete_launch(supervisor):
+    await _cancel_launch(supervisor, delete=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("meanwhile", [_fail_to_launch, _cancel_launch])
+async def test_restarted_worker_recovers_model_after_failed_launch(
+    lost_model, meanwhile
+):
+    await meanwhile(lost_model)
+    await _RestartedWorker(lost_model).recover()
+
+    routes = lost_model._replica_model_uid_to_worker
+    assert {uid: ref.address for uid, ref in routes.items()} == {
+        "model-a-rep0": "worker-1"
+    }
+
+
 async def _enable_autostart(supervisor):
     supervisor._autostart_model_states["model-a"] = {"attempts": 0}
 
@@ -5679,6 +5739,7 @@ async def _use_older_supervisor(supervisor):
     "meanwhile",
     [
         _delete,
+        _delete_launch,
         _enable_autostart,
         _fail_first_launch,
         _lose_newer_launch,
@@ -5818,7 +5879,7 @@ async def test_failed_registration_does_not_publish_deleted_model(
     assert ("model-a" in lost_model._model_uid_to_replica_info) is not deleted
     assert "model-b" in lost_model._model_uid_to_replica_info
     assert not lost_model._recovering_replicas
-    assert not worker._claimed_replicas
+    assert list(worker._claimed_replicas) == list(worker._model_uid_to_model)
 
 
 @pytest.mark.asyncio
@@ -5867,6 +5928,23 @@ async def _restart_supervisor(supervisor):
 async def _drop_worker(supervisor):
     # The health check gave up on it.
     await supervisor.remove_worker("worker-1")
+
+
+async def _delete_model(supervisor):
+    await supervisor.terminate_model("model-a")
+
+
+async def _delete_first_replica(supervisor):
+    await supervisor.terminate_model_replica("model-a", 0)
+
+
+async def _delete_other_replica(supervisor):
+    await supervisor.terminate_model_replica("model-a", 1)
+
+
+async def _launch_elsewhere(supervisor):
+    await _delete_model(supervisor)
+    await supervisor.add_worker("worker-3", replica_model_uids=["model-a-rep0"])
 
 
 @pytest.mark.asyncio
@@ -6042,6 +6120,11 @@ async def test_registration_reports_status_of_recovered_replica(
             ),
         ]
     )
+    if recovered:
+        # It reports like any other replica once it has loaded.
+        worker._claimed_replicas[uid] = True
+        await worker._update_model_state(uid, "error")
+        guard.update_replica_status.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -6166,6 +6249,75 @@ async def test_replica_that_loads_while_it_is_published_is_checked_again(lost_mo
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("sibling", [False, True])
+@pytest.mark.parametrize("registration", [1, 2])
+async def test_replica_deleted_before_late_answer_is_checked_again(
+    lost_model, registration, sibling
+):
+    if sibling:
+        await lost_model.add_worker("worker-2", replica_model_uids=["model-a-rep1"])
+    answers = []
+
+    async def add_worker(*args, **kwargs):
+        rejected = await lost_model.add_worker(*args, **kwargs)
+        if worker.loaded:
+            answers.append(rejected)
+            if len(answers) == registration:
+                # The loaded replica is served. Before the Worker gets this answer,
+                # it is cut off, and the model is deleted.
+                await lost_model.remove_worker("worker-1")
+                await (_delete_model if sibling else _delete)(lost_model)
+        return rejected
+
+    lost_model.ref.add_worker = add_worker
+    worker = _RestartedWorker(lost_model)
+    await worker.recover()
+    assert answers[:registration] == [[]] * registration
+    if registration == 2:
+        # The recovery is over. The next status report finds the Worker unknown.
+        worker._registered = False
+        await _report_status(worker)
+
+    assert not worker._model_uid_to_model
+    assert "model-a" not in lost_model._model_uid_to_replica_info
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "meanwhile, address",
+    [
+        (_drop_worker, "worker-1"),
+        (_restart_supervisor, "worker-1"),
+        (_delete_other_replica, "worker-1"),
+        (_fail_to_launch, "worker-1"),
+        (_cancel_launch, "worker-1"),
+        (_delete_launch, None),
+        (_delete_first_replica, None),
+        (_delete_model, None),
+        (_launch_elsewhere, "worker-3"),
+    ],
+)
+async def test_recovered_replica_is_checked_when_its_worker_returns(
+    lost_model, meanwhile, address
+):
+    others = ["model-a-rep1", "model-a-rep2"]
+    await lost_model.add_worker("worker-2", replica_model_uids=others)
+    worker = _RestartedWorker(lost_model)
+    await worker.recover()
+    assert "model-a-rep0" in lost_model._replica_model_uid_to_worker
+
+    # The Worker is cut off some time after the recovery.
+    await _drop_worker(lost_model)
+    await meanwhile(lost_model)
+    worker._registered = False
+    await _report_status(worker)
+
+    assert bool(worker._model_uid_to_model) is (address == "worker-1")
+    route = lost_model._replica_model_uid_to_worker.get("model-a-rep0")
+    assert (route and route.address) == address
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("stopped", [False, True])
 async def test_deleted_model_is_not_published_if_stopping_it_fails(lost_model, stopped):
     await _lose_replica(lost_model, "model-b-rep0")
@@ -6207,7 +6359,7 @@ async def test_deleted_model_is_not_published_if_stopping_it_fails(lost_model, s
         worker._registered = False
         await _report_status(worker)
     assert list(worker._model_uid_to_model) == ["model-b-rep0"]
-    assert not worker._claimed_replicas
+    assert list(worker._claimed_replicas) == ["model-b-rep0"]
     assert not lost_model._recovering_replicas
 
 
@@ -6327,18 +6479,10 @@ async def test_second_replica_of_lost_model_is_checked_too(
     assert not lost_model._recovering_replicas
 
 
-async def _delete_model(supervisor):
-    await supervisor.terminate_model("model-a")
-
-
 async def _delete_replica(supervisor):
-    await supervisor.terminate_model_replica("model-a", 0)
+    await _delete_first_replica(supervisor)
     # A new replica gets another ID until the Worker has stopped this one.
     assert list(supervisor._recovering_replicas) == [("model-a", 0)]
-
-
-async def _delete_other_replica(supervisor):
-    await supervisor.terminate_model_replica("model-a", 1)
 
 
 async def _lose_other_replica_and_delete_model(supervisor):
