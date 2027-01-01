@@ -807,6 +807,12 @@ a local wheel, append ``--virtual-env-find-link /root/.xinference/wheels`` to
 the SGLang command. Replace the example path with an absolute directory
 readable by the worker. The default allowed directory is ``${XINFERENCE_HOME}/wheels``.
 
+With virtual environments enabled, GroovaMusic SGLang installs the
+FlashAttention 2 wheel through Find Links. The offline package mirror does not
+include this wheel. Configure the worker-local directory for both online and
+offline launches, or install a compatible wheel in the model virtual
+environment beforehand.
+
 Put lyrics in ``input`` and describe the music in ``instruct``. Producer receives
 these as ``lyrics`` and ``style_prompt``. Put section tags on separate lines.
 Set ``cot`` to ``true`` to plan an internal ABC score before synthesis.

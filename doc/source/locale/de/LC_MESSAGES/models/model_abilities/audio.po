@@ -1398,6 +1398,20 @@ msgstr ""
 
 #: ../../source/models/model_abilities/audio.rst:810
 msgid ""
+"With virtual environments enabled, GroovaMusic SGLang installs the "
+"FlashAttention 2 wheel through Find Links. The offline package mirror does "
+"not include this wheel. Configure the worker-local directory for both online "
+"and offline launches, or install a compatible wheel in the model virtual "
+"environment beforehand."
+msgstr ""
+"Wenn virtuelle Umgebungen aktiviert sind, installiert GroovaMusic mit SGLang "
+"das FlashAttention-2-Wheel über Find Links. Der Offline-Paketspiegel enthält "
+"dieses Wheel nicht. Konfigurieren Sie das lokale Verzeichnis des Workers für "
+"Online- und Offline-Starts oder installieren Sie vorab ein kompatibles Wheel "
+"in der virtuellen Umgebung des Modells."
+
+#: ../../source/models/model_abilities/audio.rst:815
+msgid ""
 "Put lyrics in ``input`` and describe the music in ``instruct``. Producer "
 "receives these as ``lyrics`` and ``style_prompt``. Put section tags on "
 "separate lines. Set ``cot`` to ``true`` to plan an internal ABC score before"

@@ -1277,6 +1277,18 @@ msgstr ""
 
 #: ../../source/models/model_abilities/audio.rst:810
 msgid ""
+"With virtual environments enabled, GroovaMusic SGLang installs the "
+"FlashAttention 2 wheel through Find Links. The offline package mirror does "
+"not include this wheel. Configure the worker-local directory for both online "
+"and offline launches, or install a compatible wheel in the model virtual "
+"environment beforehand."
+msgstr ""
+"가상 환경을 활성화하면 GroovaMusic의 SGLang 엔진은 Find Links를 통해 FlashAttention 2 wheel을 "
+"설치합니다. 오프라인 패키지 미러에는 이 wheel이 포함되지 않습니다. 온라인 및 오프라인 실행 모두에 대해 워커의 로컬 디렉터리를 "
+"지정하거나, 호환되는 wheel을 모델의 가상 환경에 미리 설치하세요."
+
+#: ../../source/models/model_abilities/audio.rst:815
+msgid ""
 "Put lyrics in ``input`` and describe the music in ``instruct``. Producer "
 "receives these as ``lyrics`` and ``style_prompt``. Put section tags on "
 "separate lines. Set ``cot`` to ``true`` to plan an internal ABC score before"
