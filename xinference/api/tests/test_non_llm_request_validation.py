@@ -154,6 +154,7 @@ def api_client(monkeypatch):
     api._set_trace_model_type = Mock()
     api._check_model_access = Mock()
     api._get_supervisor_ref = AsyncMock()
+    api._get_supervisor_ref.return_value.describe_model.return_value = {}
     api._report_error_event = AsyncMock()
     api._add_running_task = Mock()
     app = FastAPI()
@@ -4141,6 +4142,57 @@ async def test_speech_defaults_omitted_or_null_response_format(api_client, optio
     assert response.status_code == 200, response.text
     api_client.model.speech.assert_awaited_once()
     assert api_client.model.speech.await_args.kwargs["response_format"] == "mp3"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "options,fmt",
+    [
+        ({"instruct": "piano", "cot": True}, "wav"),
+        ({"kwargs": '{"instruct":"piano","cot":true}', "response_format": None}, "wav"),
+        (
+            {"instruct": "piano", "kwargs": '{"cot":true}', "response_format": "mp3"},
+            "mp3",
+        ),
+    ],
+)
+async def test_groovamusic_speech_options_by_replica(api_client, options, fmt):
+    supervisor = api_client.api._get_supervisor_ref.return_value
+    supervisor.describe_model.return_value = {"model_family": "groovamusic"}
+    body = {"model": "test", "input": "[verse]\n明月", **options}
+    async with api_client.client as client:
+        response = await client.post("/v1/audio/speech", json=body)
+    assert response.status_code == 200, response.text
+    supervisor.describe_model.assert_awaited_once_with(
+        "test", selected_replica_uid="test-rep0"
+    )
+    call = api_client.model.speech.await_args.kwargs
+    assert call["instruct"] == "piano" and call["cot"] is True
+    assert call["response_format"] == fmt
+    assert (
+        response.headers["content-type"]
+        == {"wav": "audio/wav", "mp3": "audio/mpeg"}[fmt]
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"kwargs": '{"instruct":"jazz"}'},
+        {"kwargs": '{"cot":true}', "cot": False},
+        {"kwargs": '{"response_format":"wav"}'},
+        {"input": 123},
+        {"stream": "false"},
+    ],
+)
+async def test_groovamusic_speech_rejects_invalid_fields(api_client, options):
+    supervisor = api_client.api._get_supervisor_ref.return_value
+    supervisor.describe_model.return_value = {"model_family": "groovamusic"}
+    body = {"model": "test", "input": "lyrics", "instruct": "folk", **options}
+    async with api_client.client as client:
+        response = await client.post("/v1/audio/speech", json=body)
+    _assert_client_error(response, api_client)
 
 
 @pytest.mark.asyncio

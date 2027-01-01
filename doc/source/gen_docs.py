@@ -664,6 +664,12 @@ def main():
                 'processor from the selected hub.'
             )
 
+        if model['model_family'] == 'groovamusic':
+            model['launch_note'] = (
+                'For non-commercial academic research only. '
+                'See :ref:`GroovaMusic license and usage <groovamusic_speech>`.'
+            )
+
         rendered = env.get_template('audio.rst.jinja').render(model)
         output_file_path = os.path.join(output_dir, f"{model['model_name'].lower()}.rst")
         with open(output_file_path, 'w') as output_file:
