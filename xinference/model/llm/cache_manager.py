@@ -268,8 +268,8 @@ class LLMCacheManager(CacheManager):
 
         return get_user_defined_llm_families()
 
-    def _declared_sources(self) -> Optional[List[Dict[str, Any]]]:
-        """The downloads a user registration declares for this cache directory.
+    def _registered_specs(self) -> Optional[List[Any]]:
+        """The specs of a user registration that share this cache directory.
 
         None for a model that is not user-registered: built-in specs name a
         different repository per hub for one directory, so only registrations
@@ -279,17 +279,10 @@ class LLMCacheManager(CacheManager):
         for family in owner.get_user_defined_families():
             if family.model_name == self._model_name:
                 return [
-                    _source_of(spec, quantization)
+                    spec
                     for spec in family.model_specs
-                    if spec.model_uri is None
-                    and owner.get_cache_dir_for_spec(self._model_name, spec)
+                    if owner.get_cache_dir_for_spec(self._model_name, spec)
                     == self._cache_dir
-                    # match_llm also uses "none" for an omitted PyTorch quantization.
-                    for quantization in (
-                        (spec.quantization, "none")
-                        if spec.model_format == "pytorch"
-                        else (spec.quantization,)
-                    )
                 ]
         return None
 
@@ -363,9 +356,9 @@ class LLMCacheManager(CacheManager):
         Unregistering a custom model leaves its downloaded directory behind. When
         the same name is registered again for another repository or revision,
         reusing the directory would serve the old files, so a file is reused only
-        if it came from a source the registration still declares. Nothing is
-        deleted or moved: only its owner can tell whether the old files are still
-        wanted.
+        if it came from a source the registration still declares. A link to local
+        files needs a model_uri in the registration. Nothing is deleted or moved:
+        only its owner can tell whether the old files are still wanted.
 
         Record new hub downloads before they start, under the files they add: a
         GGUF directory can exist, with or without a record, while the download of
@@ -375,11 +368,33 @@ class LLMCacheManager(CacheManager):
         Unreadable or invalid records do not authorize reuse.
         """
         self._reuse_existing_gguf_files = False
-        declared = None if self._use_draft_model else self._declared_sources()
-        if declared is None:
+        specs = None if self._use_draft_model else self._registered_specs()
+        if specs is None:
             return  # a drafter, or a model that is not user-registered
         if os.path.islink(self._cache_dir):
-            return  # a link to the user's own model_uri directory
+            # A link to the user's own model_uri directory, never a download.
+            if any(spec.model_uri is not None for spec in specs):
+                return
+            source = _source_of(self._llm_family.model_specs[0])
+            raise ValueError(
+                f"Model {self._model_name} is registered with "
+                f"{_describe_source(source)}, but its cache directory "
+                f"{self._cache_dir} is a link to local files in "
+                f"{os.path.realpath(self._cache_dir)}. Remove that link to download "
+                f"the model, register it with a model_uri to use the local files, or "
+                f"register it under another name."
+            )
+        declared = [
+            _source_of(spec, quantization)
+            for spec in specs
+            if spec.model_uri is None
+            # match_llm also uses "none" for an omitted PyTorch quantization.
+            for quantization in (
+                (spec.quantization, "none")
+                if spec.model_format == "pytorch"
+                else (spec.quantization,)
+            )
+        ]
         records = self._read_records()
         # Failed downloads may leave entries for missing files or, on older
         # versions, for absolute projectors recorded relative to the cache.

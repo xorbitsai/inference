@@ -211,19 +211,15 @@ def test_custom_model_with_its_own_cache_directory_is_accepted(
         registry.check_cache_identity(twin)
 
 
-@pytest.mark.parametrize("make", [_embedding, _rerank])
-@pytest.mark.parametrize(
-    "new_source",
-    [{"model_id": "org/new"}, {"model_id": "org/old", "model_revision": "v2"}, {}],
-    ids=["other-repository", "other-revision", "local-files"],
-)
-def test_reregistered_custom_model_does_not_serve_the_files_of_its_old_source(
-    isolated_cache_home, tmp_path, monkeypatch, make, new_source
-):
+@pytest.fixture
+def launch_custom(isolated_cache_home, tmp_path, monkeypatch):
+    """Registers a model for one launch, and reads the README of what it loads."""
     import huggingface_hub
 
     from ..embedding.cache_manager import EmbeddingCacheManager
     from ..embedding.embed_family import match_embedding
+    from ..llm.cache_manager import LLMCacheManager
+    from ..llm.llm_family import match_llm
     from ..rerank.cache_manager import RerankCacheManager
     from ..rerank.rerank_family import match_rerank
 
@@ -238,12 +234,14 @@ def test_reregistered_custom_model_does_not_serve_the_files_of_its_old_source(
 
     monkeypatch.setattr(huggingface_hub, "snapshot_download", snapshot_download)
     (isolated_cache_home / "README.md").write_text("local files")
-    match, cache_manager = {
+    launches = {
         _embedding: (match_embedding, EmbeddingCacheManager),
         _rerank: (match_rerank, RerankCacheManager),
-    }[make]
+        _llm: (match_llm, LLMCacheManager),
+    }
 
-    def launch(source):
+    def launch(make, source):
+        match, cache_manager = launches[make]
         registry, family = make("registry-model", isolated_cache_home)
         if source:
             changes = {"model_uri": None, **source}
@@ -256,17 +254,49 @@ def test_reregistered_custom_model_does_not_serve_the_files_of_its_old_source(
         finally:
             registry.unregister("registry-model")
 
+    return launch, downloads
+
+
+@pytest.mark.parametrize("make", [_embedding, _rerank])
+@pytest.mark.parametrize(
+    "new_source",
+    [{"model_id": "org/new"}, {"model_id": "org/old", "model_revision": "v2"}, {}],
+    ids=["other-repository", "other-revision", "local-files"],
+)
+def test_reregistered_custom_model_does_not_serve_the_files_of_its_old_source(
+    tmp_path, launch_custom, make, new_source
+):
+    launch, downloads = launch_custom
     old_source = {"model_id": "org/old"}
-    assert launch(old_source) == "org/old"
+    assert launch(make, old_source) == "org/old"
     with pytest.raises(ValueError, match="registry-model.*org/old"):
-        launch(new_source)
+        launch(make, new_source)
     # nothing was fetched into the old directory, and its own source still uses it,
     # without the download locks that a read-only directory has no place for
     locks = tmp_path / "cache" / "v2" / ".download-locks"
     shutil.rmtree(locks)
-    assert launch(old_source) == "org/old"
+    assert launch(make, old_source) == "org/old"
     assert downloads == ["org/old"]
     assert not locks.exists()
+
+
+@pytest.mark.parametrize("make", [_embedding, _rerank, _llm])
+def test_reregistered_custom_model_does_not_take_local_files_for_a_download(
+    isolated_cache_home, tmp_path, launch_custom, make
+):
+    launch, downloads = launch_custom
+    assert launch(make, {}) == "local files"
+    # unregistering a model can leave the link to its model_uri behind
+    (link,) = (tmp_path / "cache" / "v2").glob("registry-model-*")
+    with pytest.raises(
+        ValueError, match="registry-model.*org/new.*link to local files"
+    ):
+        launch(make, {"model_id": "org/new"})
+
+    assert downloads == []
+    assert link.is_symlink() and link.samefile(isolated_cache_home)
+    assert os.listdir(isolated_cache_home) == ["README.md"]
+    assert launch(make, {}) == "local files"
 
 
 def test_custom_llm_cannot_take_a_builtin_name_added_by_a_catalog_update(

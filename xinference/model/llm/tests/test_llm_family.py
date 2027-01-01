@@ -917,6 +917,17 @@ def test_custom_llm_model_uri_is_not_served_a_downloaded_directory(fake_hub, tmp
         _launch_cache("my-llm")
     assert _readme(old_dir) == "org/model-a@None"
 
+    # the local files are fine for every hub of the registration that declares them
+    family = _hub_family(
+        "my-other-llm",
+        (None, None, "huggingface"),
+        ("org-ms/model-a", None, "modelscope"),
+    )
+    family.model_specs[0].model_uri = str(mine)
+    register_llm(family, persist=False)
+    for hub in ("huggingface", "modelscope"):
+        assert _readme(_launch_cache("my-other-llm", hub)) == "mine"
+
 
 @pytest.mark.parametrize(
     "quantization,requested_quantization",
