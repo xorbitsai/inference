@@ -98,8 +98,9 @@ class Qwen3TTSModel:
         prompt_speech = kwargs.pop("prompt_speech", None)
         prompt_text = kwargs.pop("prompt_text", None)
         language = kwargs.pop("language", "chinese")
+        # qwen-tts ignores case when it checks these names.
         language_list = self._model.get_supported_languages()
-        if language not in language_list:
+        if str(language).lower() not in [name.lower() for name in language_list]:
             raise InvalidModelRequestError(
                 f"Language '{language}' is not supported. Supported languages are: {', '.join(language_list)}"
             )
@@ -114,7 +115,7 @@ class Qwen3TTSModel:
             method = "generate_voice_design"
         elif self.model_family.model_name.endswith("CustomVoice"):
             speaker_list = self._model.get_supported_speakers()
-            if voice and voice not in speaker_list:
+            if voice and voice.lower() not in [name.lower() for name in speaker_list]:
                 raise InvalidModelRequestError(
                     f"voice '{voice}' is not supported. Supported speakers are: {', '.join(speaker_list)}"
                 )

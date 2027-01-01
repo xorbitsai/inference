@@ -54,10 +54,10 @@ class _QwenBackend:
         self.calls = []
 
     def get_supported_languages(self):
-        return ["chinese", "English"]
+        return ["auto", "chinese", "english"]
 
     def get_supported_speakers(self):
-        return ["Vivian", "Ryan"]
+        return ["ryan", "vivian"]
 
     def generate_custom_voice(self, **kwargs):
         self.calls.append(kwargs)
