@@ -25,6 +25,9 @@ _XML_PARAMETER_END = "</parameter>"
 _XML_PARAMETER_BLOCK = re.compile(
     _XML_PARAMETER_TAG + "(.*?)" + _XML_PARAMETER_END, re.DOTALL
 )
+# A call without </tool_call> that has all of its arguments. It may end inside
+# </function> or </tool_call>, but not where another <parameter=...> can start.
+_XML_CALL_END = re.compile(r"</(?:parameter|function)>\s*(?:</\w*)?\Z")
 _JSON_BODY = re.compile(r"\s*\{")
 _JSON_CALL = re.compile(r"<tool_call>\s*\{")
 _JSON_CALL_NAME = re.compile(
@@ -251,17 +254,18 @@ class QwenToolParser(ToolParser):
             position = m.end()
             is_call = m.group() == self.tool_call_start_token
             end_token = self.tool_call_end_token if is_call else self.think_end_token
-            end = model_output.find(end_token, position)
-            if end == -1:
-                continue
             if is_call:
                 end = self._tool_call_end(model_output, position, final=True)
+            else:
+                end = model_output.find(end_token, position)
+                if end == -1:
+                    continue
             # Add any text before the current block
             if m.start() > last_end:
                 functions_calls.append(model_output[last_end : m.start()])
                 last_end = m.start()
             if end == -1:
-                # The output ends inside this call, after a tag in an argument.
+                # The output ends inside this call.
                 break
             # Add the think or tool_call block
             position = last_end = end + len(end_token)
@@ -494,6 +498,15 @@ class QwenToolParser(ToolParser):
                     continue
                 try:
                     parsed_json = self._parse_json_function_call(function_call)
+                    if (
+                        not function_call.endswith(self.tool_call_end_token)
+                        and not _JSON_BODY.match(parsed_json)
+                        and not _XML_CALL_END.search(parsed_json)
+                    ):
+                        # The output was cut off before all arguments were written.
+                        # Without the missing ones, the call would look complete.
+                        results.append((function_call, None, None))
+                        continue
                     # Check for Qwen3.5 XML-like format before JSON parsing
                     end_index = parsed_json.find(">")
                     if end_index != -1:
