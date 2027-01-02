@@ -480,27 +480,31 @@ async def test_generate_moves_request_id_into_batch_config():
     assert generate_config == {"max_tokens": 1}
 
 
-class _BusyOnceModel:
+class _BusyTwiceModel:
     def __init__(self):
         self.model_family = MockModelFamily()
         self.calls = 0
+        self.quantization = None
+        self._kwargs = {"quantization": "nf4"}
 
     def load(self):
         self.calls += 1
-        if self.calls == 1:
+        self.quantization = self._kwargs.pop("quantization", None)
+        if self.calls < 3:
             raise RuntimeError("device is busy or unavailable")
 
 
 @pytest.mark.asyncio
-async def test_load_retry_log_names_the_model(monkeypatch, caplog):
-    model = _BusyOnceModel()
+async def test_load_retry_names_the_model_and_keeps_its_options(monkeypatch, caplog):
+    model = _BusyTwiceModel()
     actor = ModelActor("test:123", "test:345", model, "retry-model-0")  # type: ignore
     monkeypatch.setattr(asyncio, "sleep", AsyncMock())
 
     with caplog.at_level(logging.WARNING, logger="xinference.core.model"):
         await actor.load()
 
-    assert model.calls == 2
+    assert model.calls == 3
+    assert model.quantization == "nf4"
     assert "Retry to load model retry-model-0: 1 times" in caplog.text
 
 
