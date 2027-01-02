@@ -172,6 +172,8 @@ class FlagEmbeddingModel(EmbeddingModel, BatchMixin):
                 # which defaults to 512 tokens. Use the model's own limit so
                 # long-context models such as bge-m3 see the whole input.
                 passage_max_length=self.model_family.max_tokens,
+                # Each request can choose, so _create_embedding() does it.
+                normalize_embeddings=False,
                 **model_kwargs,
             )
         self._tokenizer = self._model.tokenizer
@@ -191,8 +193,9 @@ class FlagEmbeddingModel(EmbeddingModel, BatchMixin):
     ):
         from FlagEmbedding import BGEM3FlagModel
 
-        # flag embed dose not have this param
-        # kwargs.setdefault("normalize_embeddings", True)
+        # Also accept the singular spelling used by the vLLM engine.
+        normalize = kwargs.pop("normalize_embedding", True)
+        kwargs.setdefault("normalize_embeddings", normalize)
         model_uid = kwargs.pop("model_uid", None)
         if "batch_size" in kwargs:
             _validate_batch_size(kwargs["batch_size"])
@@ -302,6 +305,10 @@ class FlagEmbeddingModel(EmbeddingModel, BatchMixin):
                             embeddings = out_features["lexical_weights"]
                         else:
                             embeddings = out_features["dense_vecs"]
+                            if normalize_embeddings:
+                                embeddings = torch.nn.functional.normalize(
+                                    torch.as_tensor(embeddings).float(), dim=-1
+                                )
 
                         if convert_to_numpy:
                             embeddings = embeddings.cpu()
