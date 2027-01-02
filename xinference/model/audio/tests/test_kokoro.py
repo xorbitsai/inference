@@ -206,14 +206,23 @@ def test_kokoro_pcm_returns_raw_s16le(tmp_path, model_cls):
     ]
 
 
-def test_kokoro_mlx_pcm_returns_raw_s16le(tmp_path):
+@pytest.mark.parametrize(
+    "parts",
+    [
+        [[0.0, 0.5, -0.5, 1.0, -1.0, 1.5, -1.5]],
+        # Long texts and texts with several lines are generated in parts.
+        [[0.0, 0.5, -0.5, 1.0, -1.0], [1.5, -1.5]],
+    ],
+)
+def test_kokoro_mlx_pcm_returns_raw_s16le(tmp_path, parts):
     import numpy as np
 
     from ..kokoro_mlx import KokoroMLXModel
 
     model = KokoroMLXModel("kokoro", str(tmp_path), SimpleNamespace(model_ability=[]))
-    samples = np.array([[0.0, 0.5, -0.5, 1.0, -1.0, 1.5, -1.5]], dtype=np.float32)
-    model._model = lambda **kwargs: iter([(None, None, samples)])
+    model._model = lambda **kwargs: iter(
+        [(None, None, np.array([part], dtype=np.float32)) for part in parts]
+    )
 
     audio = model._speech("hello", voice="voice.pt", response_format="pcm")
 
