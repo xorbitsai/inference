@@ -16,6 +16,7 @@
 
 import sys
 from types import ModuleType, SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -153,3 +154,28 @@ def test_indextts2_stream_rejects_unsupported_output_before_streaming(
             stream=True,
             prompt_speech=b"RIFF",
         )
+
+
+def test_indextts2_passes_generation_options(caplog):
+    import numpy as np
+
+    infer = Mock(return_value=(22050, np.zeros(10, dtype=np.int16)))
+    model = _model(False)
+    model._model = SimpleNamespace(infer=infer)  # type: ignore[assignment]
+    options = {"temperature": 0.3, "num_beams": 1, "max_text_tokens_per_segment": 60}
+
+    model.speech(
+        "hello",
+        voice="default",
+        response_format="pcm",
+        prompt_speech=b"RIFF",
+        top_p=None,
+        language="EN",
+        **options,
+    )
+
+    passed = infer.call_args.kwargs
+    assert {name: passed.get(name) for name in options} == options
+    # Unset options keep their defaults, and unknown ones do not reach the model.
+    assert not {"top_p", "language"} & passed.keys()
+    assert "ignores these options: ['language']" in caplog.text
