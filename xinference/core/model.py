@@ -1503,6 +1503,12 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
             setproctitle.setproctitle(f"Model: {self._replica_model_uid}")
         except ImportError:
             pass
+        # Engines take launch options out of these dicts while they load.
+        options = {
+            name: dict(value)
+            for name in ("_kwargs", "_pytorch_model_config", "_llamacpp_model_config")
+            if isinstance(value := getattr(self._model, name, None), dict)
+        }
         i = 0
         while True:
             i += 1
@@ -1522,6 +1528,8 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                     logger.warning(
                         "Retry to load model %s: %d times", self._replica_model_uid, i
                     )
+                    for name, value in options.items():
+                        setattr(self._model, name, dict(value))
                     continue
                 raise
         # Batching capability is only known after the engine has loaded.
