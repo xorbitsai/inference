@@ -751,8 +751,12 @@ msgid "Choose one remote L2 backend for ordinary replicas or prefill history. In
 msgstr "일반 복제본 또는 프리필 기록에 사용할 원격 L2 백엔드를 하나 선택합니다. LMCache 실행 예시의 ``xavier_cache_backend_config`` 전체를 아래의 ``config`` 로 바꾸세요. 자동 확장 및 축소에는 여전히 ``filesystem`` 이 필요합니다."
 
 #: ../../source/user_guide/vllm_enhancement.rst
-msgid "On the Linux storage host, install ``awscrt`` and ``boto3`` for S3. Use the AWS credential chain and include the bucket in the hostname. For an HTTP endpoint, set ``disable_tls=True`` in ``s3_config``. Only allow trusted users to set ``s3_endpoint`` at launch because the storage host signs requests to that endpoint with its AWS credentials."
-msgstr "S3를 사용하려면 Linux 스토리지 호스트에 ``awscrt`` 와 ``boto3`` 를 설치합니다. AWS 자격 증명 체인을 사용하고 호스트 이름에 버킷 이름을 포함하세요. HTTP 엔드포인트의 경우 ``s3_config`` 에서 ``disable_tls=True`` 를 설정합니다. 스토리지 호스트는 자체 AWS 자격 증명으로 해당 엔드포인트에 보내는 요청에 서명하므로 신뢰할 수 있는 사용자만 모델을 시작할 때 ``s3_endpoint`` 를 설정하도록 허용하세요."
+msgid "For S3, install ``awscrt`` and ``boto3`` on the Linux storage host and use the AWS credential chain. Only allow trusted users to set ``s3_endpoint`` at launch because the storage host signs requests to that endpoint with its AWS credentials."
+msgstr "S3를 사용하려면 Linux 스토리지 호스트에 ``awscrt`` 와 ``boto3`` 를 설치하고 AWS 자격 증명 체인을 사용하세요. 스토리지 호스트는 자체 AWS 자격 증명으로 해당 엔드포인트에 보내는 요청에 서명하므로 신뢰할 수 있는 사용자만 모델을 시작할 때 ``s3_endpoint`` 를 설정하도록 허용하세요."
+
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid "Set ``s3_endpoint`` to ``s3://host[:port]`` or ``host[:port]``. Use a dotted hostname that includes the bucket name. Omit ``http://`` and ``https://``. S3 uses HTTPS by default. To use plain HTTP, set ``disable_tls=True`` in ``s3_config``."
+msgstr "``s3_endpoint`` 를 ``s3://host[:port]`` 또는 ``host[:port]`` 형식으로 지정하세요. 버킷 이름이 포함된 점으로 구분된 호스트 이름을 사용하고 ``http://`` 또는 ``https://`` 를 붙이지 마세요. S3는 기본적으로 HTTPS를 사용합니다. 평문 HTTP를 사용하려면 ``s3_config`` 에서 ``disable_tls=True`` 를 설정하세요."
 
 #: ../../source/user_guide/vllm_enhancement.rst
 msgid "Redis uses LMCache’s native ``lmcache_redis`` extension. For clusters or TLS, use ``valkey`` with ``valkey-glide-sync>=2.3.0`` and set ``cluster_mode`` or ``tls_enable``. Aerospike requires the C client and LMCache built with ``BUILD_AEROSPIKE=1``."
@@ -765,3 +769,11 @@ msgstr "실행 매개변수에 자격 증명을 넣지 마세요. 비밀번호 �
 #: ../../source/user_guide/vllm_enhancement.rst
 msgid "``storage_bytes`` and ``cpu_bytes`` limit the pages tracked per actor. Configure quotas and expiration on the storage service. Shutdown attempts to delete only the actor’s own objects. Relaunching creates a new namespace and cannot reuse old objects."
 msgstr "``storage_bytes`` 와 ``cpu_bytes`` 는 각 액터가 추적하는 페이지 수를 제한합니다. 할당량과 만료 정책은 스토리지 서비스에서 설정하세요. 종료 시 각 액터는 자신이 소유한 객체만 삭제하려고 시도합니다. 다시 실행하면 새 네임스페이스가 생성되어 이전 객체를 재사용할 수 없습니다."
+
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid "At capacity, Xavier skips new pages and runs at most one asynchronous deletion at a time. Locked objects and objects whose deletion failed or remains unconfirmed still count toward the limit."
+msgstr "용량 한도에 도달하면 Xavier는 새 페이지를 건너뛰고 비동기 삭제 작업을 한 번에 최대 하나만 실행합니다. 잠긴 객체와 삭제에 실패했거나 삭제 여부가 확인되지 않은 객체는 계속 사용량에 포함됩니다."
+
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid "If LMCache permanently disables the S3 connection, writes continue in L1 only. Existing S3 objects no longer limit new L1 writes. At shutdown, Xavier skips S3 deletion and logs a warning with the number of retained objects."
+msgstr "LMCache가 S3 연결을 영구적으로 비활성화하면 L1에만 계속 씁니다. 기존 S3 객체는 L1 쓰기 허용 여부를 판단할 때 제외됩니다. 종료 시 Xavier는 S3 삭제를 건너뛰고 남은 객체 수를 경고 로그에 기록합니다."

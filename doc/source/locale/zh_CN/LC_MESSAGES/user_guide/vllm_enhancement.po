@@ -725,8 +725,12 @@ msgid "Choose one remote L2 backend for ordinary replicas or prefill history. In
 msgstr "为普通副本或预填充历史缓存选择一个远程 L2 后端。将 LMCache 启动示例中的 ``xavier_cache_backend_config`` 整体替换为下方的 ``config``。自动扩缩容仍需使用 ``filesystem``。"
 
 #: ../../source/user_guide/vllm_enhancement.rst
-msgid "On the Linux storage host, install ``awscrt`` and ``boto3`` for S3. Use the AWS credential chain and include the bucket in the hostname. For an HTTP endpoint, set ``disable_tls=True`` in ``s3_config``. Only allow trusted users to set ``s3_endpoint`` at launch because the storage host signs requests to that endpoint with its AWS credentials."
-msgstr "使用 S3 时，在 Linux 存储主机上安装 ``awscrt`` 和 ``boto3``，使用 AWS 凭证链，并在主机名中包含存储桶名称。如果端点使用 HTTP，请在 ``s3_config`` 中设置 ``disable_tls=True``。 存储主机会用自身的 AWS 凭证为发往该端点的请求签名，因此只应允许受信任的用户在启动模型时指定 ``s3_endpoint``。"
+msgid "For S3, install ``awscrt`` and ``boto3`` on the Linux storage host and use the AWS credential chain. Only allow trusted users to set ``s3_endpoint`` at launch because the storage host signs requests to that endpoint with its AWS credentials."
+msgstr "使用 S3 时，请在 Linux 存储主机上安装 ``awscrt`` 和 ``boto3``，并使用 AWS 凭证链。存储主机会用自身的 AWS 凭证为发往该端点的请求签名，因此只应允许受信任的用户在启动模型时指定 ``s3_endpoint``。"
+
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid "Set ``s3_endpoint`` to ``s3://host[:port]`` or ``host[:port]``. Use a dotted hostname that includes the bucket name. Omit ``http://`` and ``https://``. S3 uses HTTPS by default. To use plain HTTP, set ``disable_tls=True`` in ``s3_config``."
+msgstr "``s3_endpoint`` 支持 ``s3://host[:port]`` 和 ``host[:port]`` 两种格式。主机名必须包含存储桶名称和点号，请勿添加 ``http://`` 或 ``https://`` 前缀。S3 默认使用 HTTPS。如需使用明文 HTTP，请在 ``s3_config`` 中设置 ``disable_tls=True``。"
 
 #: ../../source/user_guide/vllm_enhancement.rst
 msgid "Redis uses LMCache’s native ``lmcache_redis`` extension. For clusters or TLS, use ``valkey`` with ``valkey-glide-sync>=2.3.0`` and set ``cluster_mode`` or ``tls_enable``. Aerospike requires the C client and LMCache built with ``BUILD_AEROSPIKE=1``."
@@ -739,3 +743,11 @@ msgstr "不要在启动参数中传入凭证。使用密码认证时，请在存
 #: ../../source/user_guide/vllm_enhancement.rst
 msgid "``storage_bytes`` and ``cpu_bytes`` limit the pages tracked per actor. Configure quotas and expiration on the storage service. Shutdown attempts to delete only the actor’s own objects. Relaunching creates a new namespace and cannot reuse old objects."
 msgstr "``storage_bytes`` 和 ``cpu_bytes`` 共同限制每个 actor 跟踪的页面数量。请在存储服务端设置配额和过期策略。关闭时，actor 只会尝试删除自己的对象。重新启动部署会创建新的命名空间，无法复用旧对象。"
+
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid "At capacity, Xavier skips new pages and runs at most one asynchronous deletion at a time. Locked objects and objects whose deletion failed or remains unconfirmed still count toward the limit."
+msgstr "达到容量上限后，Xavier 会跳过新页面，同一时间最多执行一个异步删除任务。被锁定、删除失败或尚未确认删除的对象仍占用容量。"
+
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid "If LMCache permanently disables the S3 connection, writes continue in L1 only. Existing S3 objects no longer limit new L1 writes. At shutdown, Xavier skips S3 deletion and logs a warning with the number of retained objects."
+msgstr "如果 LMCache 永久停用 S3 连接，后续写入仅使用 L1。已有的 S3 对象不再限制 L1 写入。关闭时，Xavier 会跳过 S3 删除操作，并在警告日志中记录保留的对象数量。"

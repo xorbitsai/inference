@@ -17,6 +17,7 @@ import shutil
 import sys
 import threading
 import time
+import weakref
 from collections import Counter, OrderedDict
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from contextlib import contextmanager
@@ -332,6 +333,7 @@ class _NativePresenceProbe:
         self._key_string = _object_key_to_string
         self._lock = threading.Lock()
         self._pending: Optional[Tuple[int, Future]] = None
+        self._expired: OrderedDict[int, None] = OrderedDict()
         self._client = adapter._client
         adapter._client = self
 
@@ -341,12 +343,23 @@ class _NativePresenceProbe:
     def missing(self, objects: List[Any], timeout: float) -> Set[Any]:
         keys = [self._key_string(obj) for obj in objects]
         with self._lock:
-            # A timed-out probe still owns its completion. Never queue more.
             if self._pending is not None:
                 return set()
             result: Future = Future()
-            self._pending = int(self._client.submit_batch_exists(keys)), result
-        found = result.result(timeout=timeout)
+            fid = int(self._client.submit_batch_exists(keys))
+            self._pending = fid, result
+        try:
+            found = result.result(timeout=timeout)
+        except TimeoutError:
+            with self._lock:
+                if self._pending is not None and self._pending[1] is result:
+                    self._pending = None
+                    # Suppress late replies without retaining lost IDs forever.
+                    # LMCache ignores unknown IDs if even older replies arrive.
+                    self._expired[fid] = None
+                    if len(self._expired) > 64:
+                        self._expired.popitem(last=False)
+            raise
         if found is None or len(found) != len(objects):
             return set()
         return {obj for obj, exists in zip(objects, found) if exists is False}
@@ -356,15 +369,21 @@ class _NativePresenceProbe:
         # normal completion to it, consuming just our own EXISTS request.
         completions = self._client.drain_completions()
         with self._lock:
-            if self._pending is not None:
-                probe, result = self._pending
-                for index, (fid, ok, error, found) in enumerate(completions):
-                    if int(fid) == probe:
-                        completions.pop(index)
-                        self._pending = None
-                        result.set_result(found if ok and not error else None)
-                        break
-        return completions
+            if self._pending is None and not self._expired:
+                return completions
+            remaining = []
+            for entry in completions:
+                fid, ok, error, found = entry
+                fid = int(fid)
+                if self._pending is not None and self._pending[0] == fid:
+                    _, result = self._pending
+                    self._pending = None
+                    result.set_result(found if ok and not error else None)
+                elif fid in self._expired:
+                    del self._expired[fid]
+                else:
+                    remaining.append(entry)
+            return remaining
 
 
 class _RemoteDeleteListener:
@@ -374,6 +393,8 @@ class _RemoteDeleteListener:
         self._lock = threading.Lock()
         self._pending: Set[Any] = set()
         self._backend = backend
+        # The adapter already holds a reference to this listener.
+        self._adapter = weakref.proxy(adapter)
         self._native = (
             _NativePresenceProbe(adapter) if backend in ("redis", "aerospike") else None
         )
@@ -388,12 +409,13 @@ class _RemoteDeleteListener:
         with self._lock:
             self._pending.difference_update(keys)
 
-    def _missing(self, adapter: Any, keys: List[Any], timeout: float) -> Set[Any]:
+    def _missing(self, keys: List[Any], timeout: float) -> Set[Any]:
         # A failed lookup also looks like a miss in the public L2 bitmap.
         # Check only connectors that distinguish absence from a failed RPC.
         if self._native is not None:
             return self._native.missing(keys, timeout)
         if self._backend == "valkey":
+            adapter = self._adapter
             probes = {
                 adapter._pool.submit_exists(adapter._wire_key(key)): key for key in keys
             }
@@ -407,11 +429,12 @@ class _RemoteDeleteListener:
             }
         return set()
 
-    def delete(self, adapter: Any, objects: List[Any], deadline: float) -> Set[Any]:
+    def delete(self, objects: List[Any], deadline: float) -> Set[Any]:
         # delete() returns None even on a partial failure. Native connectors
         # notify from their completion thread before unblocking the caller.
         with self._lock:
             self._pending = set(objects)
+        adapter = self._adapter
         adapter.delete(objects)
         with self._lock:
             deleted = set(objects) - self._pending
@@ -419,7 +442,7 @@ class _RemoteDeleteListener:
         remaining = deadline - time.monotonic()
         if pending and remaining > 0:
             try:
-                missing = self._missing(adapter, pending, remaining)
+                missing = self._missing(pending, remaining)
             except Exception:
                 logger.warning("LMCache existence check failed", exc_info=True)
                 return deleted
@@ -656,7 +679,7 @@ class _LMCacheStorage:
                 # another batch or probe with a fresh timeout.
                 if time.monotonic() >= deadline:
                     return
-                deleted = self._remote_deletes.delete(adapter, objects, deadline)
+                deleted = self._remote_deletes.delete(objects, deadline)
                 with self._remote_lock:
                     for obj in deleted:
                         self._remote_keys.pop(owners[obj], None)

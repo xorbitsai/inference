@@ -830,8 +830,12 @@ msgid "Choose one remote L2 backend for ordinary replicas or prefill history. In
 msgstr "Choisissez un backend L2 distant pour les répliques ordinaires ou l’historique de préremplissage. Dans l’exemple de démarrage de LMCache, remplacez toute la valeur de ``xavier_cache_backend_config`` par la variable ``config`` définie ci-dessous. La mise à l’échelle automatique nécessite toujours ``filesystem``."
 
 #: ../../source/user_guide/vllm_enhancement.rst
-msgid "On the Linux storage host, install ``awscrt`` and ``boto3`` for S3. Use the AWS credential chain and include the bucket in the hostname. For an HTTP endpoint, set ``disable_tls=True`` in ``s3_config``. Only allow trusted users to set ``s3_endpoint`` at launch because the storage host signs requests to that endpoint with its AWS credentials."
-msgstr "Pour S3, installez ``awscrt`` et ``boto3`` sur l’hôte de stockage Linux. Utilisez la chaîne d’identifiants AWS et incluez le nom du compartiment dans le nom d’hôte. Pour un point de terminaison HTTP, définissez ``disable_tls=True`` dans ``s3_config``. Réservez le choix de ``s3_endpoint`` au lancement aux utilisateurs de confiance, car l’hôte de stockage signe les requêtes vers cette destination avec ses identifiants AWS."
+msgid "For S3, install ``awscrt`` and ``boto3`` on the Linux storage host and use the AWS credential chain. Only allow trusted users to set ``s3_endpoint`` at launch because the storage host signs requests to that endpoint with its AWS credentials."
+msgstr "Pour S3, installez ``awscrt`` et ``boto3`` sur l’hôte de stockage Linux et utilisez la chaîne d’identifiants AWS. Réservez le choix de ``s3_endpoint`` au lancement aux utilisateurs de confiance, car l’hôte de stockage signe les requêtes vers cette destination avec ses identifiants AWS."
+
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid "Set ``s3_endpoint`` to ``s3://host[:port]`` or ``host[:port]``. Use a dotted hostname that includes the bucket name. Omit ``http://`` and ``https://``. S3 uses HTTPS by default. To use plain HTTP, set ``disable_tls=True`` in ``s3_config``."
+msgstr "Indiquez ``s3_endpoint`` au format ``s3://host[:port]`` ou ``host[:port]``. Utilisez un nom d’hôte composé d’éléments séparés par des points et incluant le nom du compartiment. Omettez ``http://`` et ``https://``. S3 utilise HTTPS par défaut. Pour utiliser HTTP en clair, définissez ``disable_tls=True`` dans ``s3_config``."
 
 #: ../../source/user_guide/vllm_enhancement.rst
 msgid "Redis uses LMCache’s native ``lmcache_redis`` extension. For clusters or TLS, use ``valkey`` with ``valkey-glide-sync>=2.3.0`` and set ``cluster_mode`` or ``tls_enable``. Aerospike requires the C client and LMCache built with ``BUILD_AEROSPIKE=1``."
@@ -844,3 +848,11 @@ msgstr "Ne transmettez pas d’identifiants dans les paramètres de démarrage. 
 #: ../../source/user_guide/vllm_enhancement.rst
 msgid "``storage_bytes`` and ``cpu_bytes`` limit the pages tracked per actor. Configure quotas and expiration on the storage service. Shutdown attempts to delete only the actor’s own objects. Relaunching creates a new namespace and cannot reuse old objects."
 msgstr "``storage_bytes`` et ``cpu_bytes`` limitent le nombre de pages suivies par chaque acteur. Configurez les quotas et l’expiration dans le service de stockage. À l’arrêt, chaque acteur tente de supprimer uniquement ses propres objets. Un nouveau démarrage crée un nouvel espace de noms et ne permet pas de réutiliser les anciens objets."
+
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid "At capacity, Xavier skips new pages and runs at most one asynchronous deletion at a time. Locked objects and objects whose deletion failed or remains unconfirmed still count toward the limit."
+msgstr "Lorsque la limite de capacité est atteinte, Xavier ignore les nouvelles pages et exécute au plus une suppression asynchrone à la fois. Les objets verrouillés et ceux dont la suppression a échoué ou reste à confirmer continuent d’occuper de la capacité."
+
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid "If LMCache permanently disables the S3 connection, writes continue in L1 only. Existing S3 objects no longer limit new L1 writes. At shutdown, Xavier skips S3 deletion and logs a warning with the number of retained objects."
+msgstr "Si LMCache désactive définitivement la connexion S3, les écritures se poursuivent uniquement en L1. Les objets S3 existants ne sont plus pris en compte pour autoriser les écritures en L1. À l’arrêt, Xavier ignore la suppression dans S3 et consigne un avertissement indiquant le nombre d’objets conservés."

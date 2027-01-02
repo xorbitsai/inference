@@ -8,7 +8,7 @@ import sys
 import threading
 import time
 from collections import OrderedDict, namedtuple
-from concurrent.futures import Future
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
@@ -784,17 +784,54 @@ def test_remote_probe_does_not_retire_unsubmitted_writes(storage_runtime):
 
 def test_remote_probe_timeout_preserves_other_native_completions(storage_runtime):
     other = (44, True, "", [True])
+    retried = threading.Event()
+
+    def submit(keys):
+        if keys == [1]:
+            return 7
+        retried.set()
+        return 8
+
     client = SimpleNamespace(
-        submit_batch_exists=lambda keys: 7,
-        drain_completions=lambda: [other, (7, True, "", [False])],
+        submit_batch_exists=submit,
+        drain_completions=lambda: [
+            (7, True, "", [False]),
+            other,
+            (8, True, "", [True]),
+        ],
     )
     probe = lmcache._NativePresenceProbe(SimpleNamespace(_client=client))
     with pytest.raises(TimeoutError):
         probe.missing([1], 0)
-    assert not probe.missing([2], 0)
-    assert probe.drain_completions() == [other]
-    with pytest.raises(TimeoutError):
-        probe.missing([2], 0)
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        retry = executor.submit(probe.missing, [2], 2)
+        assert retried.wait(timeout=2)
+        # The late reply must not affect the retry or reach LMCache.
+        assert probe.drain_completions() == [other]
+        assert retry.result(timeout=2) == set()
+
+
+@pytest.mark.parametrize("backend", ["redis", "aerospike"])
+def test_remote_probe_retries_after_lost_completion(storage_runtime, backend):
+    pool, _ = storage_runtime
+    storage = make_storage(backend=backend, read_timeout=0.1)
+    page = torch.zeros(16, dtype=torch.uint8)
+    submit = storage.manager.submit_batch_exists
+    try:
+        assert storage.store(1, page) and storage.store(2, page)
+        pool.clear()
+        storage.manager.submit_batch_exists = lambda keys: 6  # Never completes.
+        assert not storage.store(3, page)
+        storage._delete_future.result(timeout=2)
+        assert set(storage._remote_keys) == {1, 2}
+
+        storage.manager.submit_batch_exists = submit
+        assert not storage.store(3, page)
+        storage._delete_future.result(timeout=2)
+        assert storage.store(3, page)
+    finally:
+        storage.close()
+    assert not storage._remote_keys
 
 
 @pytest.mark.parametrize("backend", ["redis", "valkey", "aerospike"])
