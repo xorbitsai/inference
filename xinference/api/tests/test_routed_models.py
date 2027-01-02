@@ -20,7 +20,11 @@ from xinference.api.routers.providers import commit_local_claim
 from xinference.api.tests import test_gateway
 from xinference.api.tests.test_gateway import BODY, UID, client_for
 from xinference.api.utils import invalidate_model_not_found_cache
-from xinference.core.exceptions import ModelNotReadyError, PrefillRedirect
+from xinference.core.exceptions import (
+    InvalidModelRequestError,
+    ModelNotReadyError,
+    PrefillRedirect,
+)
 
 pytestmark = pytest.mark.asyncio
 config = test_gateway.config
@@ -63,6 +67,22 @@ async def create(client, **changes):
     response = await client.post(ROUTES, json={**ROUTE, **changes})
     assert response.status_code == 201, response.text
     return response.json()
+
+
+async def test_unsupported_replica_options_do_not_trigger_external_fallback(routing):
+    api, app, supervisor, _ = routing
+    supervisor.get_chat_model.side_effect = InvalidModelRequestError(
+        "Unsupported combination"
+    )
+    async with client_for(app) as client:
+        await create(client, fallback_on_overload=True)
+        response = await client.post(
+            "/v1/chat/completions", json={**PAYLOAD, "logprobs": True}
+        )
+    assert response.status_code == 400
+    request = supervisor.get_chat_model.await_args.kwargs["routing_request"]
+    assert request["required_features"] == ("logprobs",)
+    api._gateway_client.send.assert_not_awaited()
 
 
 async def test_admin_and_ownership(routing):

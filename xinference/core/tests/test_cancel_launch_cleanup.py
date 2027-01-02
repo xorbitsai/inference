@@ -442,6 +442,7 @@ def test_frozen_uv_creation_selects_bundled_python(tmp_path, monkeypatch):
 
     frozen_sys = SimpleNamespace(
         _MEIPASS=str(tmp_path),
+        platform=worker.sys.platform,
         version_info=(3, 14, 0, "candidate", 2),
     )
     monkeypatch.setattr(worker, "sys", frozen_sys)

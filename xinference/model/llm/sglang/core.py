@@ -44,6 +44,7 @@ from ....cache_isolation import redact_cache_salt, validate_cache_salt
 from ....constants import XINFERENCE_MAX_TOKENS, XINFERENCE_TRUST_REMOTE_CODE
 from ....core.exceptions import InvalidModelRequestError
 from ....core.lifecycle import finish_before_cancelling
+from ....core.replica_capabilities import InferenceFeature
 from ....core.replica_load import BacklogTimer, EngineLoad
 from ....request_priority import SGLANG_PRIORITY_DISABLED, validate_request_priority
 from ....types import (
@@ -393,6 +394,11 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
     allow_batch = True
     support_draft_model = True
     supports_tool_controls = True
+
+    supports_forced_tool_choice = True
+    sampling_features: frozenset[InferenceFeature] = frozenset(
+        {"logprobs", "text_response_format", "response_format"}
+    )
 
     def supports_chat_priority(self) -> bool:
         return bool(

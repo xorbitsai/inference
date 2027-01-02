@@ -1900,8 +1900,9 @@ async def test_sharded_launch_rejects_unsupported_options_before_dispatch(
     "engines",
     [("vLLM", "SGLang"), ("SGLang", "MLX"), ("vLLM", "TRT-LLM"), ("TRT-LLM", "MLX")],
 )
+@pytest.mark.parametrize("legacy_worker", [False, True])
 async def test_cross_engine_ordinary_replicas_use_shared_canonical_store(
-    launch_runtime, engines
+    launch_runtime, engines, legacy_worker
 ):
     supervisor, workers, actors, destroy = launch_runtime
     kwargs = launch_kwargs()
@@ -1910,8 +1911,16 @@ async def test_cross_engine_ordinary_replicas_use_shared_canonical_store(
         cfg.role = "hybrid"
         cfg.model_engine = engine
         cfg.engine_config = {"model_format": "mlx" if engine == "MLX" else "pytorch"}
+    reported = {0: frozenset(), 1: frozenset({"tools"})}
+    for idx, worker in enumerate(workers):
+        worker.wait_for_load.return_value = None if legacy_worker else reported[idx]
+        worker.describe_model = AsyncMock(return_value={"model_engine": engines[idx]})
+        worker.get_model.return_value.get_inference_capabilities = AsyncMock(
+            return_value=reported[idx]
+        )
     await supervisor.launch_builtin_model(**kwargs)
     assert set(actors) == {"XavierBytesCacheActor"}
+    assert supervisor._model_uid_to_replica_info["pd"].replica_capabilities == reported
     for worker, engine in zip(workers, engines):
         launch = worker.launch_builtin_model.call_args.kwargs
         config = launch["_xavier_cache_config"]

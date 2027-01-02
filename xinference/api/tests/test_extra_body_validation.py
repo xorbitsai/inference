@@ -26,6 +26,7 @@ def _api(monkeypatch):
     )
     supervisor = SimpleNamespace(
         get_model=AsyncMock(return_value=model),
+        get_chat_model=AsyncMock(return_value=(model, False)),
         describe_model=AsyncMock(return_value={"model_family": "test-family"}),
     )
     api = _new_api()

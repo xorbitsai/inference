@@ -61,6 +61,7 @@ from ....constants import XINFERENCE_MAX_TOKENS, XINFERENCE_TRUST_REMOTE_CODE
 from ....core.exceptions import InvalidModelRequestError
 from ....core.large_prefill import chat_route
 from ....core.lifecycle import finish_before_cancelling
+from ....core.replica_capabilities import InferenceFeature
 from ....core.replica_load import EngineLoad
 from ....device_utils import is_npu_available, is_vacc_available
 from ....request_priority import (
@@ -695,6 +696,17 @@ class VLLMModel(WeightCachedModel, LLM):
     support_draft_model = True
     support_split_gguf = False
     supports_tool_controls = True
+    supports_forced_tool_choice = True
+    sampling_features: frozenset[InferenceFeature] = frozenset(
+        {
+            "logprobs",
+            "prompt_logprobs",
+            "n",
+            "text_response_format",
+            "response_format",
+            "guided_decoding",
+        }
+    )
 
     if TYPE_CHECKING:
         _enable_weight_cache: bool
@@ -730,7 +742,7 @@ class VLLMModel(WeightCachedModel, LLM):
         if (
             not getattr(structured, "reasoning_parser", None)
             or getattr(structured, "enable_in_reasoning", False)
-            or (GuidedDecodingParams is None and StructuredOutputsParams is None)
+            or not self._supports_structured_decoding()
         ):
             if self._model_family_name() == "Hy4":
                 raise InvalidModelRequestError(
@@ -791,13 +803,25 @@ class VLLMModel(WeightCachedModel, LLM):
             getattr(self._structured_outputs_config(), "reasoning_parser", "")
         ).startswith("xinference_")
 
+    @staticmethod
+    def _supports_structured_decoding() -> bool:
+        return GuidedDecodingParams is not None or StructuredOutputsParams is not None
+
+    def get_inference_capabilities(self) -> set[InferenceFeature]:
+        features = super().get_inference_capabilities()
+        if not self._supports_structured_decoding():
+            features.difference_update(
+                ("response_format", "guided_decoding", "forced_tool_choice")
+            )
+        return features
+
     def _validate_forced_tools(self, config: Dict) -> None:
         forced = is_forced_tool_choice(config)
         if forced or (config.get("response_format") or {}).get("type") in {
             "json_schema",
             "json_object",
         }:
-            if GuidedDecodingParams is None and StructuredOutputsParams is None:
+            if not self._supports_structured_decoding():
                 raise NotImplementedError(
                     "Structured output requires vLLM structured decoding"
                 )
@@ -3683,6 +3707,26 @@ class VLLMModel(WeightCachedModel, LLM):
         return True
 
     @staticmethod
+    def _prompt_logprobs(rows: List[Any]) -> List[Optional[Dict[str, Any]]]:
+        # A prompt has one score table per position, with no prediction for
+        # the first token. Use string IDs for both the JSON and SSE encoders.
+        return [
+            (
+                None
+                if row is None
+                else {
+                    str(token): {
+                        "logprob": max(float(score.logprob), -9999.0),
+                        "rank": score.rank,
+                        "decoded_token": score.decoded_token,
+                    }
+                    for token, score in row.items()
+                }
+            )
+            for row in rows
+        ]
+
+    @staticmethod
     def _build_logprobs(
         output: "RequestOutput", prompt_offset: int = 0
     ) -> Optional[CompletionLogprobs]:
@@ -4456,6 +4500,7 @@ class VLLMModel(WeightCachedModel, LLM):
             chunk = None
             finish_reason = None
             latest_outputs: Dict[int, Any] = {}
+            sent_prompt_scores = False
             async for _request_output in results_generator:
                 if _request_output.finished:
                     self._log_pd_request_metrics(_request_output)
@@ -4466,6 +4511,13 @@ class VLLMModel(WeightCachedModel, LLM):
                     include_stop_sequence=anthropic,
                 )
 
+                if not sent_prompt_scores and getattr(
+                    _request_output, "prompt_logprobs", None
+                ):
+                    chunk["prompt_logprobs"] = self._prompt_logprobs(
+                        _request_output.prompt_logprobs
+                    )
+                    sent_prompt_scores = True
                 if muse_stream is not None:
                     prepare_vllm_scores(_request_output, chunk["choices"])
                 for position, choice in enumerate(chunk["choices"]):
@@ -4614,8 +4666,11 @@ class VLLMModel(WeightCachedModel, LLM):
             final_output = None
             multiple_samples = sanitized_generate_config.get("n", 1) > 1
             final_outputs: Dict[int, Any] = {}
+            prompt_scores = None
             async for request_output in results_generator:
                 final_output = request_output
+                if getattr(request_output, "prompt_logprobs", None):
+                    prompt_scores = request_output.prompt_logprobs
                 if multiple_samples:
                     self._collect_sample_outputs(final_outputs, request_output)
 
@@ -4640,6 +4695,8 @@ class VLLMModel(WeightCachedModel, LLM):
                 request_output=final_output,
                 include_stop_sequence=anthropic,
             )
+            if prompt_scores is not None:
+                completion["prompt_logprobs"] = self._prompt_logprobs(prompt_scores)
             if is_muse_family(getattr(self, "model_family", None)):
                 prepare_vllm_scores(final_output, completion["choices"], tools)
             if diagnostics is not None:
@@ -5147,6 +5204,8 @@ class VLLMChatModel(VLLMModel, ChatModelMixin):
                 result = self._to_chat_completion(c, parser)
             if hide_reasoning:
                 self._remove_reasoning_content(result)
+            if "prompt_logprobs" in c:
+                result["prompt_logprobs"] = c["prompt_logprobs"]
             if "_pd_kv_transfer_params" in c:
                 result["_pd_kv_transfer_params"] = cast(Dict[str, Any], c)[
                     "_pd_kv_transfer_params"
@@ -6056,6 +6115,8 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
                 result = self._to_chat_completion(c, parser)
             if hide_reasoning:
                 self._remove_reasoning_content(result)
+            if "prompt_logprobs" in c:
+                result["prompt_logprobs"] = c["prompt_logprobs"]
             if "_pd_kv_transfer_params" in c:
                 result["_pd_kv_transfer_params"] = cast(Dict[str, Any], c)[
                     "_pd_kv_transfer_params"
