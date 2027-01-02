@@ -3563,9 +3563,11 @@ class VLLMModel(WeightCachedModel, LLM):
             or XINFERENCE_MAX_TOKENS,
         )
         sanitized.setdefault("stop", generate_config.get("stop", None))
-        sanitized.setdefault(
-            "stop_token_ids", generate_config.get("stop_token_ids", None)
-        )
+        stop_token_ids = generate_config.get("stop_token_ids", None)
+        if type(stop_token_ids) is int:
+            # The API accepts a single id, but vLLM's SamplingParams iterates it.
+            stop_token_ids = [stop_token_ids]
+        sanitized.setdefault("stop_token_ids", stop_token_ids)
         sanitized.setdefault("stream", generate_config.get("stream", False))
         sanitized.setdefault(
             "stream_options", generate_config.get("stream_options", None)
