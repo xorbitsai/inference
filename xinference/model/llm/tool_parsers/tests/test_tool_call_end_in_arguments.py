@@ -423,3 +423,85 @@ def test_glm5_literal_opener_with_nested_tool_call_keeps_outer_call(arguments, s
     content, calls = _stream("glm5", text, size)
     assert content == "Before.After."
     assert [json.loads(call) for call in calls] == [arguments]
+
+
+@pytest.mark.parametrize("size", [1, 7, 1000])
+@pytest.mark.parametrize(
+    "value",
+    [
+        'END = "</tool_call>"',
+        "x <arg_value>y</arg_value> </tool_call> z",
+    ],
+)
+def test_glm5_sibling_with_literal_closer(size, value):
+    first = {"path": "a.md", "content": 'START = "<arg_value>"'}
+    second = {"path": "b.md", "content": value}
+    text = _glm(first) + " Next. " + _glm(second)
+
+    assert _complete("glm5", text) == (" Next. ", [first, second])
+    content, calls = _stream("glm5", text, size)
+    assert content == " Next. "
+    assert [json.loads(call) for call in calls] == [first, second]
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        'END = "</tool_call>"',
+        "x <arg_value>y</arg_value> </tool_call> z",
+    ],
+)
+def test_glm5_sibling_with_literal_closer_all_two_chunk_splits(value):
+    first = {"path": "a.md", "content": 'START = "<arg_value>"'}
+    second = {"path": "b.md", "content": value}
+    text = _glm(first) + " Next. " + _glm(second)
+    for cut in range(1, len(text)):
+        pieces = [text[:cut], text[cut:]]
+        chunks = [
+            {
+                "id": "test",
+                "object": "text_completion",
+                "created": 0,
+                "model": "test-model",
+                "choices": [{"index": 0, "text": piece, "finish_reason": reason}],
+            }
+            for piece, reason in [(p, None) for p in pieces] + [("", "stop")]
+        ]
+        model = _model(TOOL_PARSERS["glm5"])
+        content, calls, names = "", {}, {}
+        for chunk in model._to_tool_completion_chunks(iter(chunks), tools=_tools()):
+            for choice in chunk.get("choices") or []:
+                content += choice["delta"].get("content") or ""
+                for call in choice["delta"].get("tool_calls") or []:
+                    calls.setdefault(call["index"], "")
+                    calls[call["index"]] += call["function"].get("arguments") or ""
+                    names.setdefault(call["index"], "")
+                    names[call["index"]] += call["function"].get("name") or ""
+        assert names == {0: "write_file", 1: "write_file"}, f"cut={cut}"
+        assert [json.loads(v) for v in calls.values()] == [first, second], f"cut={cut}"
+        assert content == " Next. ", f"cut={cut}"
+
+
+@pytest.mark.parametrize("size", [1, 7, 1000])
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {
+            "content": 'START = "<arg_value>" and <tool_call> end',
+            "path": "a.md",
+        },
+        {
+            "content": (
+                'START = "<arg_value>" and '
+                "<tool_call>notify<arg_key>msg</arg_key><arg_value>end </tool_call> hi</arg_value></tool_call> "
+                "and <tool_call>ping<arg_key>x</arg_key><arg_value>1</arg_value></tool_call> end"
+            ),
+            "path": "a.md",
+        },
+    ],
+)
+def test_glm5_bare_opener_and_nested_literal_closer_survive_length(arguments, size):
+    text = _glm(arguments) + " More"
+    content, calls = _stream("glm5", text, size, finish_reason="length")
+    assert content == " More"
+    assert [json.loads(call) for call in calls] == [arguments]

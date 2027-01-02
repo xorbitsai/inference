@@ -29,7 +29,7 @@ class Glm5ToolParser(ToolParser):
     _VALUE_END = "</arg_value>"
     _ARG_OPEN = re.compile(r"\s*<arg_key>([^<>]+)</arg_key>\s*<arg_value>")
     _VALUE_TAG_RE = re.compile(r"<arg_value>|</arg_value>")
-    _BLOCK_TAG_RE = re.compile(r"<arg_value>|</arg_value>|</tool_call>")
+    _BLOCK_TAG_RE = re.compile(r"<tool_call>|</tool_call>|<arg_value>|</arg_value>")
     _AFTER_VALUE_RE = re.compile(r"\s*(?:<arg_key>[^<>]+</arg_key>\s*<arg_value>|\Z)")
     _AFTER_VALUE_IN_BLOCK_RE = re.compile(
         r"\s*(?:<arg_key>[^<>]+</arg_key>\s*<arg_value>|</tool_call>)"
@@ -49,12 +49,18 @@ class Glm5ToolParser(ToolParser):
 
     def _find_tool_call_end(self, text: str, start: int, final: bool = False) -> int:
         depth = 0
+        call_depths: List[int] = []
         first_end = -1
         closed_end = -1
         last_end = -1
         for match in self._BLOCK_TAG_RE.finditer(text, start):
             token = match[0]
-            if token == self._VALUE_START:
+            if token == self.tool_call_start_token:
+                if self._NEXT_BLOCK_PATTERN.match(text, match.start()) is not None:
+                    if closed_end != -1:
+                        return closed_end
+                    call_depths.append(depth)
+            elif token == self._VALUE_START:
                 depth += 1
             elif token == self._VALUE_END:
                 # A value closer followed by another arg or </tool_call>, with no
@@ -79,6 +85,9 @@ class Glm5ToolParser(ToolParser):
             else:
                 if depth == 0:
                     return closed_end if closed_end != -1 else match.start()
+                if call_depths and depth == call_depths[-1]:
+                    call_depths.pop()
+                    continue
                 if self._NEXT_BLOCK_PATTERN.match(text, match.end()) is not None:
                     return match.start()
                 last_end = match.start()
