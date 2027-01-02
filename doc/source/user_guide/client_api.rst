@@ -13,6 +13,60 @@ Loaded context length
 
 The registered ``context_length`` and OpenAI/Anthropic model, generation, and streaming response formats remain unchanged. vLLM, Transformers, MLX, and TRT-LLM report their adapter limit; SGLang queries its runtime. llama.cpp reads its resolved per-slot ``n_ctx`` from the loaded server's ``/props`` endpoint, rather than dividing the launch-time total capacity. Older runtimes without a query interface report ``null``. The limit does not guarantee available memory.
 
+Engine caches and profiling
+===========================
+
+Use a synchronous or asynchronous LLM handle. The default target is every active replica. Select a ``replica_id`` or a P/D ``role`` (``prefill`` or ``decode``). Check ``success`` and ``replicas`` even on HTTP 200. A failure on one replica does not undo successful operations on others.
+
+.. code-block:: python
+
+    from xinference.client import Client
+
+    model = Client("http://localhost:9997").get_model("my-llm")
+    caps = model.get_engine_capabilities()
+    print(caps["replicas"])
+    flushed = model.flush_cache(scope="all" if caps["shared_flush"] else "local")
+    if not flushed["success"]:
+        raise RuntimeError(flushed)
+
+    started = model.start_profile()
+    try:
+        if started["success"]:
+            model.chat([{"role": "user", "content": "What is a cache?"}])
+        else:
+            print(started["replicas"])
+    finally:
+        for row in started["replicas"]:
+            if row.get("requires_stop"):
+                print(model.stop_profile(replica_id=row["replica_id"]))
+
+Send selectors as query parameters for GET and JSON fields for POST. With authentication enabled, GET requires ``models:list`` and POST requires ``models:write``.
+
+.. code-block:: text
+
+    GET  /v1/models/{model_uid}/engine_capabilities
+    POST /v1/models/{model_uid}/flush_cache
+    POST /v1/models/{model_uid}/start_profile
+    POST /v1/models/{model_uid}/stop_profile
+
+Flush while idle. The default clears local prefix caches. vLLM also accepts ``cache_type`` values ``mm`` and ``encoder`` when available. Xavier can restore shared prefixes after a local reset. To include native single-pool Xavier storage, use ``scope="all"`` without replica or role filters. Check ``shared_cache``. Distributed history, P/D transfers, external stores and leased pages cannot be cleared this way.
+
+Check ``profiling`` and ``profile_options`` before starting. Configure the vLLM profiler at launch. SGLang and TRT-LLM write traces under the worker’s ``XINFERENCE_HOME/profiles``. The optional ``output_dir`` is a directory name. Use ``activities`` to select ``CPU`` or ``GPU`` and ``num_steps`` to limit iterations where supported.
+
+.. code-block:: python
+
+    vllm_options = {
+        "profiler_config": {
+            "profiler": "torch",
+            "torch_profiler_dir": "/tmp/vllm-traces",
+        }
+    }
+    # client.launch_model(..., model_engine="vLLM", **vllm_options)
+
+Stop each replica that returned ``requires_stop=true``. TRT-LLM 1.2.1 uses the local PyExecutor when environment-based profiling is off. MPI replicas require native engine support. Profiling affects latency. For SGLang releases that require an admin key, set ``admin_api_key`` at launch.
+
+SGLang records CPU operators and GPU kernels by default. Xinference disables Python stack capture and tensor shape recording to limit memory use while other replicas export their traces.
+
 Replica management
 ==================
 

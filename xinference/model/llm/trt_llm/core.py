@@ -43,6 +43,11 @@ class TRTLLMModel(PrefillMixin, LLM, ChatModelMixin):
     supports_request_priority_fallback = False
     _prompts: Optional[PromptExecutor] = None
 
+    def engine_controls(self):
+        from ..engine_controls import TRTControls
+
+        return TRTControls(self)
+
     def set_xavier_config(self, config: dict) -> None:
         from ..xavier.backends.config import uses_replica_handoff
 
@@ -410,6 +415,7 @@ class TRTLLMModel(PrefillMixin, LLM, ChatModelMixin):
         finally:
             self._requests.clear()
             self._engine = None
+            self._control_profile_engine = None
             if self._cache_enabled:
                 connector = sys.modules.get("xinference.model.llm.trt_llm.connector")
                 if connector is not None:

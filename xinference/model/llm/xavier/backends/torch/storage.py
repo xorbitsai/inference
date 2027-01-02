@@ -600,6 +600,35 @@ class XavierCacheActor(xo.StatelessActor):
         """Return the pending slots of a writer that will not write again."""
         return self._shared(namespace).release_writer(writer)
 
+    def supports_shared_flush(self) -> bool:
+        from .shared_pages import SharedPageArena
+        from .snapshot import KVSnapshotStore
+
+        return self._backend_name == "native" and type(self._store) in (
+            SharedPageArena,
+            KVSnapshotStore,
+        )
+
+    def flush_shared_cache(self) -> int:
+        from .shared_pages import SharedPageArena
+        from .snapshot import KVSnapshotStore
+
+        self._expire_handoffs()
+        if self._handoffs:
+            raise RuntimeError("Xavier handoff in progress")
+        store = self._store
+        if isinstance(store, SharedPageArena):
+            count = store.flush_idle()
+        elif type(store) is KVSnapshotStore:
+            if store.leases:
+                raise RuntimeError("Xavier pages are in use")
+            count = len(store.blocks)
+            self._store = KVSnapshotStore(store.capacity)
+        else:
+            raise ValueError("Shared flush requires a native single-pool Xavier store")
+        self._counts["evicted_pages"] += count
+        return count
+
     def eviction_count(self, namespace) -> int:
         """Pages evicted so far; any change invalidates engines' stored hints."""
         self._keys(namespace, [])

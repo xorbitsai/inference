@@ -549,3 +549,31 @@ msgstr "이미지와 동영상을 생성할 때는 ``n`` 에 양의 정수를 �
 #: user_guide/client_api.rst:146
 msgid "For a measured return window, send ``wait_window_ms`` with ``expected_wait_ms`` on a ``waiting`` update. The two integer offsets from now (0 to 300000 ms) must bracket the estimate. They override the fixed retention window. The end must be later than the start. LMCache schedules prefetch for the start and skips it if the worker wakes after the window closes."
 msgstr "실측한 반환 구간을 사용하려면 ``waiting`` 업데이트에서 ``wait_window_ms`` 와 ``expected_wait_ms`` 를 함께 전송하세요. 현재 시점 기준 두 정수 오프셋(0~300000ms) 사이에 추정값이 있어야 합니다. 이 구간은 고정 보존 구간을 대체합니다. 종료 시점은 시작 시점보다 늦어야 합니다. LMCache는 시작 시점에 프리페치를 예약하며 작업자가 구간이 끝난 후에 깨어나면 프리페치를 건너뜁니다."
+
+#: user_guide/client_api.rst:16
+msgid "Engine caches and profiling"
+msgstr "엔진 캐시와 프로파일링"
+
+#: user_guide/client_api.rst:19
+msgid "Use a synchronous or asynchronous LLM handle. The default target is every active replica. Select a ``replica_id`` or a P/D ``role`` (``prefill`` or ``decode``). Check ``success`` and ``replicas`` even on HTTP 200. A failure on one replica does not undo successful operations on others."
+msgstr "동기 또는 비동기 LLM 핸들을 사용합니다. 기본 대상은 실행 중인 모든 복제본입니다. ``replica_id`` 또는 P/D ``role`` (``prefill`` 또는 ``decode``)로 대상을 선택할 수 있습니다. HTTP 200이어도 ``success`` 와 ``replicas`` 를 확인하세요. 한 복제본에서 실패해도 다른 복제본의 성공한 작업은 취소되지 않습니다."
+
+#: user_guide/client_api.rst:43
+msgid "Send selectors as query parameters for GET and JSON fields for POST. With authentication enabled, GET requires ``models:list`` and POST requires ``models:write``."
+msgstr "GET에는 쿼리 매개변수로, POST에는 JSON 필드로 대상을 지정합니다. 인증이 활성화되면 GET에는 ``models:list``, POST에는 ``models:write`` 권한이 필요합니다."
+
+#: user_guide/client_api.rst:52
+msgid "Flush while idle. The default clears local prefix caches. vLLM also accepts ``cache_type`` values ``mm`` and ``encoder`` when available. Xavier can restore shared prefixes after a local reset. To include native single-pool Xavier storage, use ``scope=\"all\"`` without replica or role filters. Check ``shared_cache``. Distributed history, P/D transfers, external stores and leased pages cannot be cleared this way."
+msgstr "유휴 상태에서 캐시를 비우세요. 기본적으로 로컬 접두사 캐시를 비웁니다. 지원되는 vLLM 버전에서는 ``cache_type`` 을 ``mm`` 또는 ``encoder`` 로 설정할 수도 있습니다. 로컬 캐시를 비워도 Xavier가 공유 접두사를 복원할 수 있습니다. Xavier 기본 단일 풀 저장소도 비우려면 복제본이나 역할을 지정하지 않고 ``scope=\"all\"`` 을 사용한 후 ``shared_cache`` 를 확인하세요. 분산 기록, P/D 전송, 외부 저장소 및 임대 중인 페이지는 이 방법으로 비울 수 없습니다."
+
+#: user_guide/client_api.rst:54
+msgid "Check ``profiling`` and ``profile_options`` before starting. Configure the vLLM profiler at launch. SGLang and TRT-LLM write traces under the worker’s ``XINFERENCE_HOME/profiles``. The optional ``output_dir`` is a directory name. Use ``activities`` to select ``CPU`` or ``GPU`` and ``num_steps`` to limit iterations where supported."
+msgstr "시작하기 전에 ``profiling`` 과 ``profile_options`` 를 확인하세요. vLLM 프로파일러는 실행 시 구성합니다. SGLang과 TRT-LLM은 워커의 ``XINFERENCE_HOME/profiles`` 아래에 트레이스를 저장합니다. ``output_dir`` 에 디렉터리 이름을 지정할 수 있습니다. 지원되는 경우 ``activities`` 로 ``CPU`` 또는 ``GPU`` 를 선택하고 ``num_steps`` 로 반복 횟수를 제한하세요."
+
+#: user_guide/client_api.rst:66
+msgid "Stop each replica that returned ``requires_stop=true``. TRT-LLM 1.2.1 uses the local PyExecutor when environment-based profiling is off. MPI replicas require native engine support. Profiling affects latency. For SGLang releases that require an admin key, set ``admin_api_key`` at launch."
+msgstr "``requires_stop=true`` 를 반환한 각 복제본에서 프로파일링을 중지하세요. 환경 변수 기반 프로파일링이 꺼져 있으면 TRT-LLM 1.2.1은 로컬 PyExecutor를 사용합니다. MPI 복제본은 엔진 자체의 지원이 필요합니다. 프로파일링은 지연 시간에 영향을 줍니다. 관리자 키가 필요한 SGLang 버전은 실행 시 ``admin_api_key`` 를 설정하세요."
+
+#: user_guide/client_api.rst:68
+msgid "SGLang records CPU operators and GPU kernels by default. Xinference disables Python stack capture and tensor shape recording to limit memory use while other replicas export their traces."
+msgstr "SGLang은 기본적으로 CPU 연산자와 GPU 커널을 기록합니다. 다른 복제본에서 트레이스를 내보내는 동안 메모리 사용량을 제한하기 위해 Xinference는 Python 호출 스택 및 텐서 형상 기록을 끕니다."

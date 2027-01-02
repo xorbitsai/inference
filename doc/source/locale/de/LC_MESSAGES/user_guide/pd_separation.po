@@ -1030,3 +1030,7 @@ msgstr ""
 "Präfixe können unterschiedliche CUDA-Layouts zusammenführen. MLX bleibt auf "
 "einen Metal-Worker beschränkt; Metal-zu-parallelem-CUDA-P/D ist nicht "
 "implementiert. Modell- und Datentypbeschränkungen bleiben bestehen."
+
+#: user_guide/pd_separation.rst:224
+msgid "On WSL2, same-engine SGLang Xavier P/D runs its GPU transfer actor in the scheduler process on a separate event loop. This avoids importing CUDA IPC handles across local processes. Transfers between workers still use NIXL and stay on GPU."
+msgstr "Unter WSL2 läuft der GPU-Transferakteur für Xavier P/D zwischen SGLang-Instanzen in einer eigenen Ereignisschleife im Scheduler-Prozess. So müssen lokale Prozesse keine CUDA-IPC-Handles von anderen Prozessen importieren. Die Übertragung zwischen Workern erfolgt weiterhin mit NIXL auf der GPU."

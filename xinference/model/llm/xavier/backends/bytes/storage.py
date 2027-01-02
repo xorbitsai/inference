@@ -87,6 +87,18 @@ class XavierBytesCacheActor(xo.Actor, CanonicalFragments):
     def _pinned(self):
         return {key for entry in self._handoffs.values() for key in entry["keys"]}
 
+    def supports_shared_flush(self) -> bool:
+        return True
+
+    def flush_shared_cache(self) -> int:
+        self._expire()
+        if self._handoffs or self._pinned() or getattr(self, "_leases", None):
+            raise RuntimeError("Xavier pages are in use")
+        count = len(self._pages)
+        self._pages.clear()
+        self._counts["evicted_pages"] += count
+        return count
+
     def get_cache_sessions(self, session_ids):
         return self._sessions.registry.get(session_ids)
 

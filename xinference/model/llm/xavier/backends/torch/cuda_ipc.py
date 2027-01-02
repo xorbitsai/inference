@@ -5,11 +5,42 @@
 import ctypes
 import logging
 import math
+import os
+import platform
+import uuid
+from contextlib import contextmanager
 
 import torch
 
 _DTYPES = {"uint8": torch.uint8, "float16": torch.float16, "bfloat16": torch.bfloat16}
 logger = logging.getLogger(__name__)
+
+
+_local_views: dict[str, tuple[int, dict]] = {}
+
+
+def needs_local_gpu_views() -> bool:
+    # WSL2 can export a CUDA handle that the local transfer subprocess
+    # cannot open (cudaErrorInvalidResourceHandle).
+    return "microsoft-standard-wsl2" in platform.release().lower()
+
+
+@contextmanager
+def local_gpu_views(caches):
+    """Hand views to an actor in this process without serializing CUDA pointers."""
+    ticket = uuid.uuid4().hex
+    _local_views[ticket] = os.getpid(), caches
+    try:
+        yield ticket
+    finally:
+        _local_views.pop(ticket, None)
+
+
+def take_local_gpu_views(ticket):
+    entry = _local_views.pop(ticket, None)
+    if entry is None or entry[0] != os.getpid():
+        raise RuntimeError("GPU views are only available in the owning process")
+    return entry[1]
 
 
 class _CUDABytes:

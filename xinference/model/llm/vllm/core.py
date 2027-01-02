@@ -712,6 +712,11 @@ class VLLMModel(WeightCachedModel, LLM):
         _enable_weight_cache: bool
         _weight_cache_option: Optional[bool]
 
+    def engine_controls(self):
+        from ..engine_controls import VLLMControls
+
+        return VLLMControls(self)
+
     def _model_family_name(self) -> Optional[str]:
         family = getattr(self, "model_family", None)
         return getattr(family, "model_family", None) or getattr(
@@ -3010,6 +3015,7 @@ class VLLMModel(WeightCachedModel, LLM):
             self._loading_thread.join(timeout=30)
         self._close_prefill_events()
         if self._engine:
+            self._control_profile_engine = None
             if not self._is_vllm_v1():
                 # v0
                 if model_executor := getattr(

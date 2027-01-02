@@ -623,8 +623,9 @@ async def test_borrowed_actor_does_not_freeze_engine_process(gpu_module, monkeyp
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("local", [False, True])
 async def test_manager_exports_once_and_disables_descriptor_replay(
-    gpu_module, monkeypatch
+    gpu_module, monkeypatch, local
 ):
     from xoscar.backends.allocate_strategy import ProcessIndex
 
@@ -636,6 +637,7 @@ async def test_manager_exports_once_and_disables_descriptor_replay(
         "a" * 64, "b" * 64, "c" * 64, "d" * 64, 2, 2, 4, 4, "float16"
     )
     manager = object.__new__(gpu_module.XavierKVManager)
+    assert manager.deferred_bootstrap is None
     manager.parallel = ParallelKV()
     manager.shard = 0
     manager._base_rooms = {}
@@ -662,21 +664,47 @@ async def test_manager_exports_once_and_disables_descriptor_replay(
     pool = SimpleNamespace(external_address="nixl://127.0.0.1:1", start=AsyncMock())
     actor = SimpleNamespace(address="nixl://127.0.0.1:2")
     create_pool = AsyncMock(return_value=pool)
-    create_actor = AsyncMock(return_value=actor)
+    monkeypatch.setattr(cuda_ipc, "needs_local_gpu_views", lambda: local)
+
+    async def create(cls, args, contract, directory, namespace, rank, **kwargs):
+        if local:
+            instance = cls(
+                args,
+                contract,
+                directory,
+                namespace,
+                rank,
+                ipc_descriptors=kwargs["ipc_descriptors"],
+            )
+            instance._initialize_transfer = Mock()
+            await instance.__post_create__()
+            assert instance.caches["0"] is cache and instance.aux is None
+            assert not instance._ipc_pointers
+        return actor
+
+    create_actor = AsyncMock(side_effect=create)
     monkeypatch.setattr(gpu_module.xo, "actor_ref", AsyncMock(return_value=directory))
     monkeypatch.setattr(gpu_module.xo, "create_actor_pool", create_pool)
     monkeypatch.setattr(gpu_module.xo, "create_actor", create_actor)
 
     await manager._start(args, contract)
-    export.assert_called_once_with({"0": cache})
+    if local:
+        export.assert_not_called()
+    else:
+        export.assert_called_once_with({"0": cache})
     assert manager._ipc_caches["0"] is cache and manager.aux == [aux]
     assert create_pool.await_args.kwargs == dict(
-        n_process=1, subprocess_start_method="spawn", auto_recover=False
+        n_process=0 if local else 1, subprocess_start_method="spawn", auto_recover=False
     )
     created_args, created_kwargs = create_actor.await_args
     assert not hasattr(created_args[1], "kv_data_ptrs")
     assert not hasattr(created_args[1], "aux_data_ptrs")
-    assert created_kwargs["ipc_descriptors"] == {"0": {"handle": "descriptor"}}
+    if local:
+        assert created_kwargs["ipc_descriptors"] is None
+        with pytest.raises(RuntimeError, match="owning process"):
+            cuda_ipc.take_local_gpu_views(created_args[1].local_views)
+    else:
+        assert created_kwargs["ipc_descriptors"] == {"0": {"handle": "descriptor"}}
     assert isinstance(created_kwargs["allocate_strategy"], ProcessIndex)
     directory.register_peer.assert_awaited_once_with(0, actor.address)
 

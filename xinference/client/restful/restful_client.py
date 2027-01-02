@@ -1090,6 +1090,67 @@ class RESTfulWorldModelHandle(RESTfulModelHandle):
 
 
 class RESTfulGenerateModelHandle(_RESTfulDecisionMixin):
+    def _engine_control(self, action: str, **options) -> dict:
+        url = self._base_url + _model_instance_path(self._model_uid, "/" + action)
+        data = {k: v for k, v in options.items() if v is not None}
+        if action == "engine_capabilities":
+            response = self.session.get(url, params=data, headers=self.auth_headers)
+        else:
+            response = self.session.post(url, json=data, headers=self.auth_headers)
+        if response.status_code != 200:
+            raise RuntimeError(f"Engine control failed: {_get_error_string(response)}")
+        return response.json()
+
+    def get_engine_capabilities(
+        self, *, replica_id: Optional[int] = None, role: str = "all"
+    ) -> dict:
+        """Return the available cache and profiler controls for each selected replica."""
+        return self._engine_control(
+            "engine_capabilities", replica_id=replica_id, role=role
+        )
+
+    def flush_cache(
+        self,
+        *,
+        replica_id: Optional[int] = None,
+        role: str = "all",
+        cache_type: str = "prefix",
+        scope: str = "local",
+    ) -> dict:
+        """Flush engine caches. Check success and the individual replica results."""
+        return self._engine_control(
+            "flush_cache",
+            replica_id=replica_id,
+            role=role,
+            cache_type=cache_type,
+            scope=scope,
+        )
+
+    def start_profile(
+        self,
+        *,
+        replica_id: Optional[int] = None,
+        role: str = "all",
+        num_steps: Optional[int] = None,
+        activities: Optional[List[str]] = None,
+        output_dir: Optional[str] = None,
+    ) -> dict:
+        """Start native profiling. Supported options depend on the replica."""
+        return self._engine_control(
+            "start_profile",
+            replica_id=replica_id,
+            role=role,
+            num_steps=num_steps,
+            activities=activities,
+            output_dir=output_dir,
+        )
+
+    def stop_profile(
+        self, *, replica_id: Optional[int] = None, role: str = "all"
+    ) -> dict:
+        """Stop profiling on the selected replicas and flush their traces."""
+        return self._engine_control("stop_profile", replica_id=replica_id, role=role)
+
     def generate(
         self,
         prompt: str,

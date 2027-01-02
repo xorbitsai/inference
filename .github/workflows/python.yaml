@@ -738,6 +738,8 @@ jobs:
             xinference/tests/test_pip_config.py
           # Linux engine/P-D regressions and portable MLX mock tests.
           LINUX_TEST_PATHS: >-
+            xinference/api/tests/test_engine_controls.py
+            xinference/model/llm/tests/test_engine_controls.py
             xinference/client/tests/test_client.py::test_client_error_responses
             xinference/model/llm/tests/test_internvl_prompt.py
             xinference/model/llm/tests/test_empty_tool_calls_history.py
