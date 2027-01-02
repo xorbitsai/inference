@@ -161,8 +161,8 @@ msgid "To compare serial and concurrent replies, install KV Retrace 0.4.0 in the
 msgstr "Para comparar las respuestas a solicitudes en serie y simultáneas, instale KV Retrace 0.4.0 en el entorno de Python del servidor de la API. Las pruebas de rendimiento no lo requieren."
 
 #: user_guide/benchmarks.rst
-msgid "Start this test via REST. For each prompt and concurrency level (2 to 64 clients), the runner sends two serial requests at temperature zero. Only matching replies trigger concurrent requests. This example sends up to four requests to a live model."
-msgstr "Inicie esta prueba mediante la API REST. Para cada pregunta y nivel de concurrencia (de 2 a 64 clientes), la prueba envía primero dos solicitudes consecutivas con temperatura cero. Solo envía solicitudes simultáneas si ambas respuestas coinciden. Este ejemplo envía hasta cuatro solicitudes a un modelo en ejecución."
+msgid "In Performance Tests, select **Output consistency** or start this test via REST. For each prompt and concurrency level (2 to 64 clients), the runner sends two serial requests at temperature zero. Only matching replies trigger concurrent requests. This example sends up to four requests to a live model."
+msgstr "En Pruebas de rendimiento, seleccione Consistencia de salida o inicie esta prueba mediante la API REST. Para cada pregunta y nivel de concurrencia (de 2 a 64 clientes), la prueba envía primero dos solicitudes consecutivas con temperatura cero. Solo envía solicitudes simultáneas si ambas respuestas coinciden. Este ejemplo envía hasta cuatro solicitudes a un modelo en ejecución."
 
 #: user_guide/benchmarks.rst
 msgid "Omit ``case_ids`` to test all six prompts (``addition``, ``bicycle``, ``water``, ``zh-summary``, ``extract`` and ``sequence``). Use a model that returns visible text. KV Retrace treats ``content: null`` as a failed request."
