@@ -111,6 +111,14 @@ async def test_embedding_model_with_flag(tmp_path):
         dense = await model.create_embedding(inputs)
         assert [len(row["embedding"]) for row in dense["data"]] == [384] * count
 
+        raw = await model.create_embedding(inputs, normalize_embeddings=False)
+        for row, raw_row in zip(dense["data"], raw["data"]):
+            vector = torch.tensor(raw_row["embedding"])
+            assert vector.norm() > 2
+            torch.testing.assert_close(
+                torch.tensor(row["embedding"]), vector / vector.norm()
+            )
+
 
 def test_flag_encodes_up_to_model_max_tokens(tmp_path):
     from tokenizers import Tokenizer, models, pre_tokenizers
@@ -197,7 +205,9 @@ def test_flag_rejects_invalid_batch_size(monkeypatch, tmp_path, batch_size):
 def test_flag_splits_requests_by_batch_size(monkeypatch, tmp_path):
     model = _flag_model_with_fake_encoder(monkeypatch, tmp_path)
 
-    result = model._create_embedding(["hi", "hello", "hey"], batch_size=2)
+    result = model._create_embedding(
+        ["hi", "hello", "hey"], batch_size=2, normalize_embeddings=False
+    )
 
     assert model._model.batches == [["hello", "hey"], ["hi"]]
     assert [row["embedding"] for row in result["data"]] == [
@@ -222,13 +232,30 @@ def test_flag_invalid_batch_size_fails_only_its_caller(
     # batched method that the batch processor calls for one round.
     bad, good = model._func.batch(
         _ExtensibleWrapper.delay(["hello"], batch_size=batch_size),
-        _ExtensibleWrapper.delay(["hi", "hey"]),
+        _ExtensibleWrapper.delay(["hi", "hey"], normalize_embeddings=False),
     )
 
     assert isinstance(bad, BatchRequestError)
     assert isinstance(bad.error, InvalidModelRequestError)
     assert [row["embedding"] for row in good["data"]] == [[2.0, 1.0], [3.0, 1.0]]
     assert model._model.batches == [["hey", "hi"]]
+
+
+@pytest.mark.parametrize("option", ["normalize_embeddings", "normalize_embedding"])
+def test_flag_normalizes_each_request_as_requested(monkeypatch, tmp_path, option):
+    from xoscar.batch import _ExtensibleWrapper
+
+    model = _flag_model_with_fake_encoder(monkeypatch, tmp_path)
+
+    results = model._func.batch(
+        _ExtensibleWrapper.delay(["hey"]),
+        _ExtensibleWrapper.delay(["hey"], **{option: True}),
+        _ExtensibleWrapper.delay(["hey"], **{option: False}),
+    )
+
+    unit = pytest.approx([3 / 10**0.5, 1 / 10**0.5])
+    vectors = [result["data"][0]["embedding"] for result in results]
+    assert vectors == [unit, unit, [3.0, 1.0]]
 
 
 @pytest.mark.parametrize("dimensions", [64, 4096, 0, "384", 384.0, True])
@@ -245,8 +272,8 @@ def test_flag_rejects_unsupported_request_dimensions(monkeypatch, tmp_path, dime
     # must fail that caller instead of returning full-size vectors.
     bad, same, plain = model._func.batch(
         _ExtensibleWrapper.delay(["hello"], dimensions=dimensions),
-        _ExtensibleWrapper.delay(["hi"], dimensions=native),
-        _ExtensibleWrapper.delay(["hey"]),
+        _ExtensibleWrapper.delay(["hi"], dimensions=native, normalize_embeddings=False),
+        _ExtensibleWrapper.delay(["hey"], normalize_embeddings=False),
     )
 
     assert isinstance(bad, BatchRequestError)
