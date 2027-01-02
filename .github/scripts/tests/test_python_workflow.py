@@ -27,6 +27,9 @@ PLATFORM_STEP = next(
     step for step in JOBS["changes"]["steps"] if step.get("id") == "platform"
 )
 GPU_STEP = next(step for step in JOBS["changes"]["steps"] if step.get("id") == "gpu")
+HANDOFF_STEP = next(
+    step for step in JOBS["changes"]["steps"] if step.get("id") == "kv_handoff"
+)
 DOCS_STEP = next(step for step in JOBS["changes"]["steps"] if step.get("id") == "docs")
 INSTALL_STEP = next(
     step for step in JOBS["changes"]["steps"] if step.get("id") == "install"
@@ -705,6 +708,68 @@ class TestPythonWorkflow(unittest.TestCase):
         triggers = WORKFLOW.get("on", WORKFLOW.get(True))
         self.assertNotIn("schedule", triggers)
         self.assertIn("workflow_dispatch", triggers)
+
+    def test_kv_handoff_only_runs_after_lint_in_the_parent_workflow(self):
+        caller = JOBS["kv_handoff"]
+        self.assertEqual(caller["needs"], ["lint", "changes"])
+        self.assertEqual(
+            " ".join(caller["if"].split()),
+            "(github.event_name == 'workflow_dispatch' && inputs.kv_handoff_runner != '') || "
+            "(needs.changes.outputs.kv_handoff == 'true' && "
+            "(github.event_name == 'pull_request' || "
+            "(github.event_name == 'push' && vars.KV_HANDOFF_GPU_RUNNER != '')))",
+        )
+        self.assertEqual(
+            JOBS["changes"]["outputs"]["kv_handoff"],
+            "${{ steps.kv_handoff.outputs.kv_handoff }}",
+        )
+        self.assertEqual(
+            caller["with"]["runner"],
+            "${{ github.event_name == 'pull_request' && 'gpu-t4' || "
+            "inputs.kv_handoff_runner || vars.KV_HANDOFF_GPU_RUNNER }}",
+        )
+        self.assertIn(
+            "kv_handoff_runner", WORKFLOW[True]["workflow_dispatch"]["inputs"]
+        )
+        child = yaml.safe_load((ROOT / caller["uses"]).read_text())
+        self.assertEqual(set(child[True]), {"workflow_call"})
+        self.assertNotIn("concurrency", child)
+        self.assertEqual(child["jobs"]["handoff"]["runs-on"], "${{ inputs.runner }}")
+
+    def test_kv_handoff_path_selection(self):
+        for event in ("pull_request", "push"):
+            for path in (
+                ".github/workflows/kv-handoff-gpu.yaml",
+                "xinference/core/tests/test_model_generation_gpu.py",
+                "xinference/core/model_reload.py",
+                "xinference/model/llm/sglang/gc_lifecycle.py",
+                "xinference/model/llm/vllm/kv_handoff_engine.py",
+                "xinference/model/llm/vllm/xavier/shard_restore.py",
+                "xinference/model/llm/xavier/backends/lmcache.py",
+                "xinference/model/llm/xavier/backends/torch/snapshot.py",
+                "xinference/model/llm/xavier/tests/test_backends.py",
+            ):
+                with self.subTest(path=path, event=event):
+                    self.assertEqual(
+                        self.select(
+                            ["README.md", path], event=event, step=HANDOFF_STEP
+                        ),
+                        {"kv_handoff": "true"},
+                    )
+            unrelated = [
+                "doc/source/index.rst",
+                "xinference/core/tests/test_pd_launch.py",
+                "xinference/model/llm/vllm/kv_handoff/other.py",
+                "xinference/model/llm/xavier/tests/test_mooncake.py",
+            ]
+            self.assertEqual(
+                self.select(unrelated, event=event, step=HANDOFF_STEP),
+                {"kv_handoff": "false"},
+            )
+            self.assertEqual(
+                self.select([], event=event, diff_available=False, step=HANDOFF_STEP),
+                {"kv_handoff": "true"},
+            )
 
     def test_installer_only_runs_after_lint_in_the_parent_workflow(self):
         caller = JOBS["install_script"]

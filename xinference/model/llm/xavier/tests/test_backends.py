@@ -5,11 +5,11 @@
 import asyncio
 import threading
 import time
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 import numpy as np
 import pytest
@@ -371,9 +371,10 @@ def page_storage(page_bytes=8, remote_capacity=None):
     storage._page_bytes = page_bytes
     storage._layout_type = lambda shapes, dtypes: (shapes, dtypes)
     storage._layout = storage._layout_type([torch.Size([page_bytes])], [torch.uint8])
-    storage._key = lambda key: ("object", key)
+    storage._key = lambda key, page_bytes=None: ("object", key)
     storage._l1_owners_of = lambda reserved: dict.fromkeys(reserved, 0)
     storage._remote_lock = threading.Lock()
+    storage._remote_pins = Counter()
     storage._evicting_remote = None
     storage._remote_keys = None if remote_capacity is None else OrderedDict()
     storage._remote_capacity = remote_capacity
@@ -621,7 +622,7 @@ def test_storage_adapter_releases_every_successful_read_lock(case):
     storage = module._LMCacheStorage.__new__(module._LMCacheStorage)
     storage._closed = threading.Event()
     storage._remote_keys = None
-    storage._key = lambda key: key
+    storage._key = lambda key, page_bytes=None: key
     storage._layout = None
     storage._page_bytes = 16
     storage._alignment = 1
@@ -711,7 +712,7 @@ def test_lmcache_copy_failure_keeps_read_lock_until_other_copies_finish(monkeypa
     storage = LMCacheStorage.__new__(LMCacheStorage)
     storage._closed = threading.Event()
     storage._remote_keys = None
-    storage._key = lambda key: key
+    storage._key = lambda key, page_bytes=None: key
     storage._layout = None
     storage._page_bytes = 16
     storage._alignment = 1
@@ -1064,26 +1065,55 @@ def _require_real_lmcache():
     pytest.importorskip("lmcache")
 
 
-async def _wait_for_disk_writes(store, path, count):
+async def _clear_l1_after_disk_writes(store, path, count):
     deadline = asyncio.get_running_loop().time() + 10
+    manager = store._storage.manager
     while True:
-        status = store._storage.manager.report_status()
-        controllers = status["store_controllers"].values()
+        status = manager.report_status()
         if (
             len(list(path.rglob("*.data"))) >= count
             and all(
-                status["pending_keys_count"] == 0
-                and status["in_flight_task_count"] == 0
-                for status in controllers
+                not controller["pending_keys_count"]
+                and not controller.get("queued_keys_count", 0)
+                and not controller["in_flight_task_count"]
+                for controller in status["store_controllers"].values()
             )
             and all(
-                manager["read_locked_count"] == manager["write_locked_count"] == 0
-                for manager in status["l1_managers"].values()
+                l1["read_locked_count"] == l1["write_locked_count"] == 0
+                for l1 in status["l1_managers"].values()
             )
         ):
-            return
-        assert asyncio.get_running_loop().time() < deadline, "Disk writes did not drain"
+            # A writer can acquire a lock after the status snapshot. clear()
+            # keeps locked objects, so verify the next read must go to disk.
+            manager.clear()
+            remaining = manager.report_status()["l1_managers"].values()
+            if not any(l1["total_object_count"] for l1 in remaining):
+                return
+        assert (
+            asyncio.get_running_loop().time() < deadline
+        ), "Disk writes or L1 locks did not drain"
         await asyncio.sleep(0.05)
+
+
+@pytest.mark.asyncio
+async def test_disk_read_waits_for_locked_l1_objects(tmp_path):
+    (tmp_path / "page.data").touch()
+    manager = Mock()
+    store = SimpleNamespace(_storage=SimpleNamespace(manager=manager))
+    idle = {
+        "store_controllers": {
+            "cpu": {"pending_keys_count": 0, "in_flight_task_count": 0}
+        },
+        "l1_managers": {"cpu": {"read_locked_count": 0, "write_locked_count": 0}},
+    }
+    manager.report_status.side_effect = [
+        idle,
+        {"l1_managers": {"cpu": {"total_object_count": 1}}},
+        idle,
+        {"l1_managers": {"cpu": {"total_object_count": 0}}},
+    ]
+    await _clear_l1_after_disk_writes(store, tmp_path, 1)
+    assert manager.clear.call_args_list == [call(), call()]
 
 
 @pytest.mark.asyncio
@@ -1107,8 +1137,7 @@ async def test_lmcache_real_disk_roundtrip(tmp_path, read_mode):
     try:
         accepted, k, v = publish(store, [1, 2])
         assert accepted == [1, 2]
-        await _wait_for_disk_writes(store, tmp_path, 2)
-        store._storage.manager.clear()
+        await _clear_l1_after_disk_writes(store, tmp_path, 2)
         if read_mode == "timeout":
             store._config["read_timeout"] = 1e-9
             assert not await store.prefetch([1, 2])
@@ -1162,9 +1191,8 @@ async def test_lmcache_real_l1_pressure_keeps_disk_candidates(tmp_path):
     try:
         store.stage("KV", [1, 2], payload)
         assert store.publish([1, 2], {"KV"}) == [1, 2]
-        await _wait_for_disk_writes(store, tmp_path, 2)
+        await _clear_l1_after_disk_writes(store, tmp_path, 2)
         manager = store._storage.manager
-        manager.clear()
         held = {}
         # Keep the remaining DRAM write-locked, as during slow disk exports.
         for key in range(10, 30):
@@ -1181,8 +1209,7 @@ async def test_lmcache_real_l1_pressure_keeps_disk_candidates(tmp_path):
         assert store.ready_keys([1, 2]) == [1, 2]
         assert store.take_evicted() == []
         store._storage.finish_write(held)
-        await _wait_for_disk_writes(store, tmp_path, 2 + len(held))
-        manager.clear()
+        await _clear_l1_after_disk_writes(store, tmp_path, 2 + len(held))
         assert await store.prefetch([1, 2])
         assert store.reserve("1:retry", [1, 2])
         assert torch.equal(store.read("KV", [1, 2]), payload)
@@ -1530,7 +1557,7 @@ def test_storage_adapter_borrows_pages_within_budget(budget):
     storage = LMCacheStorage.__new__(LMCacheStorage)
     storage._closed = threading.Event()
     storage._remote_keys = None
-    storage._key = lambda key: key
+    storage._key = lambda key, page_bytes=None: key
     storage._layout = None
     storage._page_bytes = 16
     storage._alignment = 1

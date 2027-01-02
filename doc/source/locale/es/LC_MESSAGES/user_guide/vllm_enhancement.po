@@ -783,6 +783,42 @@ msgstr "Antes de reducir el número de réplicas, Xavier añade a la caché comp
 msgid "Autoscaled replicas require the filesystem L2 adapter and a shared prefix-key configuration. Use ``sha256`` or ``sha256_cbor`` and leave ``PYTHONHASHSEED`` unset on all Workers or set it to the same value on each. During retirement, the Worker renews the cache reservation. The reservation expires three minutes after the last renewal if the Worker loses access to the cache. If engine pause, copy, or resume cannot settle, the Worker recovers the source replica before it serves again."
 msgstr "El escalado automático requiere el adaptador L2 de sistema de archivos y una configuración común de claves de prefijo. Use ``sha256`` o ``sha256_cbor`` y deje ``PYTHONHASHSEED`` sin definir en todos los Workers o asígnele el mismo valor en todos ellos. Durante la retirada, el Worker renueva la reserva de caché. Si pierde el acceso a la caché, la reserva caduca tres minutos después de la última renovación. Si no se puede confirmar la pausa del motor, la copia o la reanudación, el Worker recupera la réplica de origen antes de que vuelva a atender solicitudes."
 
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid "S3, Redis, Valkey and Aerospike"
+msgstr "S3, Redis, Valkey y Aerospike"
+
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid "Choose one remote L2 backend for ordinary replicas or prefill history. In the LMCache launch example, replace the entire ``xavier_cache_backend_config`` with ``config`` below. Autoscaling still requires ``filesystem``."
+msgstr "Elija un backend L2 remoto para las réplicas normales o el historial de prefill. En el ejemplo de inicio de LMCache, sustituya todo el valor de ``xavier_cache_backend_config`` por la variable ``config`` que se define a continuación. El escalado automático sigue requiriendo ``filesystem``."
+
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid "For S3, install ``awscrt`` and ``boto3`` on the Linux storage host and use the AWS credential chain. Only allow trusted users to set ``s3_endpoint`` at launch because the storage host signs requests to that endpoint with its AWS credentials."
+msgstr "Para S3, instale ``awscrt`` y ``boto3`` en el host de almacenamiento Linux y utilice la cadena de credenciales de AWS. Permita que solo los usuarios de confianza definan ``s3_endpoint`` al iniciar el modelo, ya que el host de almacenamiento firma las solicitudes a ese destino con sus credenciales de AWS."
+
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid "Set ``s3_endpoint`` to ``s3://host[:port]`` or ``host[:port]``. Use a dotted hostname that includes the bucket name. Omit ``http://`` and ``https://``. S3 uses HTTPS by default. To use plain HTTP, set ``disable_tls=True`` in ``s3_config``."
+msgstr "Especifique ``s3_endpoint`` en el formato ``s3://host[:port]`` o ``host[:port]``. Use un nombre de host separado por puntos que incluya el nombre del bucket. Omita ``http://`` y ``https://``. S3 utiliza HTTPS de forma predeterminada. Para usar HTTP sin cifrar, establezca ``disable_tls=True`` en ``s3_config``."
+
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid "Redis uses LMCache’s native ``lmcache_redis`` extension. For clusters or TLS, use ``valkey`` with ``valkey-glide-sync>=2.3.0`` and set ``cluster_mode`` or ``tls_enable``. Aerospike requires the C client and LMCache built with ``BUILD_AEROSPIKE=1``."
+msgstr "Redis utiliza la extensión nativa ``lmcache_redis`` de LMCache. Para clústeres o TLS, utilice ``valkey`` con ``valkey-glide-sync>=2.3.0`` y configure ``cluster_mode`` o ``tls_enable``. Aerospike requiere el cliente de C y una versión de LMCache compilada con ``BUILD_AEROSPIKE=1``."
+
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid "Keep credentials out of launch parameters. For password authentication, set the matching endpoint and credentials in the storage process environment. The endpoint must match the launch settings. Valkey authentication requires LMCache 0.5.8 or later within the supported range. For Aerospike authentication, set both the username and password."
+msgstr "No incluya credenciales en los parámetros de inicio. Para la autenticación por contraseña, defina el endpoint y las credenciales correspondientes en las variables de entorno del proceso de almacenamiento. El endpoint debe coincidir con el de la configuración de inicio. La autenticación de Valkey requiere una versión compatible de LMCache a partir de la 0.5.8. Para la autenticación de Aerospike, configure tanto el nombre de usuario como la contraseña."
+
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid "``storage_bytes`` and ``cpu_bytes`` limit the pages tracked per actor. Configure quotas and expiration on the storage service. Shutdown attempts to delete only the actor’s own objects. Relaunching creates a new namespace and cannot reuse old objects."
+msgstr "``storage_bytes`` y ``cpu_bytes`` limitan el número de páginas que gestiona cada actor. Configure las cuotas y la caducidad en el servicio de almacenamiento. Al cerrarse, cada actor intenta eliminar solo sus propios objetos. Al volver a iniciar el despliegue, se crea un nuevo espacio de nombres y no se pueden reutilizar los objetos anteriores."
+
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid "At capacity, Xavier skips new pages and runs at most one asynchronous deletion at a time. Locked objects and objects whose deletion failed or remains unconfirmed still count toward the limit."
+msgstr "Al alcanzar el límite de capacidad, Xavier omite las páginas nuevas y ejecuta como máximo una eliminación asíncrona a la vez. Los objetos bloqueados y aquellos cuya eliminación haya fallado o siga sin confirmarse siguen ocupando capacidad."
+
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid "If LMCache permanently disables the S3 connection, writes continue in L1 only. Existing S3 objects no longer limit new L1 writes. At shutdown, Xavier skips S3 deletion and logs a warning with the number of retained objects."
+msgstr "Si LMCache desactiva la conexión S3 de forma permanente, las escrituras continúan solo en L1. Los objetos existentes en S3 dejan de contar para la admisión de escrituras en L1. Al cerrarse, Xavier omite la eliminación en S3 y registra una advertencia con el número de objetos conservados."
+
 #: ../../source/user_guide/vllm_enhancement.rst:340
 msgid "Ordinary TRT-LLM replicas also support ``cache_salt`` when the native ``generate_async`` method accepts it."
 msgstr "Las réplicas normales de TRT-LLM también admiten ``cache_salt`` si el método nativo ``generate_async`` acepta el parámetro."

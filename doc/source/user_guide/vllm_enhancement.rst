@@ -377,6 +377,53 @@ The storage environment needs LMCache built with ``BUILD_MOONCAKE=1`` and compat
 
 Deployment, schema and cache-salt isolation still apply. vLLM uses a distinct storage namespace per replica rank; SGLang and TRT-LLM replicas share one supervisor-owned storage actor. Other deployments' objects are not discovered, and relaunching does not recover old entries. Cache misses, unavailable reads and timeouts fall back to local prefill. Graceful shutdown drains writes and deletes only this actor's tracked namespaced objects before closing its client. If cleanup fails or the process crashes, remaining objects are subject to Mooncake's eviction policy. Cleanup never explicitly deletes other clients' keys or stops the shared service. A client contributing memory withdraws that segment on close; use ``global_segment_size=0`` with a separate storage pool to avoid this.
 
+S3, Redis, Valkey and Aerospike
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Choose one remote L2 backend for ordinary replicas or prefill history. In the LMCache launch example, replace the entire ``xavier_cache_backend_config`` with ``config`` below. Autoscaling still requires ``filesystem``.
+
+.. code-block:: python
+
+   backend = "s3"
+   connections = {
+       "s3": {
+           "s3_endpoint": "s3://my-bucket.s3.us-west-2.amazonaws.com",
+           "s3_region": "us-west-2",
+       },
+       "redis": {"host": "redis.internal", "port": 6379},
+       "valkey": {"startup_nodes": "valkey.internal:6379", "ttl_seconds": 3600},
+       "aerospike": {"hosts": "as.internal:3000", "namespace": "lmcache"},
+   }
+   config = {
+       "l2_backend": backend,
+       "cpu_bytes": 512 << 20,
+       "storage_bytes": 10 << 30,
+       f"{backend}_config": connections[backend],
+   }
+
+For S3, install ``awscrt`` and ``boto3`` on the Linux storage host and use the AWS credential chain. Only allow trusted users to set ``s3_endpoint`` at launch because the storage host signs requests to that endpoint with its AWS credentials.
+
+Set ``s3_endpoint`` to ``s3://host[:port]`` or ``host[:port]``. Use a dotted hostname that includes the bucket name. Omit ``http://`` and ``https://``. S3 uses HTTPS by default. To use plain HTTP, set ``disable_tls=True`` in ``s3_config``.
+
+Redis uses LMCache’s native ``lmcache_redis`` extension. For clusters or TLS, use ``valkey`` with ``valkey-glide-sync>=2.3.0`` and set ``cluster_mode`` or ``tls_enable``. Aerospike requires the C client and LMCache built with ``BUILD_AEROSPIKE=1``.
+
+Keep credentials out of launch parameters. For password authentication, set the matching endpoint and credentials in the storage process environment. The endpoint must match the launch settings. Valkey authentication requires LMCache 0.5.8 or later within the supported range. For Aerospike authentication, set both the username and password.
+
+.. code-block:: text
+
+   redis      LMCACHE_RESP_HOST, LMCACHE_RESP_PORT
+              LMCACHE_RESP_USERNAME, LMCACHE_RESP_PASSWORD
+   valkey     LMCACHE_VALKEY_STARTUP_NODES
+              LMCACHE_VALKEY_USERNAME, LMCACHE_VALKEY_PASSWORD
+   aerospike  LMCACHE_AEROSPIKE_HOSTS
+              LMCACHE_AEROSPIKE_USERNAME, LMCACHE_AEROSPIKE_PASSWORD
+
+``storage_bytes`` and ``cpu_bytes`` limit the pages tracked per actor. Configure quotas and expiration on the storage service. Shutdown attempts to delete only the actor’s own objects. Relaunching creates a new namespace and cannot reuse old objects.
+
+At capacity, Xavier skips new pages and runs at most one asynchronous deletion at a time. Locked objects and objects whose deletion failed or remains unconfirmed still count toward the limit.
+
+If LMCache permanently disables the S3 connection, writes continue in L1 only. Existing S3 objects no longer limit new L1 writes. At shutdown, Xavier skips S3 deletion and logs a warning with the number of retained objects.
+
 .. _xavier-cache-isolation:
 
 Request-scoped cache isolation
