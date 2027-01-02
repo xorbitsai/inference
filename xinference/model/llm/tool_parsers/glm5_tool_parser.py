@@ -77,8 +77,11 @@ class Glm5ToolParser(ToolParser):
                     is not None
                 ):
                     closed_end = match.start()
-        if final and not output_truncated_var.get():
-            return closed_end if closed_end != -1 else first_end
+        if final:
+            if closed_end != -1:
+                return closed_end
+            if not output_truncated_var.get():
+                return first_end
         return -1
 
     def _find_value_end(self, text: str, start: int) -> int:

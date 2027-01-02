@@ -303,3 +303,38 @@ def test_glm5_literal_arg_value_end_without_schema():
     assert TOOL_PARSERS["glm5"]().extract_tool_calls(text) == [
         (None, "write_file", arguments)
     ]
+
+
+@pytest.mark.parametrize("size", [1, 7, 1000])
+def test_glm5_complete_call_with_literal_opener_survives_length_truncation(size):
+    from ..abstract_tool_parser import output_truncated_var
+
+    arguments = {"content": 'START = "<arg_value>"', "path": "a.md"}
+    text = _glm(arguments) + " More"
+
+    content, calls = _stream("glm5", text, size, finish_reason="length")
+    assert content == " More"
+    assert [json.loads(call) for call in calls] == [arguments]
+
+    token = output_truncated_var.set(True)
+    try:
+        assert TOOL_PARSERS["glm5"]().extract_tool_calls(text) == [
+            (None, "write_file", arguments),
+            (" More", None, None),
+        ]
+    finally:
+        output_truncated_var.reset(token)
+
+
+def test_glm5_unterminated_value_still_held_on_length_truncation():
+    from ..abstract_tool_parser import output_truncated_var
+
+    text = (
+        "<tool_call>write_file<arg_key>path</arg_key><arg_value>a.md</arg_value>"
+        "<arg_key>content</arg_key><arg_value>Use </tool_call> he"
+    )
+    token = output_truncated_var.set(True)
+    try:
+        assert TOOL_PARSERS["glm5"]().extract_tool_calls(text) == [(text, None, None)]
+    finally:
+        output_truncated_var.reset(token)
