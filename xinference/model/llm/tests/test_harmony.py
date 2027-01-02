@@ -1429,3 +1429,52 @@ async def test_non_streaming_ignores_framed_final_only_reasoning():
     message = results[0]["choices"][0]["message"]
     assert message["content"] == "ok"
     assert message["reasoning_content"] == ""
+
+
+@pytest.mark.parametrize(
+    "first, rest, expected_analysis, expected_final",
+    [
+        (
+            "analysisCheck the list ",
+            '[1,2] first.assistantfinal{"ok":true}',
+            "Check the list [1,2] first.",
+            '{"ok":true}',
+        ),
+        (
+            "analysisCheck the map ",
+            '{"a":1} first.assistantfinal{"ok":true}',
+            'Check the map {"a":1} first.',
+            '{"ok":true}',
+        ),
+    ],
+)
+def test_structured_analysis_prose_then_bracket_keeps_final_json(
+    first, rest, expected_analysis, expected_final
+):
+    expected = (expected_analysis, expected_final)
+    text = first + rest
+
+    # Single chunk.
+    assert _parse_in_chunks(text, None, structured_output=True) == expected
+
+    # Split right before '[' or '{'.
+    parser = HarmonyStreamParser(structured_output=True)
+    segments = parser.feed(first) + parser.feed(rest) + parser.flush()
+    assert (
+        "".join(s["content"] for s in segments if s["channel"] == "analysis"),
+        "".join(s["content"] for s in segments if s["channel"] == "final"),
+    ) == expected
+
+    # Split at every boundary within `rest`, including inside `assistantfinal`.
+    for cut in range(1, len(rest)):
+        parser = HarmonyStreamParser(structured_output=True)
+        segments = (
+            parser.feed(first)
+            + parser.feed(rest[:cut])
+            + parser.feed(rest[cut:])
+            + parser.flush()
+        )
+        assert (
+            "".join(s["content"] for s in segments if s["channel"] == "analysis"),
+            "".join(s["content"] for s in segments if s["channel"] == "final"),
+        ) == expected, f"cut={cut}"

@@ -85,6 +85,7 @@ class HarmonyStreamParser:
         # ``analysis`` / ``assistantfinal`` transitions.
         self._final_channel_is_raw = False
         self._analysis_channel_is_raw = False
+        self._analysis_emitted_content = False
         self._saw_framing = False
         # Buffer for accumulating text when looking for 'assistantfinal' marker
         self.buffer = ""
@@ -181,12 +182,14 @@ class HarmonyStreamParser:
         stripped = self.buffer.lstrip()
         if not stripped:
             return []
-        if stripped[0] in "[{":
+        if not self._analysis_emitted_content and stripped[0] in "[{":
             positions = self._buffer_positions[len(self.buffer) - len(stripped) :]
             self.current_channel = "final"
+            self._analysis_emitted_content = False
             self._clear_buffer()
             return [self._segment("final", stripped, positions)]
         content = self.buffer
+        self._analysis_emitted_content = True
         self._clear_buffer()
         return [{"channel": "analysis", "content": content}]
 
@@ -201,6 +204,7 @@ class HarmonyStreamParser:
         self.current_channel = channel
         self._analysis_channel_is_raw = channel == "analysis"
         self._final_channel_is_raw = channel == "final"
+        self._analysis_emitted_content = False
         self._saw_framing = True
         return segments
 
@@ -217,7 +221,7 @@ class HarmonyStreamParser:
                 segments.append({"channel": "analysis", "content": self.buffer})
                 self._clear_buffer()
                 return segments
-            if self.structured_output:
+            if self.structured_output and not self._analysis_emitted_content:
                 stripped = self.buffer.lstrip()
                 if stripped and stripped[0] in "[{":
                     return self._consume_structured_analysis()
@@ -233,6 +237,7 @@ class HarmonyStreamParser:
                 self.current_channel = "final"
                 self._final_channel_is_raw = False
                 self._analysis_channel_is_raw = False
+                self._analysis_emitted_content = False
                 self._clear_buffer()
                 if after:
                     segments.extend(self._handle_text(after, after_positions))
@@ -245,6 +250,8 @@ class HarmonyStreamParser:
             if self.structured_output:
                 return self._consume_structured_analysis()
             if self.buffer:
+                if self.buffer.strip():
+                    self._analysis_emitted_content = True
                 segments.append({"channel": "analysis", "content": self.buffer})
                 self._clear_buffer()
             return segments
@@ -271,6 +278,7 @@ class HarmonyStreamParser:
                 self.current_channel = channel
                 self._analysis_channel_is_raw = False
                 self._final_channel_is_raw = False
+                self._analysis_emitted_content = False
                 self._saw_framing = True
                 self._clear_buffer()
                 if rest:
