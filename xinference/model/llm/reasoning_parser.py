@@ -807,10 +807,14 @@ class KimiK3ReasoningParser(ReasoningParser):
             text = text.split(cls.RESPONSE_OPEN, 1)[1]
         elif cls.RESPONSE_OPEN.startswith(text):
             return ""
-        text = text.replace(cls.RESPONSE_CLOSE, "")
-        text = text.replace(cls.MESSAGE_CLOSE, "")
-        return cls._hold_partial_marker(
-            text,
+        # Text before a closing marker is complete, even if it ends with "<".
+        end = max(
+            text.rfind(marker) + len(marker) if marker in text else 0
+            for marker in (cls.RESPONSE_CLOSE, cls.MESSAGE_CLOSE)
+        )
+        complete = text[:end].replace(cls.RESPONSE_CLOSE, "")
+        return complete.replace(cls.MESSAGE_CLOSE, "") + cls._hold_partial_marker(
+            text[end:],
             (cls.RESPONSE_OPEN, cls.RESPONSE_CLOSE, cls.MESSAGE_CLOSE),
         )
 
