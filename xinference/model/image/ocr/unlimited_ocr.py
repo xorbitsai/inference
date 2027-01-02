@@ -280,7 +280,7 @@ class UnlimitedOCRModel(OCRModel):
         if self._model is None or self._tokenizer is None:
             raise RuntimeError("Model not loaded. Please call load() first.")
 
-        if image.mode in ["RGBA", "CMYK"]:
+        if image.mode != "RGB":
             image = image.convert("RGB")
 
         model_config = UnlimitedOCRModelSize.from_string(model_size)
@@ -370,7 +370,7 @@ class UnlimitedOCRModel(OCRModel):
         is_temp_dir = False
         try:
             for img in images:
-                if img.mode in ["RGBA", "CMYK"]:
+                if img.mode != "RGB":
                     img = img.convert("RGB")
                 with tempfile.NamedTemporaryFile(suffix=".jpg", delete=False) as f:
                     img.save(f.name, "JPEG")
