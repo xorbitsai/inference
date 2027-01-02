@@ -806,10 +806,9 @@ class DiffusersVideoModel:
             pipeline = move_model_to_available_device(pipeline)
         elif not kwargs.get("device_map"):
             logger.debug("Loading model to available device")
-            if gpu_count() > 1:
-                kwargs["device_map"] = "balanced"
-            else:
-                pipeline = move_model_to_available_device(self._model)
+            if (device_count := gpu_count()) > 1:
+                logger.warning("Only one of the %d visible GPUs is used", device_count)
+            pipeline = move_model_to_available_device(self._model)
         # Recommended if your computer has < 64 GB of RAM
         pipeline.enable_attention_slicing()
 
