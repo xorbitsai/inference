@@ -155,6 +155,57 @@ def test_missing_or_expired_hints_preserve_engine_eviction_order():
     assert pool.free_block_queue == before
 
 
+@pytest.mark.parametrize(
+    "arrival,expected",
+    [(0.9, "early"), (1, "within"), (3, "within"), (3.1, "late"), (300, None)],
+)
+def test_resume_uses_original_wait_once(monkeypatch, arrival, expected):
+    from unittest.mock import Mock
+
+    from ..... import inference_diagnostics
+
+    record = Mock()
+    monkeypatch.setattr(inference_diagnostics, "ENABLED", True)
+    monkeypatch.setattr(inference_diagnostics, "record", record)
+    now = 0.0
+    registry = CacheSessionRegistry(clock=lambda: now)
+    wait = dict(
+        id="private",
+        revision=1,
+        phase="waiting",
+        expected_wait_ms=2000,
+        wait_window_ms=[1000, 3000],
+    )
+    chat = dict(id="private", revision=2, phase="active", diagnostic_id="b" * 32)
+    assert registry.update(wait)
+    assert not registry.update(dict(chat, revision=1))
+    now = arrival
+    assert registry.update(chat)
+    assert registry.update(chat)
+    assert registry.update(dict(wait, revision=3))
+    assert registry.update(
+        dict(chat, revision=5)
+    )  # A missing revision breaks attribution.
+    if expected:
+        record.assert_called_once_with(
+            "cache_resume", inference_id="b" * 32, window=expected
+        )
+    else:
+        record.assert_not_called()
+
+
+def test_private_resume_result_does_not_depend_on_logging(monkeypatch):
+    from ..... import inference_diagnostics
+
+    monkeypatch.setattr(inference_diagnostics, "ENABLED", False)
+    registry = CacheSessionRegistry()
+    assert registry.update(dict(id="a", phase="waiting", revision=1)) is True
+    chat = dict(id="a", phase="active", revision=2, report_resume=True)
+    assert registry.update(chat) == "untimed"
+    assert registry.update(chat) is True
+    assert registry.update(dict(chat, revision=1)) is False
+
+
 def test_late_waiting_cannot_override_resume_or_finish():
     registry = CacheSessionRegistry()
     assert registry.update({"id": "a", "revision": 2, "phase": "active"})

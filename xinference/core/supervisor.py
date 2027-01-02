@@ -13076,7 +13076,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
 
         return await dispatch(self, model_uid, operation, options)
 
-    async def update_cache_session(self, model_uid: str, session: dict) -> bool:
+    async def update_cache_session(self, model_uid: str, session: dict) -> bool | str:
         if not await self._supports_agent_cache_lifecycle(model_uid):
             raise ValueError("This model does not support agent cache lifecycle hints")
         targets = [
@@ -13087,9 +13087,22 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             )
             if model_uid in mapping
         ]
+        # Only one registry emits the resume observation for this chat.
+        secondary = session
+        if len(targets) > 1 and (
+            "diagnostic_id" in session or session.get("report_resume")
+        ):
+            secondary = session.copy()
+            secondary.pop("diagnostic_id", None)
+            secondary.pop("report_resume", None)
         results = await asyncio.gather(
-            *(target.update_cache_session(session) for target in targets)
+            *(
+                target.update_cache_session(session if i == 0 else secondary)
+                for i, target in enumerate(targets)
+            )
         )
+        if session.get("report_resume") and results and isinstance(results[0], str):
+            return results[0]
         return any(results)
 
     async def _supports_thinking_budget(self, model_uid: str) -> bool:

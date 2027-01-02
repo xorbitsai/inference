@@ -255,6 +255,14 @@ async def test_chat_scopes_metadata_and_continues_when_hints_are_unavailable(
     response = await api.create_chat_completion(request)
     assert response.status_code == 200
     assert response.body == b"{}"
+    update = supervisor.update_cache_session.await_args.args[1]
+    diagnostics = chat_handler.inference_diagnostics
+    if diagnostics.ENABLED:
+        assert update["diagnostic_id"] == diagnostics.chat_inference_id(
+            model.chat.call_args.kwargs["request_id"]
+        )
+    else:
+        assert "diagnostic_id" not in update
     config = model.chat.call_args.args[1]
     raw = model.chat.call_args.kwargs["raw_params"]
     assert "cache_session" not in config and "cache_session" not in raw
@@ -270,5 +278,111 @@ async def test_chat_scopes_metadata_and_continues_when_hints_are_unavailable(
         assert isinstance(config[CACHE_SESSION_ARG], CacheSessionTag)
         assert config[CACHE_SESSION_ARG].id != "agent"
         assert config[CACHE_SESSION_ARG] == raw[CACHE_SESSION_ARG]
+        assert "diagnostic_id" not in config[CACHE_SESSION_ARG].to_dict()
     else:
         assert CACHE_SESSION_ARG not in config and CACHE_SESSION_ARG not in raw
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [True, False])
+async def test_resume_otel_counts_final_usage_once_without_changing_reply(
+    monkeypatch, stream
+):
+    from ...core import agent_telemetry
+
+    metrics = {}
+    monkeypatch.setattr(
+        agent_telemetry, "_counter", lambda name: metrics.setdefault(name, Mock())
+    )
+    monkeypatch.setattr(chat_handler, "is_otel_initialized", lambda: True)
+    monkeypatch.setattr(chat_handler.inference_diagnostics, "ENABLED", False)
+    monkeypatch.setattr(restful_api, "XINFERENCE_TOKEN_ROUTER_ENABLED", False)
+    api = _new_api()
+    update = AsyncMock(return_value="late")
+    api._get_supervisor_ref = AsyncMock(
+        return_value=SimpleNamespace(
+            update_cache_session=update,
+            describe_model=AsyncMock(
+                return_value={"model_family": "test", "model_engine": "SGLang"}
+            ),
+        )
+    )
+
+    def payload(n):
+        return json.dumps(
+            {
+                "usage": {
+                    "prompt_tokens": 100,
+                    "prompt_tokens_details": {"cached_tokens": n},
+                }
+            }
+        ).encode()
+
+    async def chunks():
+        for n in (10, 25, 25):
+            yield b"data: " + payload(n) + b"\r\n\r\n"
+
+    model = SimpleNamespace(
+        uid=b"model-rep0",
+        is_vllm_backend=AsyncMock(return_value=False),
+        is_transformers_batching_enabled=AsyncMock(return_value=False),
+        chat=AsyncMock(return_value=chunks() if stream else payload(25)),
+    )
+    monkeypatch.setattr(restful_api, "require_model", AsyncMock(return_value=model))
+    request = _Request(
+        {
+            "model": "model",
+            "messages": [{"role": "user", "content": "private"}],
+            "cache_session": {"id": "private", "revision": 2},
+            "stream": stream,
+        }
+    )
+    request.receive = asyncio.Event().wait
+    response = await api.create_chat_completion(request)
+    if stream:
+        received = [item async for item in response.body_iterator]
+        assert received[:-1] == [item async for item in chunks()]
+    else:
+        assert response.body == payload(25)
+    internal = update.await_args.args[1]
+    assert internal["report_resume"] is True and "diagnostic_id" not in internal
+    for key, n in (
+        ("resumes", 1),
+        ("measured_resumes", 1),
+        ("input_tokens", 100),
+        ("cached_tokens", 25),
+    ):
+        metrics[key].add.assert_called_once_with(n, {"window": "late"})
+
+
+def test_resume_otel_rejects_unknown_usage_and_tolerates_export_errors(monkeypatch):
+    from ...core import agent_telemetry
+
+    metrics = {}
+    monkeypatch.setattr(
+        agent_telemetry, "_counter", lambda name: metrics.setdefault(name, Mock())
+    )
+    sample = agent_telemetry.CacheResume("within")
+    for value in (None, -1, True, 11):
+        sample.observe(
+            {
+                "usage": {
+                    "prompt_tokens": 10,
+                    "prompt_tokens_details": {"cached_tokens": value},
+                }
+            }
+        )
+    sample.observe(b'data: {"usage":invalid}')
+    sample.finish()
+    assert set(metrics) == {"resumes"}
+    sample.observe(
+        {"usage": {"prompt_tokens": 10, "prompt_tokens_details": {"cached_tokens": 0}}}
+    )
+    sample.finish()
+    metrics["cached_tokens"].add.assert_called_once_with(0, {"window": "within"})
+    monkeypatch.setattr(agent_telemetry, "_counter", Mock(side_effect=RuntimeError))
+    sample = agent_telemetry.CacheResume("late")
+    sample.observe(
+        {"usage": {"prompt_tokens": 10, "prompt_tokens_details": {"cached_tokens": 1}}}
+    )
+    sample.finish()

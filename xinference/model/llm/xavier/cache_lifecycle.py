@@ -121,7 +121,10 @@ class CacheSessionRegistry:
         if not sessions:
             del self.scopes[scope]
 
-    def update(self, session: dict) -> bool:
+    def update(self, session: dict) -> bool | str:
+        # A chat may ask for a private observation in the existing reply.
+        # Control updates, bindings and older callers still receive a bool.
+        accepted: bool | str = True
         now = self.clock()
         while self.states and next(iter(self.states.values()))[2] <= now:
             self._remove(next(iter(self.states)))
@@ -138,6 +141,29 @@ class CacheSessionRegistry:
                 and phase != previous[1]
             ):
                 return False
+            if (
+                phase == "active"
+                and previous[1] == "waiting"
+                and revision == previous[0] + 1
+                and ("diagnostic_id" in session or session.get("report_resume"))
+            ):
+                from .... import inference_diagnostics
+
+                bounds = self.wait_windows.get(session_id)
+                arrival = "untimed"
+                if bounds is not None:
+                    start, end = bounds
+                    arrival = (
+                        "early" if now < start else "late" if now > end else "within"
+                    )
+                if session.get("report_resume"):
+                    accepted = arrival
+                if inference_diagnostics.ENABLED and "diagnostic_id" in session:
+                    inference_diagnostics.record(
+                        "cache_resume",
+                        inference_id=session["diagnostic_id"],
+                        window=arrival,
+                    )
         # A retry or heartbeat extends the TTL, never the estimated return.
         if previous is None or revision > previous[0]:
             if phase == "waiting" and session.get("expected_wait_ms") is not None:
@@ -164,7 +190,7 @@ class CacheSessionRegistry:
             self._remove(next(iter(sessions)))
         if len(self.states) > self.capacity:
             self._remove(next(iter(self.states)))
-        return True
+        return accepted
 
     def get(
         self, session_ids: Iterable[str], *, for_retention: bool = False

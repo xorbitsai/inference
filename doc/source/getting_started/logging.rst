@@ -149,6 +149,40 @@ generated tokens. For split serving use ``pd_prefill`` for cache hits because
 ``pd_role=decode`` can include transferred tokens. Missing values are unknown.
 Zero is a measurement.
 
+Agent cache outcomes
+--------------------
+
+Use the hashed chat ``inference_id`` to join a ``cache_resume`` record to
+the engine's usage. A chat must advance an unexpired waiting session by
+exactly one revision. The ``window`` field compares chat arrival with the
+wait window (``early``, ``within``, ``late`` or ``untimed``). A separate active
+update can break this link. Reused tokens include ordinary prefix hits.
+
+Each ``cache_warmup`` record is a cumulative LMCache snapshot. Keep the
+highest ``sequence`` per ``actor_id`` before summing across actors. These
+shared pages cannot be assigned to a single chat. ``attempts`` includes
+``errors`` and excludes ``skipped`` batches. ``requested_pages``, ``read_pages``,
+``read_bytes`` and ``read_us`` measure background work. ``reread_pages``
+counts a later demand read of the same page publication within 300 seconds,
+once per latest warmup. Each actor tracks up to 4096 pages. Probes and
+reads already in flight do not count. A reread may still require disk I/O.
+
+With ``xinference[otel]``, set ``XINFERENCE_ENABLE_OTEL=true`` and configure
+``XINFERENCE_OTLP_BASE_ENDPOINT`` on the API and Xavier service processes.
+Cache metrics remain available with local diagnostics disabled.
+
+* ``xinference.agent.cache.resumes`` counts confirmed transitions by
+  ``window``. The same prefix and label apply to ``measured_resumes``,
+  ``input_tokens`` and ``cached_tokens``. Only replies with valid usage
+  contribute to these three counters. Check measurement coverage before
+  dividing cached tokens by input tokens. The HTTP span records
+  ``xinference.cache.window`` and, when available, ``xinference.cache.input_tokens``
+  and ``xinference.cache.cached_tokens``.
+* ``xinference.agent.cache.warmup.*`` exports increments of the eight
+  work counters above. Compare the increases in ``reread_pages`` and
+  ``read_pages`` over the same interval. An initial read records zero
+  rereads. Later demand may refer to warmups before the interval.
+
 Model request body logging
 ##########################
 
