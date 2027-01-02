@@ -164,7 +164,12 @@ class RerankModel:
         self._last_gc_time: Optional[float] = None
         self._kwargs = kwargs
         if model_family.type == "unknown":
-            model_family.type = self._auto_detect_type(model_path)
+            # A GGUF model comes without the tokenizer files that tell the type.
+            model_family.type = (
+                "normal"
+                if self._model_spec.model_format == "ggufv2"
+                else self._auto_detect_type(model_path)
+            )
 
     def _clean_cache_if_needed(self) -> None:
         # Count inference groups, rather than requests split from their results.
