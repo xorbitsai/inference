@@ -5573,7 +5573,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 rank0_address, _port = await worker_ref.launch_rank0_model(
                     _replica_model_uid, xavier_config
                 )
-                store_address = rank0_address.split(":")[0]
+                store_address = self._get_worker_host(rank0_address)
                 store_port = _port
 
                 self._replica_model_uid_to_worker[_replica_model_uid] = worker_ref

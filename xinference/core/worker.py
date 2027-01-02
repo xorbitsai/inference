@@ -11734,11 +11734,12 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         self, rep_model_uid: str, xavier_config: Dict[str, Any]
     ) -> Tuple[str, int]:
         from ..model.llm.vllm.xavier.collective_manager import Rank0ModelActor
+        from ..model.llm.xavier.transport import get_transport_host
 
         subpool_address = await self._append_sub_pool_protected(model_uid=rep_model_uid)
         await self._ensure_subpool_monitor()
 
-        store_address = subpool_address.split(":")[0]
+        store_address = get_transport_host(subpool_address)
         # Note that `store_port` needs to be generated on the worker,
         # as the TCP store is on rank 0, not on the supervisor.
         store_port = xo.utils.get_next_port()

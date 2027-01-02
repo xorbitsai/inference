@@ -715,6 +715,17 @@ async def test_pd_launch_routes_and_terminates(launch_runtime):
 
 
 @pytest.mark.asyncio
+async def test_pd_launch_keeps_ipv6_store_address(launch_runtime):
+    supervisor, workers, _, _ = launch_runtime
+    workers[0].launch_rank0_model.return_value = ("[fd00::1]:4321", 9876)
+    await supervisor.launch_builtin_model(**launch_kwargs())
+    for worker in workers:
+        config = worker.launch_builtin_model.call_args.kwargs["xavier_config"]
+        assert config["store_address"] == "fd00::1"
+        assert config["store_port"] == 9876
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("stage", ["load", "transfer", "register"])
 async def test_failed_launch_rolls_back(launch_runtime, stage):
     supervisor, workers, actors, destroy = launch_runtime
