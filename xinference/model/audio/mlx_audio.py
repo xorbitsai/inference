@@ -22,8 +22,8 @@ from io import BytesIO
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Union
 
 from ...core.exceptions import InvalidModelRequestError
-from ...utils import dependency_import_guard, make_hashable
-from .batch import AudioRequestBatcher
+from ...utils import dependency_import_guard
+from .batch import AudioRequestBatcher, typed_batch_key
 from .utils import MLXModelThreadMixin, encode_soundfile_audio
 
 if TYPE_CHECKING:
@@ -654,7 +654,7 @@ class MLXAudioTTSModel(MLXModelThreadMixin):
         # reference; voices and instructions can vary between rows.
         kwargs = dict(request["kwargs"])
         kwargs.pop("instruct", None)
-        return make_hashable(kwargs)
+        return typed_batch_key(kwargs)
 
     async def async_speech(
         self,

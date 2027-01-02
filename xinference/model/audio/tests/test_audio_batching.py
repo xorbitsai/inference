@@ -26,7 +26,7 @@ from unittest.mock import AsyncMock
 import numpy as np
 import pytest
 
-from ..batch import AudioRequestBatcher
+from ..batch import AudioRequestBatcher, typed_batch_key
 from ..mlx_audio import MLXAudioTTSModel
 from ..qwen3_tts import Qwen3TTSModel
 from ..whisper import WhisperModel
@@ -832,5 +832,127 @@ async def test_audio_batcher_survives_model_serialization(factory):
         )
         assert all(output.startswith(b"RIFF") for output in outputs)
         assert len(model._model.calls) == 1
+    finally:
+        await _shutdown(model)
+
+
+def test_typed_batch_key_preserves_types_and_handles_nested_containers():
+    assert typed_batch_key(1) != typed_batch_key(True)
+    assert typed_batch_key(1) != typed_batch_key(1.0)
+    assert typed_batch_key(True) != typed_batch_key(1.0)
+    assert typed_batch_key(0) != typed_batch_key(False)
+
+    assert typed_batch_key([1, 2]) != typed_batch_key((1, 2))
+    assert typed_batch_key({1, 2}) != typed_batch_key(frozenset({1, 2}))
+    assert typed_batch_key({1, 2}) == typed_batch_key({2, 1})
+    assert typed_batch_key(frozenset({1})) != typed_batch_key(frozenset({True}))
+
+    # Mixed-type dict keys are order-independent and keep key types distinct.
+    assert typed_batch_key({1: "a", "1": "b"}) == typed_batch_key({"1": "b", 1: "a"})
+    assert typed_batch_key({1: "a"}) != typed_batch_key({True: "a"})
+
+    # Nested containers preserve types recursively.
+    assert typed_batch_key({"a": [1, {"b": {2, 3}}]}) == typed_batch_key(
+        {"a": [1, {"b": {3, 2}}]}
+    )
+    assert typed_batch_key({"a": [1, {"b": {2, 3}}]}) != typed_batch_key(
+        {"a": [True, {"b": {2, 3}}]}
+    )
+    assert typed_batch_key({"a": [1, {"b": {2, 3}}]}) != typed_batch_key(
+        {"a": (1, {"b": {2, 3}})}
+    )
+
+    with pytest.raises(TypeError):
+        typed_batch_key({"extra": bytearray(b"x")})
+    with pytest.raises(TypeError):
+        typed_batch_key([bytearray(b"x")])
+
+
+@pytest.mark.asyncio
+async def test_qwen_tts_separates_equal_options_of_different_types():
+    model = _qwen("Qwen3-TTS-VoiceDesign", request_batch_size=8)
+    try:
+        await asyncio.gather(
+            model.async_speech("1", "Vivian", response_format="wav", top_k=1),
+            model.async_speech("2", "Ryan", response_format="wav", top_k=True),
+            model.async_speech("3", "Ryan", response_format="wav", top_k=1.0),
+            model.async_speech("4", "Vivian", response_format="wav", top_k=1),
+            model.async_speech("5", "Vivian", response_format="wav", stop=[1, 2]),
+            model.async_speech("6", "Ryan", response_format="wav", stop=(1, 2)),
+        )
+        assert [call["text"] for call in model._model.calls] == [
+            ["1", "4"],
+            "2",
+            "3",
+            "5",
+            "6",
+        ]
+        assert [
+            (type(call["top_k"]), call["top_k"]) for call in model._model.calls[:3]
+        ] == [
+            (int, 1),
+            (bool, True),
+            (float, 1.0),
+        ]
+        assert [
+            (type(call["stop"]), call["stop"]) for call in model._model.calls[3:]
+        ] == [
+            (list, [1, 2]),
+            (tuple, (1, 2)),
+        ]
+    finally:
+        await _shutdown(model)
+
+
+@pytest.mark.asyncio
+async def test_mlx_audio_separates_equal_options_of_different_types():
+    model = _mlx(request_batch_size=8)
+    try:
+        await asyncio.gather(
+            model.async_speech("first", "Vivian", response_format="wav", top_k=1),
+            model.async_speech("second", "Ryan", response_format="wav", top_k=True),
+            model.async_speech("third", "Ryan", response_format="wav", top_k=1),
+            model.async_speech("fourth", "Vivian", response_format="wav", stop=[1, 2]),
+            model.async_speech("fifth", "Ryan", response_format="wav", stop=(1, 2)),
+        )
+        assert [call[0] for call in model._model.calls] == [
+            ["first", "third"],
+            ["second"],
+            ["fourth"],
+            ["fifth"],
+        ]
+        assert [
+            (type(call[1]["top_k"]), call[1]["top_k"])
+            for call in model._model.calls[:2]
+        ] == [(int, 1), (bool, True)]
+        assert [
+            (type(call[1]["stop"]), call[1]["stop"]) for call in model._model.calls[2:]
+        ] == [(list, [1, 2]), (tuple, (1, 2))]
+    finally:
+        await _shutdown(model)
+
+
+@pytest.mark.asyncio
+async def test_whisper_separates_equal_options_of_different_types():
+    model = _whisper(request_batch_size=8)
+    try:
+        await asyncio.gather(
+            model.async_transcriptions(b"a", language="en", temperature=1),
+            model.async_transcriptions(b"b", language="en", temperature=True),
+            model.async_transcriptions(b"c", language="en", temperature=1.0),
+            model.async_transcriptions(b"d", language="en", temperature=1),
+        )
+        assert [call[0] for call in model._model.calls] == [
+            [b"a", b"d"],
+            b"b",
+            b"c",
+        ]
+        assert [
+            (
+                type(call[1]["generate_kwargs"]["temperature"]),
+                call[1]["generate_kwargs"]["temperature"],
+            )
+            for call in model._model.calls
+        ] == [(int, 1), (bool, True), (float, 1.0)]
     finally:
         await _shutdown(model)

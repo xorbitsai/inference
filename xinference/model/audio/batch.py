@@ -21,6 +21,26 @@ from xoscar import extensible
 from ..batch import BatchMixin
 
 
+def typed_batch_key(obj: Any) -> Hashable:
+    """Convert request options into a hashable key that preserves types."""
+    if isinstance(obj, (tuple, list)):
+        return (type(obj), tuple(typed_batch_key(item) for item in obj))
+    if isinstance(obj, dict):
+        return (
+            type(obj),
+            frozenset(
+                (typed_batch_key(key), typed_batch_key(value))
+                for key, value in obj.items()
+            ),
+        )
+    if isinstance(obj, (set, frozenset)):
+        return (type(obj), frozenset(typed_batch_key(item) for item in obj))
+    if not isinstance(obj, Hashable):
+        raise TypeError(f"unhashable type: {type(obj).__name__!r}")
+    hash(obj)
+    return (type(obj), obj)
+
+
 class AudioRequestBatcher(BatchMixin):
     """Collect requests while running one native audio batch at a time."""
 

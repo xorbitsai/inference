@@ -316,3 +316,107 @@ async def test_qwen3_asr_does_not_retry_cuda_oom():
     model._model.transcribe.assert_called_once()
     assert len(model._model.transcribe.call_args.kwargs["audio"]) == 8
     assert all(isinstance(error, OutOfMemoryError) for error in results)
+
+
+@pytest.mark.asyncio
+async def test_qwen3_asr_separates_equal_options_of_different_types():
+    model = _new_model(batch_size=8)
+    try:
+        results = await asyncio.gather(
+            model.transcriptions(b"a", beam_size=1),
+            model.transcriptions(b"b", beam_size=True),
+            model.transcriptions(b"c", max_new_tokens=1),
+            model.transcriptions(b"d", max_new_tokens=1.0),
+            model.transcriptions(b"e", beam_size=1),
+            model.transcriptions(b"f", stop=[1, 2]),
+            model.transcriptions(b"g", stop=(1, 2)),
+        )
+    finally:
+        await _shutdown_batch_processor(model)
+
+    assert [r["text"] for r in results] == ["a", "b", "c", "d", "e", "f", "g"]
+    assert [call["payloads"] for call in model._model.calls] == [
+        ["a", "e"],
+        ["b"],
+        ["c"],
+        ["d"],
+        ["f"],
+        ["g"],
+    ]
+    assert [
+        (type(call["kwargs"]["beam_size"]), call["kwargs"]["beam_size"])
+        for call in model._model.calls[:2]
+    ] == [(int, 1), (bool, True)]
+    assert [
+        (type(call["kwargs"]["max_new_tokens"]), call["kwargs"]["max_new_tokens"])
+        for call in model._model.calls[2:4]
+    ] == [(int, 1), (float, 1.0)]
+    assert [
+        (type(call["kwargs"]["stop"]), call["kwargs"]["stop"])
+        for call in model._model.calls[4:]
+    ] == [(list, [1, 2]), (tuple, (1, 2))]
+
+
+@pytest.mark.asyncio
+async def test_qwen3_asr_isolates_unhashable_kwargs_from_healthy_peers():
+    model = _new_model(batch_size=4)
+    try:
+        results = await asyncio.gather(
+            model.transcriptions(b"good"),
+            model.transcriptions(b"bad", extra=bytearray(b"x")),
+            return_exceptions=True,
+        )
+        after = await model.transcriptions(b"after")
+    finally:
+        await _shutdown_batch_processor(model)
+
+    assert results[0] == {"text": "good"}
+    assert isinstance(results[1], TypeError)
+    assert after == {"text": "after"}
+
+
+@pytest.mark.asyncio
+async def test_qwen3_asr_isolates_malformed_bindings_and_keeps_first_kwargs():
+    from ...batch import BatchRequestError
+
+    class _TaggedInt(int):
+        def __new__(cls, value, tag):
+            obj = super().__new__(cls, value)
+            obj.tag = tag
+            return obj
+
+    model = _new_model(batch_size=8)
+    first_val = _TaggedInt(2, "first")
+    second_val = _TaggedInt(2, "second")
+
+    batch_fn = model._func.batch_func
+    results = await batch_fn(
+        args_list=[
+            (b"good1", "English", "json", {"beam_size": first_val}),
+            (b"kw_bad", "English", "json", {}),
+            (b"arity_bad",),
+            (b"unhashable", "English", "json", {"extra": bytearray(b"x")}),
+            (b"good2", "Chinese", "json", {"beam_size": second_val}),
+        ],
+        kwargs_list=[
+            {},
+            {"unexpected": True},
+            {},
+            {},
+            {},
+        ],
+    )
+
+    assert results[0] == {"text": "good1"}
+    assert isinstance(results[1], BatchRequestError)
+    assert isinstance(results[1].error, TypeError)
+    assert isinstance(results[2], BatchRequestError)
+    assert isinstance(results[2].error, ValueError)
+    assert isinstance(results[3], BatchRequestError)
+    assert isinstance(results[3].error, TypeError)
+    assert results[4] == {"text": "good2"}
+
+    assert len(model._model.calls) == 1
+    assert model._model.calls[0]["payloads"] == ["good1", "good2"]
+    assert model._model.calls[0]["kwargs"]["beam_size"] is first_val
+    assert model._model.calls[0]["kwargs"]["beam_size"].tag == "first"
