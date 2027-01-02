@@ -10099,7 +10099,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             return
         self._unexpected_down_replicas[(base_uid, replica_idx)] = m_name
         # The Worker gave up on it, so its restart does not bring the model back.
-        getattr(self, "_lost_replica_workers", {}).pop(parsed, None)
+        # A Worker that lost it before a DELETE must not do that either.
+        SupervisorActor._cancel_claims(self, base_uid, replica_idx)
         logger.warning(
             "Replica down: worker exhausted auto-recover limit. "
             "model_uid: %s, model_name: %s, replica_index: %s",

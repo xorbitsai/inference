@@ -6226,6 +6226,30 @@ async def test_restarted_supervisor_remembers_refused_replica(lost_model, step):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("last_replica", [True, False])
+async def test_replacement_that_cannot_be_recovered_keeps_claims_refused(
+    lost_model, last_replica
+):
+    await lost_model.add_worker("worker-2", replica_model_uids=["model-a-rep1"])
+    worker = _RestartedWorker(lost_model)
+    await worker.recover()
+    await _drop_worker(lost_model)
+    await _launch_elsewhere(lost_model)
+    if not last_replica:
+        await lost_model.add_worker("worker-2", replica_model_uids=["model-a-rep1"])
+
+    # worker-3 gives up on the replacement.
+    await lost_model.mark_replica_dead("model-a-rep0")
+    worker._registered = False
+    await _report_status(worker)
+
+    assert "model-a-rep0" not in lost_model._replica_model_uid_to_worker
+    assert not worker._model_uid_to_model
+    for address in ("worker-1", "worker-3"):
+        assert not lost_model.claim_lost_replica(address, "model-a-rep0")
+
+
+@pytest.mark.asyncio
 async def test_late_termination_does_not_release_claim(lost_model):
     async def while_downloading(model_uid):
         # It belongs to a launch that failed when the Worker crashed.
