@@ -857,8 +857,8 @@ class RESTfulVideoModelHandle(RESTfulModelHandle):
     def image_to_video(
         self,
         image: Union[str, bytes],
-        prompt: str,
-        negative_prompt: Optional[str] = None,
+        prompt: Union[str, List[str]],
+        negative_prompt: Optional[Union[str, List[str]]] = None,
         n: int = 1,
         video: Optional[Union[str, bytes]] = None,
         **kwargs,
@@ -892,7 +892,7 @@ class RESTfulVideoModelHandle(RESTfulModelHandle):
             "kwargs": json.dumps(kwargs),
         }
         files: List[Any] = []
-        for key, value in params.items():
+        for key, value in iter_image_form_fields(params):
             files.append((key, (None, value)))
         files.append(
             ("image", ("image", read_file_input(image), "application/octet-stream"))
@@ -918,8 +918,8 @@ class RESTfulVideoModelHandle(RESTfulModelHandle):
         self,
         first_frame: Union[str, bytes],
         last_frame: Union[str, bytes],
-        prompt: str,
-        negative_prompt: Optional[str] = None,
+        prompt: Union[str, List[str]],
+        negative_prompt: Optional[Union[str, List[str]]] = None,
         n: int = 1,
         **kwargs,
     ) -> "VideoList":
@@ -952,7 +952,7 @@ class RESTfulVideoModelHandle(RESTfulModelHandle):
             "kwargs": json.dumps(kwargs),
         }
         files: List[Any] = []
-        for key, value in params.items():
+        for key, value in iter_image_form_fields(params):
             files.append((key, (None, value)))
         for key, frame in (("first_frame", first_frame), ("last_frame", last_frame)):
             files.append(

@@ -12,9 +12,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import asyncio
 from unittest.mock import MagicMock
 
 import aiohttp
+import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 
@@ -109,3 +111,30 @@ def test_sync_video_handles_read_image_paths(tmp_path):
 
     handle.image_to_video(b"raw", "a cat")
     assert _uploads(handle) == {"image": b"raw"}
+
+
+@pytest.mark.parametrize("method", ["image_to_video", "flf_to_video"])
+@pytest.mark.parametrize("sync", [False, True])
+async def test_video_prompt_lists_use_repeated_form_fields(method, sync):
+    images = [b"first", b"last"] if method == "flf_to_video" else [b"first"]
+    prompts = ["a cat", "a dog"]
+    negatives = ["blurry", "dark"]
+    app = web.Application()
+    app.router.add_post("/v1/video/generations/image", _echo_form)
+    app.router.add_post("/v1/video/generations/flf", _echo_form)
+    async with TestServer(app) as server, aiohttp.ClientSession() as session:
+        handle = await _async_handle(server, session)
+        if sync:
+            client = RESTfulVideoModelHandle("wan", handle._base_url, {})
+            try:
+                fields = await asyncio.to_thread(
+                    getattr(client, method), *images, prompts, negatives
+                )
+            finally:
+                client.close()
+        else:
+            fields = await getattr(handle, method)(*images, prompts, negatives)
+
+    assert fields["prompt"] == prompts
+    assert fields["negative_prompt"] == negatives
+    assert fields["n"] == ["1"]
