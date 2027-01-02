@@ -1027,3 +1027,7 @@ msgstr ""
 "canonici assemblano layout CUDA differenti. MLX mantiene un solo worker "
 "Metal; il P/D Metal verso CUDA parallelo non è implementato. Restano i "
 "vincoli di modello e tipo di dati."
+
+#: user_guide/pd_separation.rst:224
+msgid "On WSL2, same-engine SGLang Xavier P/D runs its GPU transfer actor in the scheduler process on a separate event loop. This avoids importing CUDA IPC handles across local processes. Transfers between workers still use NIXL and stay on GPU."
+msgstr "Su WSL2, Xavier P/D tra istanze SGLang esegue l’attore di trasferimento GPU in un ciclo di eventi separato nel processo dello scheduler. In questo modo si evita di importare handle CUDA IPC tra processi locali. I trasferimenti tra nodi continuano a usare NIXL sulla GPU."

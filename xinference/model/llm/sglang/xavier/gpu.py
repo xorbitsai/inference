@@ -10,6 +10,7 @@ import os
 import struct
 import threading
 import time
+from contextlib import nullcontext
 from types import SimpleNamespace
 from typing import Any
 
@@ -141,7 +142,14 @@ class XavierGPUActor(xo.StatelessActor):
         self._ipc_pointers: list[int] = []
 
     async def __post_create__(self):
-        if self.ipc_descriptors is None:
+        if getattr(self.args, "local_views", None) is not None:
+            from ...xavier.backends.torch.cuda_ipc import take_local_gpu_views
+
+            torch.cuda.set_device(self.args.gpu_id)
+            self.caches = take_local_gpu_views(self.args.local_views)
+            # The manager still owns and commits first-token metadata.
+            self.aux = None
+        elif self.ipc_descriptors is None:
             self.caches, self.aux = _buffers(self.args, self.contract)
         else:
             from torch.multiprocessing.reductions import rebuild_cuda_tensor
@@ -415,6 +423,10 @@ class XavierGPUActor(xo.StatelessActor):
 
 
 class XavierKVManager(BaseKVManager):
+    # SGLang 1.0 checks this before creating even the warmup sender.
+    # Xavier owns rendezvous through its directory, not CommonKVManager.
+    deferred_bootstrap = None
+
     def __init__(self, args, disaggregation_mode, server_args, is_mla_backend=False):
         config = json.loads(os.environ[GPU_CONFIG_ENV])
         contract = KVCacheContract.from_dict(config["contract"])
@@ -498,7 +510,11 @@ class XavierKVManager(BaseKVManager):
             await directory.configure(namespace)
         from xoscar.backends.allocate_strategy import ProcessIndex
 
-        from ...xavier.backends.torch.cuda_ipc import export_caches
+        from ...xavier.backends.torch.cuda_ipc import (
+            export_caches,
+            local_gpu_views,
+            needs_local_gpu_views,
+        )
 
         # Preserve the exporting wrappers until the importing process stops.
         # Export the engine allocations once, as the vLLM connector does.
@@ -513,14 +529,16 @@ class XavierKVManager(BaseKVManager):
                 )
                 for name, cache in self._ipc_caches.items()
             }
-        descriptors = export_caches(self._ipc_caches)
+        local = actor_class is XavierGPUActor and needs_local_gpu_views()
+        descriptors = None if local else export_caches(self._ipc_caches)
         torch.cuda.synchronize(args.gpu_id)
         self.directory = directory
-        # Device-wide NIXL fences and Python GPU-copy dispatch must not run in
-        # the scheduler's CUDA context or compete with its forward-pass thread.
+        # Normally isolate NIXL fences from the scheduler CUDA context.
+        # On WSL2 the manager already has a separate event-loop thread.
+        # Keep the same GPU transport but avoid a second CUDA process.
         self.pool = await xo.create_actor_pool(
             options["external_address"],
-            n_process=1,
+            n_process=0 if local else 1,
             subprocess_start_method="spawn",
             # Exported IPC counters and request-owned slots cannot be replayed
             # by actor-pool recovery. A failed process requires a model relaunch.
@@ -528,18 +546,23 @@ class XavierKVManager(BaseKVManager):
         )
         await self.pool.start()
         rank = self.parallel.replica_rank(self.config["rank"], self.shard)
-        self.actor = await xo.create_actor(
-            actor_class,
-            SimpleNamespace(gpu_id=args.gpu_id, aux_item_lens=args.aux_item_lens),
-            contract,
-            directory,
-            namespace,
-            rank,
-            ipc_descriptors=descriptors,
-            allocate_strategy=ProcessIndex(1),
-            address=self.pool.external_address,
-            uid=f"{actor_class.default_uid()}-{rank}",
-        )
+        with local_gpu_views(self._ipc_caches) if local else nullcontext() as ticket:
+            self.actor = await xo.create_actor(
+                actor_class,
+                SimpleNamespace(
+                    gpu_id=args.gpu_id,
+                    aux_item_lens=args.aux_item_lens,
+                    local_views=ticket,
+                ),
+                contract,
+                directory,
+                namespace,
+                rank,
+                ipc_descriptors=descriptors,
+                allocate_strategy=ProcessIndex(0 if local else 1),
+                address=self.pool.external_address,
+                uid=f"{actor_class.default_uid()}-{rank}",
+            )
         if self.parallel.size > 1:
             await directory.register_parallel_peer(
                 self.config["rank"],

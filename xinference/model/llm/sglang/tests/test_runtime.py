@@ -115,18 +115,41 @@ def test_minicpm5_sglang_weight_cache_requires_opt_in(requested, expected):
     assert model._weight_cache_option is expected
 
 
-def test_scale_in_runtime_without_weight_cache(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    "name,version",
+    [
+        ("qwen3", "0.5.23"),
+        ("qwen4-35b-a3b", "0.5.6.post3.dev15657+gb69214f35e"),
+        ("qwen4-35b-a3b", "0.5.23.dev1+gb69214f"),
+    ],
+)
+def test_scale_in_runtime_without_weight_cache(tmp_path, monkeypatch, name, version):
+    import json
     from unittest.mock import Mock
 
     from ... import BUILTIN_LLM_FAMILIES
     from .. import core, kv_handoff, kv_rank, runtime
 
-    family = next(f for f in BUILTIN_LLM_FAMILIES if f.model_name == "qwen3")
-    (tmp_path / "config.json").write_text('{"model_type":"qwen3"}')
+    family = next(f for f in BUILTIN_LLM_FAMILIES if f.model_name == name)
+    config = {"model_type": "qwen3"}
+    model_cls = core.SGLANGChatModel
+    if name == "qwen4-35b-a3b":
+        model_cls = core.SGLANGVisionModel
+        monkeypatch.setattr(core, "XINFERENCE_TRUST_REMOTE_CODE", True)
+        config = dict(
+            model_type="qwen4_moe",
+            architectures=["Qwen4MoeForConditionalGeneration"],
+            text_config=dict(
+                num_hidden_layers=4,
+                layer_types=["linear_attention"] * 3 + ["full_attention"],
+                indexer_compress_ratio=4,
+            ),
+        )
+    (tmp_path / "config.json").write_text(json.dumps(config))
     (tmp_path / "model.safetensors").write_bytes(b"weights")
     (tmp_path / "tokenizer.json").write_text("{}")
-    model = core.SGLANGChatModel(
-        "qwen3-rep0",
+    model = model_cls(
+        f"{name}-rep0",
         family,
         str(tmp_path),
         {"enable_weight_cache": False, "tp_size": 2},
@@ -140,8 +163,10 @@ def test_scale_in_runtime_without_weight_cache(tmp_path, monkeypatch):
     )
     registry = Mock()
     monkeypatch.setitem(
-        sys.modules, "sglang", SimpleNamespace(__version__="0.5.23", Runtime=object)
+        sys.modules, "sglang", SimpleNamespace(__version__=version, Runtime=object)
     )
+    # Keep already imported SRT plugins out of this stub runtime.
+    monkeypatch.setitem(sys.modules, "sglang.srt.plugins", SimpleNamespace())
     monkeypatch.setitem(
         sys.modules,
         "sglang.srt.plugins.hook_registry",
@@ -161,6 +186,10 @@ def test_scale_in_runtime_without_weight_cache(tmp_path, monkeypatch):
     def launch(*args, **kwargs):
         assert os.environ[kv_handoff.SCALE_IN] == str(tmp_path)
         assert kv_handoff.GENERATION not in os.environ
+        if name == "qwen4-35b-a3b":
+            assert kwargs["hicache_mem_layout"] == "page_first"
+            assert kwargs["page_size"] == kwargs["mamba_track_interval"] == 64
+            assert "triton_attention_reduce_in_fp32" not in kwargs
         kv_handoff.register()
         return object()
 

@@ -163,6 +163,20 @@ class SharedPageArena:
     def evictions(self) -> int:
         return int(self._evictions[0])
 
+    def flush_idle(self) -> int:
+        """Invalidate all ready pages without detaching live mappings."""
+        if self._closing or (self._growth is not None and not self._growth.done()):
+            raise RuntimeError("Xavier arena unavailable or busy")
+        if self.writing or self.leases:
+            raise RuntimeError("Xavier pages are in use")
+        count = len(self.slots)
+        self._evictions[0] += count
+        self.free.extend(self.slots.values())
+        self.slots.clear()
+        self.ready.clear()
+        self.logical_dtypes.clear()
+        return count
+
     def _take_slot(self, pinned: Set[int]) -> Optional[int]:
         if self.free:
             return self.free.pop()

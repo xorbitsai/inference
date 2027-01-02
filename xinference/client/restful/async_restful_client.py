@@ -819,8 +819,8 @@ class AsyncRESTfulVideoModelHandle(AsyncRESTfulModelHandle):
     async def image_to_video(
         self,
         image: Union[str, bytes],
-        prompt: str,
-        negative_prompt: Optional[str] = None,
+        prompt: Union[str, List[str]],
+        negative_prompt: Optional[Union[str, List[str]]] = None,
         n: int = 1,
         video: Optional[Union[str, bytes]] = None,
         **kwargs,
@@ -853,10 +853,9 @@ class AsyncRESTfulVideoModelHandle(AsyncRESTfulModelHandle):
             "n": n,
             "kwargs": json.dumps(kwargs),
         }
-        params = _filter_params(params)
         data = aiohttp.FormData()
-        for key, value in params.items():
-            data.add_field(key, str(value))
+        for key, value in iter_image_form_fields(params):
+            data.add_field(key, value)
         data.add_field(
             "image",
             read_file_input(image),
@@ -885,8 +884,8 @@ class AsyncRESTfulVideoModelHandle(AsyncRESTfulModelHandle):
         self,
         first_frame: Union[str, bytes],
         last_frame: Union[str, bytes],
-        prompt: str,
-        negative_prompt: Optional[str] = None,
+        prompt: Union[str, List[str]],
+        negative_prompt: Optional[Union[str, List[str]]] = None,
         n: int = 1,
         **kwargs,
     ) -> "VideoList":
@@ -918,10 +917,9 @@ class AsyncRESTfulVideoModelHandle(AsyncRESTfulModelHandle):
             "n": n,
             "kwargs": json.dumps(kwargs),
         }
-        params = _filter_params(params)
         data = aiohttp.FormData()
-        for key, value in params.items():
-            data.add_field(key, str(value))
+        for key, value in iter_image_form_fields(params):
+            data.add_field(key, value)
         data.add_field(
             "first_frame",
             read_file_input(first_frame),
@@ -1083,6 +1081,75 @@ class AsyncRESTfulWorldModelHandle(AsyncRESTfulModelHandle):
 
 
 class AsyncRESTfulGenerateModelHandle(_AsyncRESTfulDecisionMixin):
+    async def _engine_control(self, action: str, **options) -> dict:
+        url = self._base_url + _model_instance_path(self._model_uid, "/" + action)
+        data = {k: v for k, v in options.items() if v is not None}
+        if action == "engine_capabilities":
+            response = await self.session.get(
+                url, params=data, headers=self.auth_headers
+            )
+        else:
+            response = await self.session.post(
+                url, json=data, headers=self.auth_headers
+            )
+        if response.status != 200:
+            raise RuntimeError(
+                f"Engine control failed: {await _get_error_string(response)}"
+            )
+        return await response.json()
+
+    async def get_engine_capabilities(
+        self, *, replica_id: Optional[int] = None, role: str = "all"
+    ) -> dict:
+        """Return the available cache and profiler controls for each selected replica."""
+        return await self._engine_control(
+            "engine_capabilities", replica_id=replica_id, role=role
+        )
+
+    async def flush_cache(
+        self,
+        *,
+        replica_id: Optional[int] = None,
+        role: str = "all",
+        cache_type: str = "prefix",
+        scope: str = "local",
+    ) -> dict:
+        """Flush engine caches. Check success and the individual replica results."""
+        return await self._engine_control(
+            "flush_cache",
+            replica_id=replica_id,
+            role=role,
+            cache_type=cache_type,
+            scope=scope,
+        )
+
+    async def start_profile(
+        self,
+        *,
+        replica_id: Optional[int] = None,
+        role: str = "all",
+        num_steps: Optional[int] = None,
+        activities: Optional[List[str]] = None,
+        output_dir: Optional[str] = None,
+    ) -> dict:
+        """Start native profiling. Supported options depend on the replica."""
+        return await self._engine_control(
+            "start_profile",
+            replica_id=replica_id,
+            role=role,
+            num_steps=num_steps,
+            activities=activities,
+            output_dir=output_dir,
+        )
+
+    async def stop_profile(
+        self, *, replica_id: Optional[int] = None, role: str = "all"
+    ) -> dict:
+        """Stop profiling on the selected replicas and flush their traces."""
+        return await self._engine_control(
+            "stop_profile", replica_id=replica_id, role=role
+        )
+
     async def generate(
         self,
         prompt: str,

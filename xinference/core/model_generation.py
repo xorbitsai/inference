@@ -241,7 +241,16 @@ class ModelGenerationMixin:
 
         async def record_metrics(self, *args: Any) -> None: ...
 
+    async def _drain_engine_controls(self):
+        # Control calls do not consume an inference slot. Their native work
+        # may still own the scheduler after the calling RPC was cancelled.
+        lock = self.__dict__.get("_engine_control_lock")
+        if lock is not None:
+            async with lock:
+                pass
+
     async def close_model_generations(self):
+        await self._drain_engine_controls()
         tasks = tuple(self.__dict__.get("_generation_retirement_tasks", ()))
         for name in ("_kv_release_task", "_kv_metrics_task"):
             task = self.__dict__.pop(name, None)
@@ -394,7 +403,9 @@ class ModelGenerationMixin:
                                 self, target, method, args, kwargs or {}, keep, request
                             )
                             return result
-                if target is None:
+                # Keep the pending-call reservation, but let the anchor's
+                # engine_control verify the generation after forwarding.
+                if target is None or method == "engine_control":
                     reply = await super().__on_receive__(message)
                     if request is not None and request.cancelled:
                         # A matching abort can also arrive while the local
@@ -1265,6 +1276,7 @@ class ModelGenerationMixin:
         return True
 
     async def retire_generation_engine(self):
+        await self._drain_engine_controls()
         if getattr(self._model, "_kv_return_pending", False):
             # The actor has drained. Ask the scheduler before shutdown, which
             # can force-kill EngineCore while it waits for the MP workers.

@@ -103,3 +103,7 @@ msgstr ""
 "vLLM >= ``0.34.0``: TP>1, PP>1. GPU P/D には同じ TP/PP と層分割が必要で、GPU "
 "の再シャーディングは未対応です。標準 CPU プレフィックス共有では異なる CUDA 配置を組み立てられます。MLX は単一 Metal "
 "ワーカーのままで、Metal から並列 CUDA への P/D は未実装です。既存のモデルとデータ型の制限は維持されます。"
+
+#: user_guide/pd_separation.rst:224
+msgid "On WSL2, same-engine SGLang Xavier P/D runs its GPU transfer actor in the scheduler process on a separate event loop. This avoids importing CUDA IPC handles across local processes. Transfers between workers still use NIXL and stay on GPU."
+msgstr "WSL2 で SGLang 同士の Xavier P/D を使用する場合、GPU 転送アクターはスケジューラープロセス内の専用イベントループで動作します。これによりローカルプロセス間で CUDA IPC ハンドルをインポートせずに済みます。ワーカー間の転送は引き続き GPU 上で NIXL を使用します。"

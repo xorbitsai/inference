@@ -234,6 +234,42 @@ msgstr "スケールインの前に、Xavier は再利用可能な GPU プレフ
 msgid "Autoscaled replicas require the filesystem L2 adapter and a shared prefix-key configuration. Use ``sha256`` or ``sha256_cbor`` and leave ``PYTHONHASHSEED`` unset on all Workers or set it to the same value on each. During retirement, the Worker renews the cache reservation. The reservation expires three minutes after the last renewal if the Worker loses access to the cache. If engine pause, copy, or resume cannot settle, the Worker recovers the source replica before it serves again."
 msgstr "自動スケーリングにはファイルシステム L2 アダプターと共通のプレフィックスキー設定が必要です。``sha256`` または ``sha256_cbor`` を使用します。すべての Worker で ``PYTHONHASHSEED`` を未設定にするか、同じ値に設定します。レプリカの削除中は Worker がキャッシュの予約を更新します。Worker がキャッシュにアクセスできなくなると、最後の更新から 3 分後に予約が失効します。エンジンの一時停止、コピー、再開の完了を確認できない場合、Worker は転送元レプリカを復旧してからリクエストの受け付けを再開します。"
 
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid "S3, Redis, Valkey and Aerospike"
+msgstr "S3、Redis、Valkey、Aerospike"
+
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid "Choose one remote L2 backend for ordinary replicas or prefill history. In the LMCache launch example, replace the entire ``xavier_cache_backend_config`` with ``config`` below. Autoscaling still requires ``filesystem``."
+msgstr "通常のレプリカまたはプリフィル履歴用にリモート L2 バックエンドを 1 つ選択します。LMCache の起動例の ``xavier_cache_backend_config`` 全体を以下の ``config`` に置き換えてください。自動スケーリングには引き続き ``filesystem`` が必要です。"
+
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid "For S3, install ``awscrt`` and ``boto3`` on the Linux storage host and use the AWS credential chain. Only allow trusted users to set ``s3_endpoint`` at launch because the storage host signs requests to that endpoint with its AWS credentials."
+msgstr "S3 を使う場合は、Linux ストレージホストに ``awscrt`` と ``boto3`` をインストールし、AWS 認証情報チェーンを使用してください。信頼できるユーザーだけが起動時に ``s3_endpoint`` を指定できるようにしてください。ストレージホストは自身の AWS 認証情報でその宛先へのリクエストに署名します。"
+
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid "Set ``s3_endpoint`` to ``s3://host[:port]`` or ``host[:port]``. Use a dotted hostname that includes the bucket name. Omit ``http://`` and ``https://``. S3 uses HTTPS by default. To use plain HTTP, set ``disable_tls=True`` in ``s3_config``."
+msgstr "``s3_endpoint`` には ``s3://host[:port]`` または ``host[:port]`` を指定します。バケット名を含むドット区切りのホスト名を使い、``http://`` や ``https://`` は付けません。S3 はデフォルトで HTTPS を使用します。平文の HTTP を使うには、``s3_config`` で ``disable_tls=True`` を設定します。"
+
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid "Redis uses LMCache’s native ``lmcache_redis`` extension. For clusters or TLS, use ``valkey`` with ``valkey-glide-sync>=2.3.0`` and set ``cluster_mode`` or ``tls_enable``. Aerospike requires the C client and LMCache built with ``BUILD_AEROSPIKE=1``."
+msgstr "Redis は LMCache のネイティブ拡張 ``lmcache_redis`` を使用します。クラスターや TLS を利用するには ``valkey`` を選択し、``valkey-glide-sync>=2.3.0`` をインストールして ``cluster_mode`` または ``tls_enable`` を設定します。Aerospike には C クライアントと ``BUILD_AEROSPIKE=1`` でビルドした LMCache が必要です。"
+
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid "Keep credentials out of launch parameters. For password authentication, set the matching endpoint and credentials in the storage process environment. The endpoint must match the launch settings. Valkey authentication requires LMCache 0.5.8 or later within the supported range. For Aerospike authentication, set both the username and password."
+msgstr "起動パラメーターに認証情報を含めないでください。パスワード認証では、ストレージプロセスの環境変数にエンドポイントと認証情報を設定します。エンドポイントは起動時の設定と一致させてください。 Valkey 認証にはサポート範囲内の LMCache 0.5.8 以降が必要です。Aerospike 認証ではユーザー名とパスワードの両方を設定してください。"
+
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid "``storage_bytes`` and ``cpu_bytes`` limit the pages tracked per actor. Configure quotas and expiration on the storage service. Shutdown attempts to delete only the actor’s own objects. Relaunching creates a new namespace and cannot reuse old objects."
+msgstr "``storage_bytes`` と ``cpu_bytes`` で各アクターが追跡するページ数を制限します。クォータと有効期限はストレージサービス側で設定してください。終了時に各アクターは自身のオブジェクトのみ削除を試みます。再起動すると新しい名前空間が作成され、以前のオブジェクトは再利用できません。"
+
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid "At capacity, Xavier skips new pages and runs at most one asynchronous deletion at a time. Locked objects and objects whose deletion failed or remains unconfirmed still count toward the limit."
+msgstr "容量の上限に達すると、Xavier は新しいページをスキップし、非同期の削除処理を一度に 1 件だけ実行します。ロック中のオブジェクトや、削除に失敗したオブジェクト、削除を確認できていないオブジェクトは引き続き使用量に含まれます。"
+
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid "If LMCache permanently disables the S3 connection, writes continue in L1 only. Existing S3 objects no longer limit new L1 writes. At shutdown, Xavier skips S3 deletion and logs a warning with the number of retained objects."
+msgstr "LMCache が S3 接続を恒久的に無効にすると、書き込みは L1 のみで続行されます。既存の S3 オブジェクトは L1 への書き込み可否の判定から除外されます。終了時には、Xavier は S3 の削除処理をスキップし、残ったオブジェクトの数を警告ログに記録します。"
+
 #: ../../source/user_guide/vllm_enhancement.rst:239
 msgid "``xavier_cache_backend=\"native\"`` is the default and keeps the existing CPU and GPU cache behavior. The optional ``lmcache`` backend adds external prefix-cache storage for ordinary vLLM V1, SGLang and TRT-LLM replicas. Install ``xinference[xavier-lmcache]`` in the Linux environment hosting storage: each vLLM transfer actor's environment, or the supervisor environment for SGLang and TRT-LLM. Model environments can remain separate. This adapter targets LMCache >= ``0.5.6`` and < ``0.6`` with the native extension for the selected L2 backend, and Python 3.11 through 3.13."
 msgstr "``xavier_cache_backend=\"native\"`` が既定で、既存の CPU/GPU キャッシュ動作を維持します。任意の ``lmcache`` バックエンドは、通常の vLLM V1、SGLang、TRT-LLM レプリカに外部プレフィックスキャッシュストレージを提供します。ストレージを実行する Linux 環境に ``xinference[xavier-lmcache]`` をインストールしてください。vLLM では各転送 actor の環境、SGLang と TRT-LLM では supervisor の環境です。モデル環境は分離できます。このアダプターは選択した L2 バックエンドのネイティブ拡張を備えた LMCache >= ``0.5.6`` かつ < ``0.6`` と Python 3.11～3.13 を対象とします。"
@@ -291,37 +327,5 @@ msgid "For ordinary replicas with different engines, Xinference filters out inco
 msgstr "異なるエンジンを使用する通常のレプリカでは、Xinference は負荷を分散する前に、リクエストに対応していないエンジンを除外します。例えば、``tools`` を指定すると TRT-LLM は対象外になり、``logprobs`` には vLLM または SGLang、``n>1`` には vLLM が必要です。指定した組み合わせに対応するエンジンがない場合、API は HTTP 400 を返します。モデルとエンジンの制限は引き続き適用されます。P/D ルーティングに変更はありません。"
 
 #: ../../source/user_guide/vllm_enhancement.rst
-msgid "S3, Redis, Valkey and Aerospike"
-msgstr "S3、Redis、Valkey、Aerospike"
-
-#: ../../source/user_guide/vllm_enhancement.rst
-msgid "Choose one remote L2 backend for ordinary replicas or prefill history. In the LMCache launch example, replace the entire ``xavier_cache_backend_config`` with ``config`` below. Autoscaling still requires ``filesystem``."
-msgstr "通常のレプリカまたはプリフィル履歴用にリモート L2 バックエンドを 1 つ選択します。LMCache の起動例の ``xavier_cache_backend_config`` 全体を以下の ``config`` に置き換えてください。自動スケーリングには引き続き ``filesystem`` が必要です。"
-
-#: ../../source/user_guide/vllm_enhancement.rst
-msgid "For S3, install ``awscrt`` and ``boto3`` on the Linux storage host and use the AWS credential chain. Only allow trusted users to set ``s3_endpoint`` at launch because the storage host signs requests to that endpoint with its AWS credentials."
-msgstr "S3 を使う場合は、Linux ストレージホストに ``awscrt`` と ``boto3`` をインストールし、AWS 認証情報チェーンを使用してください。信頼できるユーザーだけが起動時に ``s3_endpoint`` を指定できるようにしてください。ストレージホストは自身の AWS 認証情報でその宛先へのリクエストに署名します。"
-
-#: ../../source/user_guide/vllm_enhancement.rst
-msgid "Set ``s3_endpoint`` to ``s3://host[:port]`` or ``host[:port]``. Use a dotted hostname that includes the bucket name. Omit ``http://`` and ``https://``. S3 uses HTTPS by default. To use plain HTTP, set ``disable_tls=True`` in ``s3_config``."
-msgstr "``s3_endpoint`` には ``s3://host[:port]`` または ``host[:port]`` を指定します。バケット名を含むドット区切りのホスト名を使い、``http://`` や ``https://`` は付けません。S3 はデフォルトで HTTPS を使用します。平文の HTTP を使うには、``s3_config`` で ``disable_tls=True`` を設定します。"
-
-#: ../../source/user_guide/vllm_enhancement.rst
-msgid "Redis uses LMCache’s native ``lmcache_redis`` extension. For clusters or TLS, use ``valkey`` with ``valkey-glide-sync>=2.3.0`` and set ``cluster_mode`` or ``tls_enable``. Aerospike requires the C client and LMCache built with ``BUILD_AEROSPIKE=1``."
-msgstr "Redis は LMCache のネイティブ拡張 ``lmcache_redis`` を使用します。クラスターや TLS を利用するには ``valkey`` を選択し、``valkey-glide-sync>=2.3.0`` をインストールして ``cluster_mode`` または ``tls_enable`` を設定します。Aerospike には C クライアントと ``BUILD_AEROSPIKE=1`` でビルドした LMCache が必要です。"
-
-#: ../../source/user_guide/vllm_enhancement.rst
-msgid "Keep credentials out of launch parameters. For password authentication, set the matching endpoint and credentials in the storage process environment. The endpoint must match the launch settings. Valkey authentication requires LMCache 0.5.8 or later within the supported range. For Aerospike authentication, set both the username and password."
-msgstr "起動パラメーターに認証情報を含めないでください。パスワード認証では、ストレージプロセスの環境変数にエンドポイントと認証情報を設定します。エンドポイントは起動時の設定と一致させてください。 Valkey 認証にはサポート範囲内の LMCache 0.5.8 以降が必要です。Aerospike 認証ではユーザー名とパスワードの両方を設定してください。"
-
-#: ../../source/user_guide/vllm_enhancement.rst
-msgid "``storage_bytes`` and ``cpu_bytes`` limit the pages tracked per actor. Configure quotas and expiration on the storage service. Shutdown attempts to delete only the actor’s own objects. Relaunching creates a new namespace and cannot reuse old objects."
-msgstr "``storage_bytes`` と ``cpu_bytes`` で各アクターが追跡するページ数を制限します。クォータと有効期限はストレージサービス側で設定してください。終了時に各アクターは自身のオブジェクトのみ削除を試みます。再起動すると新しい名前空間が作成され、以前のオブジェクトは再利用できません。"
-
-#: ../../source/user_guide/vllm_enhancement.rst
-msgid "At capacity, Xavier skips new pages and runs at most one asynchronous deletion at a time. Locked objects and objects whose deletion failed or remains unconfirmed still count toward the limit."
-msgstr "容量の上限に達すると、Xavier は新しいページをスキップし、非同期の削除処理を一度に 1 件だけ実行します。ロック中のオブジェクトや、削除に失敗したオブジェクト、削除を確認できていないオブジェクトは引き続き使用量に含まれます。"
-
-#: ../../source/user_guide/vllm_enhancement.rst
-msgid "If LMCache permanently disables the S3 connection, writes continue in L1 only. Existing S3 objects no longer limit new L1 writes. At shutdown, Xavier skips S3 deletion and logs a warning with the number of retained objects."
-msgstr "LMCache が S3 接続を恒久的に無効にすると、書き込みは L1 のみで続行されます。既存の S3 オブジェクトは L1 への書き込み可否の判定から除外されます。終了時には、Xavier は S3 の削除処理をスキップし、残ったオブジェクトの数を警告ログに記録します。"
+msgid "With hybrid Qwen handoff enabled, SGLang accepts only text and rejects multimodal requests. For text requests on Qwen3.5, Qwen3.6 and Qwen3.8 (including Flash-Next), use SGLang 0.5.23. For Qwen4-35B-A3B, use the pinned SGLang build or 1.0.1. Each PP stage needs both full and linear attention layers. Xavier uses 64-token pages and page-first HiCache. A prefix can be reused only up to a saved recurrent state with all matching KV pages and, for Flash-Next and Qwen4, compressed index pages."
+msgstr "ハイブリッド型 Qwen のキャッシュ引き継ぎを有効にすると、SGLang はテキスト入力のみを受け付け、マルチモーダルリクエストを拒否します。Qwen3.5、Qwen3.6、Qwen3.8（Flash-Next を含む）のテキストリクエストには SGLang 0.5.23 を、Qwen4-35B-A3B にはモデル設定で指定された SGLang ビルドまたは 1.0.1 を使用します。各 PP ステージには通常の全注意層と線形注意層の両方が必要です。Xavier は 1 ページ 64 トークンのページ優先 HiCache を使用します。プレフィックスを再利用できるのは、再帰状態が保存され、対応する KV ページがすべて揃った位置までです。Flash-Next と Qwen4 では圧縮インデックスページも必要です。"

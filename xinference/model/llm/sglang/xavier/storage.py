@@ -470,9 +470,13 @@ class XavierHiCacheStorage(HiCacheStorage):
 
                 validate_mla_pools(self, identity)
                 identity["tp_size"] = self._tp_size
+            elif identity.get("hybrid_layers"):
+                from .scale_in import hybrid_layouts
+
+                layouts = hybrid_layouts(self, identity)
             elif identity.get("mla_model") or set(layouts) != {_KV}:
                 raise ValueError("Unexpected SGLang KV pools for replica handoff")
-            if self._pp_size > 1:
+            if self._pp_size > 1 and not identity.get("hybrid_layers"):
                 from sglang.srt.distributed.utils import get_pp_indices
 
                 # Use SRT's partition (including custom splits). The protected
@@ -555,7 +559,7 @@ class XavierHiCacheStorage(HiCacheStorage):
     def _page_keys(self, entries):
         # SRT already hashes the salted prefix. Include the shard suffix in
         # each opaque page key, keeping the same identity for reads and export.
-        if self._pp_size > 1 or self._is_mla:
+        if self._pp_size > 1 or self._is_mla or "mamba" in self._layouts:
             return [
                 hashlib.sha256(f"{pool}:{key}".encode()).hexdigest()
                 for pool, key in entries

@@ -193,6 +193,15 @@ def register_routes(api: "RESTfulAPI") -> None:
         ),
     )
 
+    from ..engine_controls import register_engine_controls
+
+    register_engine_controls(
+        api,
+        add_instance_route,
+        [Security(auth, scopes=["models:write"])] if is_auth else None,
+        [Security(auth, scopes=["models:list"])] if is_auth else None,
+    )
+
     # --- CRUD on running models ---
     router.add_api_route(
         "/v1/models",

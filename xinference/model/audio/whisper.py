@@ -25,8 +25,7 @@ from ...device_utils import (
     get_device_preferred_dtype,
     is_device_available,
 )
-from ...utils import make_hashable
-from .batch import AudioRequestBatcher
+from .batch import AudioRequestBatcher, typed_batch_key
 from .utils import resolve_whisper_timestamps
 
 if TYPE_CHECKING:
@@ -91,7 +90,7 @@ class WhisperModel:
         self._max_new_tokens = max_new_tokens
         self._batcher = AudioRequestBatcher(
             self._run_transcription_batch,
-            lambda request: make_hashable(request["pipeline_kwargs"]),
+            lambda request: typed_batch_key(request["pipeline_kwargs"]),
             request_batch_size=int(kwargs.pop("request_batch_size", 4)),
             batch_interval=float(kwargs.pop("batch_interval", 0.01)),
         )

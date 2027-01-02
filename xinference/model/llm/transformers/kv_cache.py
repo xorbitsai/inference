@@ -478,16 +478,26 @@ class RequestKVCache:
                 state = source.attention_state(traits.idx)
                 if state is None:
                     continue
-                take = min(length, state[0].shape[-2])
+                keys, values = state
+                take = min(length, keys.shape[-2])
                 if take <= 0:
                     continue
                 # Copy the *first* tokens: the source is a prefilled prompt and
                 # the matched prefix always starts at token 0.
-                self.replace_attention(
-                    traits,
-                    state[0][:, :, :take, :].clone(),
-                    state[1][:, :, :take, :].clone(),
-                )
+                if take < keys.shape[-2]:
+                    keys = keys[:, :, :take, :]
+                    values = values[:, :, :take, :]
+                if traits.idx in self._kv:
+                    # A live request owns its buffers. Copy straight into them.
+                    self.replace_attention(traits, keys, values)
+                else:
+                    # A fresh snapshot needs no append capacity or zero fill.
+                    self._kv[traits.idx] = [
+                        keys.detach().clone(),
+                        values.detach().clone(),
+                    ]
+                    self._kv_capacity[traits.idx] = take
+                    self._kv_stored[traits.idx] = take
             if traits.linear:
                 linear = source.linear_state(traits.idx)
                 conv = linear.get("conv") or {}
@@ -530,11 +540,21 @@ class RequestKVCache:
     def linear_state(self, layer_idx: int) -> Dict[str, Dict[int, torch.Tensor]]:
         return self._linear.get(layer_idx, {"conv": {}, "rec": {}})
 
-    def memory_bytes(self) -> int:
+    def memory_bytes(self, *, prefix_length: Optional[int] = None) -> int:
+        """Bytes held, or required for a compact prefix copied into an empty cache."""
+        if prefix_length is not None and prefix_length <= 0:
+            return 0
         total = 0
-        for keys, values in self._kv.values():
-            total += keys.numel() * keys.element_size()
-            total += values.numel() * values.element_size()
+        for idx, (keys, values) in self._kv.items():
+            size = keys.nbytes + values.nbytes
+            if prefix_length is not None:
+                # Match copy_from, excluding the request's spare block capacity.
+                take = min(prefix_length, self._kv_stored.get(idx, 0))
+                if not take:
+                    continue
+                size = size // self._kv_capacity[idx] * take
+            total += size
+        # Linear states are copied in full regardless of the prefix length.
         for entry in self._linear.values():
             for states in entry.values():
                 for tensor in states.values():

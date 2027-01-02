@@ -5,6 +5,7 @@
 import hashlib
 import json
 import logging
+import math
 import time
 from pathlib import Path
 
@@ -61,7 +62,91 @@ def validate_mla_pools(storage, identity: dict) -> None:
             raise ValueError(f"Unsupported SGLang replica handoff pool: {name}")
 
 
-def _inventory(root, page_size, full, check, *, window=False):
+def _slot_fields(ple, conv_dtype, start, end):
+    # SRT stores one short-convolution buffer per local PLE layer and a
+    # single n-gram context on each stage owning any of those layers.
+    if not ple:
+        return []
+    fields = [
+        (conv_dtype, tuple(ple["shape"]))
+        for layer in ple["layers"]
+        if start <= layer < end
+    ]
+    if fields and ple["context"]:
+        fields.append((torch.long, (ple["context"],)))
+    return fields
+
+
+def hybrid_layouts(storage, identity: dict) -> dict:
+    """Describe the largest full and recurrent pools across all PP stages."""
+    from sglang.srt.distributed.utils import get_pp_indices
+
+    from .config import DEFAULT_PAGE_SIZE
+
+    layers = identity["hybrid_layers"]
+    spans = [
+        get_pp_indices(len(layers), i, storage._pp_size)
+        for i in range(storage._pp_size)
+    ]
+    identity["pipeline_layers"] = spans
+    expected = {"kv", "mamba"}
+    if identity["qsa"]:
+        expected.add("indexer")
+    if set(storage._layouts) != expected:
+        raise ValueError("Missing or unexpected SGLang hybrid Qwen pools")
+    state = storage._registered("mamba")
+    # SRT flattens mixed dtypes to uint8. Keep the typed fields in the
+    # namespace even if two configurations happen to require the same bytes.
+    buffers = (state.buffer_info.temporal, *state.buffer_info.conv)
+    identity["state_fields"] = [(str(b.dtype), b.shape[2:]) for b in buffers]
+    fields = [
+        _slot_fields(identity.get("ple"), state.buffer_info.conv[0].dtype, a, b)
+        for a, b in spans
+    ]
+    local_fields = [(b.dtype, b.shape[1:]) for b in state.slot_state_device_tensors]
+    if local_fields != fields[storage._pp_rank]:
+        raise ValueError(
+            "SGLang PLE checkpoint fields differ from the pipeline partition"
+        )
+    # Only the owning stage carries PLE bytes. The shared identity already
+    # contains the global PLE schema, layer assignment and convolution dtype.
+    slot_bytes = [
+        sum(dtype.itemsize * math.prod(shape) for dtype, shape in stage)
+        for stage in fields
+    ]
+    layouts = {}
+    for name, layout in storage._layouts.items():
+        recurrent = name == "mamba"
+        kind = "linear_attention" if recurrent else "full_attention"
+        counts = [layers[a:b].count(kind) for a, b in spans]
+        local = counts[storage._pp_rank]
+        size = layout["page_bytes"] - (slot_bytes[storage._pp_rank] if recurrent else 0)
+        actual = state.num_mamba_layers if recurrent else layout["layer_num"]
+        if (
+            not all(counts)
+            or actual != local
+            or size <= 0
+            or size % local
+            or layout["layout"] != "page_first"
+            or layout["page_size"] != (1 if recurrent else DEFAULT_PAGE_SIZE)
+        ):
+            raise ValueError(f"Invalid SGLang hybrid Qwen pipeline pool: {name}")
+        width = size // local
+        layouts[name] = dict(
+            layout,
+            layer_num=max(counts),
+            page_bytes=max(
+                width * count + (extra if recurrent else 0)
+                for count, extra in zip(counts, slot_bytes)
+            ),
+        )
+    return layouts
+
+
+def _inventory(root, page_size, full, check, *, window=False, checkpoints=None):
+    if checkpoints is not None:
+        from sglang.srt.mem_cache.unified_cache.component_type import ComponentType
+
     pages = {}
     stack = list(root.children.values())
     while stack:
@@ -87,6 +172,16 @@ def _inventory(root, page_size, full, check, *, window=False):
             or indices.numel() != len(node.key)
         ):
             raise ValueError("Incomplete SGLang radix page during scale-in")
+        if checkpoints is not None:
+            # SRT backs up at most one checkpoint per radix node. A split or
+            # evicted node can still own KV pages without a checkpoint.
+            state = node.component(ComponentType.MAMBA)
+            on_host = state.host_value is not None
+            slots = state.host_value if on_host else state.value
+            if slots is not None:
+                if slots.numel() != 1:
+                    raise ValueError("Invalid SGLang Mamba checkpoint slot")
+                checkpoints[hashes[-1]] = (on_host, slots)
         for i, key in enumerate(hashes):
             if len(pages) % 4096 == 0:
                 check()
@@ -127,6 +222,25 @@ def _mla_page(pool, entry) -> bytes:
     return page.contiguous().view(torch.uint8).cpu().numpy().tobytes()
 
 
+def _checkpoint_page(pool, device, entry) -> bytes:
+    host, indices = entry
+    if host:
+        slot = indices.item()
+        if not 0 <= slot < pool.size:
+            raise ValueError("Invalid SGLang host checkpoint slot")
+        return pool.get_data_page(slot, flat=True).numpy().tobytes()
+    slot = device._mamba_translate(indices).item()
+    info = pool.buffer_info
+    if not 0 <= slot < info.temporal.shape[1]:
+        raise ValueError("Invalid SGLang device checkpoint slot")
+    # Match MambaPoolHost._iter_page_tensors without allocating a host slot.
+    fields = [b[:, slot] for b in (info.temporal, *info.conv)]
+    fields.extend(b[slot : slot + 1] for b in pool.slot_state_device_tensors)
+    return b"".join(
+        field.contiguous().view(torch.uint8).cpu().numpy().tobytes() for field in fields
+    )
+
+
 def _read_page(pool, device, entry) -> bytes:
     host, indices = entry
     if host:
@@ -144,6 +258,8 @@ def _read_page(pool, device, entry) -> bytes:
                 for k in (0, 1)
             ]
         )
+        if pool.layout == "page_first":
+            page = page.transpose(1, 2)
     return page.contiguous().view(torch.uint8).numpy().tobytes()
 
 
@@ -168,15 +284,23 @@ def preserve(scheduler, lease: str, deadline: float, command: Path) -> dict:
         raise RuntimeError("SGLang has pending requests or HiCache transfers")
     storage = tree.cache_controller.storage_backend
     device = scheduler.token_to_kv_pool_allocator.get_kvcache()
-    full = _inventory(
-        tree.tree_core.root_node, tree.page_size, ComponentType.FULL, check
-    )
-    pages = {"kv": full}
-    mla = storage._config.get("identity", {}).get("mla_model")
-    if mla:
+    identity = storage._config.get("identity", {})
+    mla = identity.get("mla_model")
+    hybrid = identity.get("hybrid_layers")
+    root = tree.tree_core.root_node
+    pages: dict[str, dict] = {}
+    if hybrid:
+        pages["mamba"] = {}
+        full = _inventory(
+            root, tree.page_size, ComponentType.FULL, check, checkpoints=pages["mamba"]
+        )
+    else:
+        full = _inventory(root, tree.page_size, ComponentType.FULL, check)
+    pages["kv"] = full
+    if mla or hybrid:
         if "swa" in storage._layouts:
             pages["swa"] = _inventory(
-                tree.tree_core.root_node,
+                root,
                 tree.page_size,
                 ComponentType.SWA,
                 check,
@@ -219,11 +343,13 @@ def preserve(scheduler, lease: str, deadline: float, command: Path) -> dict:
                 check()
                 name, prefix = logical[start + i]
                 entry = pages[name][prefix]
-                page = (
-                    _mla_page(storage._registered(name), entry)
-                    if mla
-                    else _read_page(storage.mem_pool_host, device, entry)
-                )
+                if name == "mamba":
+                    page = _checkpoint_page(storage._registered(name), device, entry)
+                elif mla or name == "indexer":
+                    page = _mla_page(storage._registered(name), entry)
+                else:
+                    kv = device.full_kv_pool if hybrid else device
+                    page = _read_page(storage.mem_pool_host, kv, entry)
                 missing[key] = storage._replica_page(page, name)
         copied += len(missing)
         while missing:

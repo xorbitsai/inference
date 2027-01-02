@@ -62,6 +62,10 @@ def _describe_source(source: Dict[str, Any]) -> str:
 
 
 class LLMCacheManager(CacheManager):
+    # Set by the embedding and rerank cache managers, which download through this
+    # class but have their own registrations and cache directory names.
+    _owner: Optional[Any] = None
+
     @staticmethod
     def get_cache_dir_for_spec(
         model_name: str,
@@ -258,31 +262,44 @@ class LLMCacheManager(CacheManager):
             os.path.exists(os.path.join(cache_dir, shard)) for shard in shards
         )
 
-    def _declared_sources(self) -> Optional[List[Dict[str, Any]]]:
-        """The downloads a user registration declares for this cache directory.
+    @staticmethod
+    def get_user_defined_families() -> List[Any]:
+        from .custom import get_user_defined_llm_families
+
+        return get_user_defined_llm_families()
+
+    def _registered_specs(self) -> Optional[List[Any]]:
+        """The specs of a user registration that share this cache directory.
 
         None for a model that is not user-registered: built-in specs name a
         different repository per hub for one directory, so only registrations
         are tied to the source they were downloaded from.
         """
-        from .custom import get_user_defined_llm_families
-
-        for family in get_user_defined_llm_families():
+        owner = self._owner or self
+        for family in owner.get_user_defined_families():
             if family.model_name == self._model_name:
                 return [
-                    _source_of(spec, quantization)
+                    spec
                     for spec in family.model_specs
-                    if spec.model_uri is None
-                    and self.get_cache_dir_for_spec(self._model_name, spec)
+                    if owner.get_cache_dir_for_spec(self._model_name, spec)
                     == self._cache_dir
-                    # match_llm also uses "none" for an omitted PyTorch quantization.
-                    for quantization in (
-                        (spec.quantization, "none")
-                        if spec.model_format == "pytorch"
-                        else (spec.quantization,)
-                    )
                 ]
         return None
+
+    def _links_to_model_uri(self, specs: List[Any]) -> bool:
+        """Whether the cache directory is a link to the local model_uri of a spec.
+
+        An oci:// reference does not count: resolving it needs the network.
+        """
+        from ..utils import parse_uri
+
+        target = os.path.realpath(self._cache_dir)
+        for spec in specs:
+            if spec.model_uri:
+                scheme, path = parse_uri(spec.model_uri)
+                if scheme == "file" and os.path.realpath(path) == target:
+                    return True
+        return False
 
     def _source_record_path(self) -> str:
         return os.path.join(
@@ -354,9 +371,9 @@ class LLMCacheManager(CacheManager):
         Unregistering a custom model leaves its downloaded directory behind. When
         the same name is registered again for another repository or revision,
         reusing the directory would serve the old files, so a file is reused only
-        if it came from a source the registration still declares. Nothing is
-        deleted or moved: only its owner can tell whether the old files are still
-        wanted.
+        if it came from a source the registration still declares. A link to local
+        files needs their model_uri in the registration. Nothing is deleted or
+        moved: only its owner can tell whether the old files are still wanted.
 
         Record new hub downloads before they start, under the files they add: a
         GGUF directory can exist, with or without a record, while the download of
@@ -366,11 +383,42 @@ class LLMCacheManager(CacheManager):
         Unreadable or invalid records do not authorize reuse.
         """
         self._reuse_existing_gguf_files = False
-        declared = None if self._use_draft_model else self._declared_sources()
-        if declared is None:
+        specs = None if self._use_draft_model else self._registered_specs()
+        if specs is None:
             return  # a drafter, or a model that is not user-registered
         if os.path.islink(self._cache_dir):
-            return  # a link to the user's own model_uri directory
+            # A link to the user's own files, or to a download linked by hand.
+            if self._model_uri is not None:
+                return  # cache_uri() decides whether to keep the link
+            registered = self._links_to_model_uri(specs)
+            if registered and self.get_cache_status():
+                return
+            # A download of the files a GGUF directory lacks would replace the
+            # user's own ones.
+            problem = (
+                "are gone or lack files it needs. Add the missing files"
+                if registered
+                else "are not registered. Register that path as its model_uri"
+            )
+            source = _source_of(self._llm_family.model_specs[0])
+            raise ValueError(
+                f"Model {self._model_name} is registered with "
+                f"{_describe_source(source)}, but its cache directory "
+                f"{self._cache_dir} is a link to local files in "
+                f"{os.path.realpath(self._cache_dir)}, which {problem}, remove that "
+                f"link to download the model, or register it under another name."
+            )
+        declared = [
+            _source_of(spec, quantization)
+            for spec in specs
+            if spec.model_uri is None
+            # match_llm also uses "none" for an omitted PyTorch quantization.
+            for quantization in (
+                (spec.quantization, "none")
+                if spec.model_format == "pytorch"
+                else (spec.quantization,)
+            )
+        ]
         records = self._read_records()
         # Failed downloads may leave entries for missing files or, on older
         # versions, for absolute projectors recorded relative to the cache.
@@ -782,6 +830,14 @@ class LLMCacheManager(CacheManager):
         if self._model_uri is not None:
             self._check_source(may_record=False)
             return self.cache_uri()
+        if os.path.islink(self._cache_dir):
+            # The lock below needs the parent of the linked folder, which can be
+            # gone as well.
+            self._check_source(may_record=False)
+        if self._owner is not None and self.get_cache_status():
+            # Nothing is downloaded, so the cache directory can be read-only.
+            self._check_source(may_record=False)
+            return self.get_cache_dir()
         # SDK downloads share a repository-level temporary directory even
         # across quantizations/revisions. Serialize cache checks and downloads
         # for that repository across replica threads and worker processes.

@@ -688,38 +688,6 @@ msgstr "縮減副本前，Xavier 會將共用 LMCache 中缺少的可重用 GPU 
 msgid "Autoscaled replicas require the filesystem L2 adapter and a shared prefix-key configuration. Use ``sha256`` or ``sha256_cbor`` and leave ``PYTHONHASHSEED`` unset on all Workers or set it to the same value on each. During retirement, the Worker renews the cache reservation. The reservation expires three minutes after the last renewal if the Worker loses access to the cache. If engine pause, copy, or resume cannot settle, the Worker recovers the source replica before it serves again."
 msgstr "自動調整數量的副本需要使用檔案系統 L2 配接器和一致的前綴鍵設定。請選擇 ``sha256`` 或 ``sha256_cbor``，並在所有 Worker 上保持 ``PYTHONHASHSEED`` 未設定或將其設為相同的值。移除副本時，Worker 會持續為快取續租。若 Worker 無法存取快取，租約會在最後一次續租三分鐘後到期。若無法確認引擎暫停、複製或恢復作業的結果，Worker 會先復原來源副本，再讓它接收請求。"
 
-#: ../../source/user_guide/vllm_enhancement.rst:340
-msgid "Ordinary TRT-LLM replicas also support ``cache_salt`` when the native ``generate_async`` method accepts it."
-msgstr "當原生 ``generate_async`` 方法接受 ``cache_salt`` 參數時，一般 TRT-LLM 副本也支援此參數。"
-
-#: ../../user_guide/vllm_enhancement.rst:140
-msgid "With a replica policy that supports Xavier handoff, use SGLang 0.5.23 and full-attention Qwen2, Qwen3 or Llama. Use one Worker per replica and the same weights, TP size and PP layer partition across replicas. For uneven PP splits, budget each shared cache page for the stage with the most layers. Before scale-in, every TP/PP rank reserves all reusable GPU and HiCache pages in shared CPU memory or LMCache (0.5.9 to <0.6, filesystem L2). If any rank fails, the replica stays online. Surviving and new replicas fetch matching prefixes on demand. For automatic HiCache sizing, set ``max_replicas`` in the replica policy. If the policy has no upper limit, set ``hicache_ratio``, ``hicache_size`` or ``hicache_host_memory_fraction`` explicitly."
-msgstr "使用支援 Xavier 交接的副本策略時，請使用 SGLang 0.5.23 和全注意力的 Qwen2、Qwen3 或 Llama。每個副本使用一個 Worker，所有副本的權重、TP 大小和各 PP 階段的分層方式須一致。各階段層數不同時，共用快取的每頁容量按層數最多的階段計算。縮容前，每個 TP/PP 程序都會在共享 CPU 記憶體或 LMCache（0.5.9 至低於 0.6，檔案系統 L2）中保留所有可重用的 GPU 和 HiCache 頁面。任一程序失敗，副本就會繼續提供服務。保留的副本和新增副本按需讀取相符的前綴。如需自動設定 HiCache 容量，請在副本策略中設定 ``max_replicas``。若未限制副本數量，請明確設定 ``hicache_ratio``、``hicache_size`` 或 ``hicache_host_memory_fraction``。"
-
-#: ../../user_guide/vllm_enhancement.rst:142
-msgid "On SGLang 0.5.23, Xavier also transfers DeepSeek V2/V3 MLA pages, GLM-5.3 KV and index pages, and DeepSeek V4/V4.1 compressed pages and sliding-window state. V4/V4.1 require paged HiCache and PP=1. Each GLM pipeline stage needs at least one layer with its own index. Only one TP rank per stage writes replicated pages. Budget one slot per retained pool page, sized for the largest page across all pools and stages."
-msgstr "在 SGLang 0.5.23 上，Xavier 也能交接 DeepSeek V2/V3 的 MLA 頁、GLM-5.3 的 KV 和索引頁，以及 DeepSeek V4/V4.1 的壓縮頁和滑動視窗狀態。V4/V4.1 須使用分頁式 HiCache 且 PP=1。GLM 的每個管線階段至少要有一層擁有獨立索引。每個階段僅由一個 TP 程序寫入各程序共有的頁。各快取集區中每個保留的頁占用一個槽位，槽位大小按所有集區和階段中最大的頁計算。"
-
-#: ../../user_guide/vllm_enhancement.rst:164
-msgid "For replica policies with Xavier handoff, use TRT-LLM 1.4 with identical weights and TP/PP layouts. Each replica uses one Worker and exchanges pages with the shared cache actor over RPC. These transfers use neither the shared page file in ``/dev/shm`` nor the GPU staging buffer. Before scale-in, every rank must reserve all complete prefix pages. Use native CPU storage (``xavier_cache_bytes``) or ``xavier_cache_backend=\"lmcache\"`` with LMCache 0.5.9 to <0.6 and filesystem L2 on the storage host. Set ``cpu_bytes`` large enough to stage at least one page across all ranks. If any rank fails, the replica keeps serving. Surviving and new replicas load matching pages on demand."
-msgstr "使用支援 Xavier 交接的副本策略時，請使用 TRT-LLM 1.4，並保持權重與 TP/PP 配置一致。每個副本使用一個 Worker，透過 RPC 與共用快取 Actor 交換頁面。傳輸時不使用 ``/dev/shm`` 中的共用頁面檔案或 GPU 暫存緩衝區。縮容前，所有 rank 都必須保留所有完整的前綴頁。可以使用原生 CPU 快取（``xavier_cache_bytes``），也可以設定 ``xavier_cache_backend=\"lmcache\"``，在儲存主機上使用 LMCache 0.5.9 至低於 0.6 的版本和檔案系統 L2。``cpu_bytes`` 至少要能同時暫存一頁在所有 rank 上的分片。任一 rank 失敗，副本就會繼續服務。保留及新增的副本會按需載入相符的頁面。"
-
-#: ../../user_guide/vllm_enhancement.rst:227
-msgid "During scale-in, vLLM 0.34.x, 0.35.0 or 0.36.0 uses either backend to preserve DeepSeek-V4.1 Flash and GLM-5.3 prefixes, including indexer data. Each pipeline stage must contain at least one layer whose KV blocks support prefix caching. Xavier reserves complete blocks per group and sizes each CPU staging slot for the widest pipeline stage. vLLM rebuilds temporary state and replays the trailing window when bounded replay is enabled. Other models require one full-attention KV group, equal cache and hash block sizes and equal KV bytes per block across ranks."
-msgstr "縮容時，使用任一後端，vLLM 0.34.x、0.35.0 或 0.36.0 都能交接 DeepSeek-V4.1 Flash 和 GLM-5.3 的前綴快取與索引資料。每個管線階段都必須至少包含一個支援 KV 前綴快取的層。Xavier 按群組保留完整區塊，並以管線各階段中最大的區塊為準配置每個 CPU 暫存區。vLLM 會重建暫存狀態，啟用有限重播時會重新計算尾端視窗。其他模型僅支援單一全注意力 KV 群組，快取與雜湊區塊大小須相同，各 rank 每個區塊的 KV 位元組數也須相同。"
-
-
-msgid "For scale-in with either backend, use vLLM 0.34.x, 0.35.0 or 0.36.0 for Qwen3.5, Qwen3.6 and Qwen3.8 (including Flash-Next), and vLLM 0.36.0 for Qwen4-35B-A3B. Check the model environment version before launch. Enable hybrid KV cache management and prefix caching. Set ``language_model_only=True`` for multimodal checkpoints. Xavier preserves attention KV and aligned recurrent states, including the convolution state and indexer data where present. A missing state prevents reuse at that boundary."
-msgstr "兩種後端都支援縮減副本時的交接。Qwen3.5、Qwen3.6 和 Qwen3.8（含 Flash-Next）使用 vLLM 0.34.x、0.35.0 或 0.36.0，Qwen4-35B-A3B 使用 vLLM 0.36.0。啟動前請檢查模型環境中的版本。啟用混合 KV 快取管理和前綴快取。多模態檢查點請設定 ``language_model_only=True``。Xavier 保留注意力 KV 和對齊的循環狀態，也會保留模型的卷積狀態和索引器資料。缺少狀態時，無法在該位置重用前綴。"
-
-#: ../../source/user_guide/vllm_enhancement.rst
-msgid "For MLX replica policies with Xavier handoff, use ``enable_xavier=True`` and native storage. Before removing a replica, Xavier reserves space in the shared CPU cache for all prefixes still in its local prompt cache and copies missing pages. Surviving and new replicas can reuse matching prefixes on demand. If capacity is insufficient or the transfer fails, the replica keeps serving. MLX handoff during scale-in does not support LMCache or P/D."
-msgstr "MLX 使用支援 Xavier 交接的副本策略時，請設定 ``enable_xavier=True`` 並使用原生儲存。移除副本前，Xavier 會在共用 CPU 快取中，為該副本本機提示詞快取中仍保留的所有前綴預留空間，並補齊缺少的快取頁。其餘副本和新增副本均可按需重用相符的前綴。容量不足或傳輸失敗時，原副本會繼續提供服務。MLX 縮減副本時的交接不支援 LMCache 或 P/D。"
-
-#: ../../source/user_guide/vllm_enhancement.rst
-msgid "Size ``xavier_cache_bytes`` for the distinct pages of all resident prompt prefixes on the departing replica and any pages reserved by other handoffs. Each 64-token page costs ``256 * num_layers * num_kv_heads * head_dim`` bytes, even for a partial page. Limit each replica's local cache with ``prompt_cache_size`` (default 2 entries) and ``prompt_cache_bytes`` (no byte limit by default)."
-msgstr "設定 ``xavier_cache_bytes`` 時，請計入待移除副本本機所有常駐提示詞前綴的快取頁，以及其他交接已預留的頁面。相同的頁面只計一次。每頁容納 64 個 token，占用 ``256 * num_layers * num_kv_heads * head_dim`` 位元組，未滿一頁也按整頁計算。可透過 ``prompt_cache_size`` （預設 2 筆）和 ``prompt_cache_bytes`` （預設不限位元組數）限制每個副本的本機快取。"
-
 #: ../../source/user_guide/vllm_enhancement.rst
 msgid "S3, Redis, Valkey and Aerospike"
 msgstr "S3、Redis、Valkey 和 Aerospike"
@@ -755,3 +723,39 @@ msgstr "達到容量上限後，Xavier 會略過新頁面，同一時間最多�
 #: ../../source/user_guide/vllm_enhancement.rst
 msgid "If LMCache permanently disables the S3 connection, writes continue in L1 only. Existing S3 objects no longer limit new L1 writes. At shutdown, Xavier skips S3 deletion and logs a warning with the number of retained objects."
 msgstr "如果 LMCache 永久停用 S3 連線，後續寫入只會使用 L1。現有的 S3 物件不再限制 L1 寫入。關閉時，Xavier 會略過 S3 刪除作業，並在警告記錄中列出保留的物件數量。"
+
+#: ../../source/user_guide/vllm_enhancement.rst:340
+msgid "Ordinary TRT-LLM replicas also support ``cache_salt`` when the native ``generate_async`` method accepts it."
+msgstr "當原生 ``generate_async`` 方法接受 ``cache_salt`` 參數時，一般 TRT-LLM 副本也支援此參數。"
+
+#: ../../user_guide/vllm_enhancement.rst:140
+msgid "With a replica policy that supports Xavier handoff, use SGLang 0.5.23 and full-attention Qwen2, Qwen3 or Llama. Use one Worker per replica and the same weights, TP size and PP layer partition across replicas. For uneven PP splits, budget each shared cache page for the stage with the most layers. Before scale-in, every TP/PP rank reserves all reusable GPU and HiCache pages in shared CPU memory or LMCache (0.5.9 to <0.6, filesystem L2). If any rank fails, the replica stays online. Surviving and new replicas fetch matching prefixes on demand. For automatic HiCache sizing, set ``max_replicas`` in the replica policy. If the policy has no upper limit, set ``hicache_ratio``, ``hicache_size`` or ``hicache_host_memory_fraction`` explicitly."
+msgstr "使用支援 Xavier 交接的副本策略時，請使用 SGLang 0.5.23 和全注意力的 Qwen2、Qwen3 或 Llama。每個副本使用一個 Worker，所有副本的權重、TP 大小和各 PP 階段的分層方式須一致。各階段層數不同時，共用快取的每頁容量按層數最多的階段計算。縮容前，每個 TP/PP 程序都會在共享 CPU 記憶體或 LMCache（0.5.9 至低於 0.6，檔案系統 L2）中保留所有可重用的 GPU 和 HiCache 頁面。任一程序失敗，副本就會繼續提供服務。保留的副本和新增副本按需讀取相符的前綴。如需自動設定 HiCache 容量，請在副本策略中設定 ``max_replicas``。若未限制副本數量，請明確設定 ``hicache_ratio``、``hicache_size`` 或 ``hicache_host_memory_fraction``。"
+
+#: ../../user_guide/vllm_enhancement.rst:142
+msgid "On SGLang 0.5.23, Xavier also transfers DeepSeek V2/V3 MLA pages, GLM-5.3 KV and index pages, and DeepSeek V4/V4.1 compressed pages and sliding-window state. V4/V4.1 require paged HiCache and PP=1. Each GLM pipeline stage needs at least one layer with its own index. Only one TP rank per stage writes replicated pages. Budget one slot per retained pool page, sized for the largest page across all pools and stages."
+msgstr "在 SGLang 0.5.23 上，Xavier 也能交接 DeepSeek V2/V3 的 MLA 頁、GLM-5.3 的 KV 和索引頁，以及 DeepSeek V4/V4.1 的壓縮頁和滑動視窗狀態。V4/V4.1 須使用分頁式 HiCache 且 PP=1。GLM 的每個管線階段至少要有一層擁有獨立索引。每個階段僅由一個 TP 程序寫入各程序共有的頁。各快取集區中每個保留的頁占用一個槽位，槽位大小按所有集區和階段中最大的頁計算。"
+
+#: ../../user_guide/vllm_enhancement.rst:164
+msgid "For replica policies with Xavier handoff, use TRT-LLM 1.4 with identical weights and TP/PP layouts. Each replica uses one Worker and exchanges pages with the shared cache actor over RPC. These transfers use neither the shared page file in ``/dev/shm`` nor the GPU staging buffer. Before scale-in, every rank must reserve all complete prefix pages. Use native CPU storage (``xavier_cache_bytes``) or ``xavier_cache_backend=\"lmcache\"`` with LMCache 0.5.9 to <0.6 and filesystem L2 on the storage host. Set ``cpu_bytes`` large enough to stage at least one page across all ranks. If any rank fails, the replica keeps serving. Surviving and new replicas load matching pages on demand."
+msgstr "使用支援 Xavier 交接的副本策略時，請使用 TRT-LLM 1.4，並保持權重與 TP/PP 配置一致。每個副本使用一個 Worker，透過 RPC 與共用快取 Actor 交換頁面。傳輸時不使用 ``/dev/shm`` 中的共用頁面檔案或 GPU 暫存緩衝區。縮容前，所有 rank 都必須保留所有完整的前綴頁。可以使用原生 CPU 快取（``xavier_cache_bytes``），也可以設定 ``xavier_cache_backend=\"lmcache\"``，在儲存主機上使用 LMCache 0.5.9 至低於 0.6 的版本和檔案系統 L2。``cpu_bytes`` 至少要能同時暫存一頁在所有 rank 上的分片。任一 rank 失敗，副本就會繼續服務。保留及新增的副本會按需載入相符的頁面。"
+
+#: ../../user_guide/vllm_enhancement.rst:227
+msgid "During scale-in, vLLM 0.34.x, 0.35.0 or 0.36.0 uses either backend to preserve DeepSeek-V4.1 Flash and GLM-5.3 prefixes, including indexer data. Each pipeline stage must contain at least one layer whose KV blocks support prefix caching. Xavier reserves complete blocks per group and sizes each CPU staging slot for the widest pipeline stage. vLLM rebuilds temporary state and replays the trailing window when bounded replay is enabled. Other models require one full-attention KV group, equal cache and hash block sizes and equal KV bytes per block across ranks."
+msgstr "縮容時，使用任一後端，vLLM 0.34.x、0.35.0 或 0.36.0 都能交接 DeepSeek-V4.1 Flash 和 GLM-5.3 的前綴快取與索引資料。每個管線階段都必須至少包含一個支援 KV 前綴快取的層。Xavier 按群組保留完整區塊，並以管線各階段中最大的區塊為準配置每個 CPU 暫存區。vLLM 會重建暫存狀態，啟用有限重播時會重新計算尾端視窗。其他模型僅支援單一全注意力 KV 群組，快取與雜湊區塊大小須相同，各 rank 每個區塊的 KV 位元組數也須相同。"
+
+
+msgid "For scale-in with either backend, use vLLM 0.34.x, 0.35.0 or 0.36.0 for Qwen3.5, Qwen3.6 and Qwen3.8 (including Flash-Next), and vLLM 0.36.0 for Qwen4-35B-A3B. Check the model environment version before launch. Enable hybrid KV cache management and prefix caching. Set ``language_model_only=True`` for multimodal checkpoints. Xavier preserves attention KV and aligned recurrent states, including the convolution state and indexer data where present. A missing state prevents reuse at that boundary."
+msgstr "兩種後端都支援縮減副本時的交接。Qwen3.5、Qwen3.6 和 Qwen3.8（含 Flash-Next）使用 vLLM 0.34.x、0.35.0 或 0.36.0，Qwen4-35B-A3B 使用 vLLM 0.36.0。啟動前請檢查模型環境中的版本。啟用混合 KV 快取管理和前綴快取。多模態檢查點請設定 ``language_model_only=True``。Xavier 保留注意力 KV 和對齊的循環狀態，也會保留模型的卷積狀態和索引器資料。缺少狀態時，無法在該位置重用前綴。"
+
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid "For MLX replica policies with Xavier handoff, use ``enable_xavier=True`` and native storage. Before removing a replica, Xavier reserves space in the shared CPU cache for all prefixes still in its local prompt cache and copies missing pages. Surviving and new replicas can reuse matching prefixes on demand. If capacity is insufficient or the transfer fails, the replica keeps serving. MLX handoff during scale-in does not support LMCache or P/D."
+msgstr "MLX 使用支援 Xavier 交接的副本策略時，請設定 ``enable_xavier=True`` 並使用原生儲存。移除副本前，Xavier 會在共用 CPU 快取中，為該副本本機提示詞快取中仍保留的所有前綴預留空間，並補齊缺少的快取頁。其餘副本和新增副本均可按需重用相符的前綴。容量不足或傳輸失敗時，原副本會繼續提供服務。MLX 縮減副本時的交接不支援 LMCache 或 P/D。"
+
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid "Size ``xavier_cache_bytes`` for the distinct pages of all resident prompt prefixes on the departing replica and any pages reserved by other handoffs. Each 64-token page costs ``256 * num_layers * num_kv_heads * head_dim`` bytes, even for a partial page. Limit each replica's local cache with ``prompt_cache_size`` (default 2 entries) and ``prompt_cache_bytes`` (no byte limit by default)."
+msgstr "設定 ``xavier_cache_bytes`` 時，請計入待移除副本本機所有常駐提示詞前綴的快取頁，以及其他交接已預留的頁面。相同的頁面只計一次。每頁容納 64 個 token，占用 ``256 * num_layers * num_kv_heads * head_dim`` 位元組，未滿一頁也按整頁計算。可透過 ``prompt_cache_size`` （預設 2 筆）和 ``prompt_cache_bytes`` （預設不限位元組數）限制每個副本的本機快取。"
+
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid "With hybrid Qwen handoff enabled, SGLang accepts only text and rejects multimodal requests. For text requests on Qwen3.5, Qwen3.6 and Qwen3.8 (including Flash-Next), use SGLang 0.5.23. For Qwen4-35B-A3B, use the pinned SGLang build or 1.0.1. Each PP stage needs both full and linear attention layers. Xavier uses 64-token pages and page-first HiCache. A prefix can be reused only up to a saved recurrent state with all matching KV pages and, for Flash-Next and Qwen4, compressed index pages."
+msgstr "啟用混合架構 Qwen 的快取交接後，SGLang 只接受文字輸入，並拒絕多模態請求。Qwen3.5、Qwen3.6 和 Qwen3.8（含 Flash-Next）的文字請求使用 SGLang 0.5.23，Qwen4-35B-A3B 使用模型設定指定的 SGLang 建置版本或 1.0.1。每個 PP 階段都需要同時包含全注意力層和線性注意力層。Xavier 使用每頁 64 個 token 的頁面優先 HiCache 配置。前綴只能重用到已儲存循環狀態且對應 KV 頁面齊全的位置。Flash-Next 和 Qwen4 還需要對應的壓縮索引頁面。"

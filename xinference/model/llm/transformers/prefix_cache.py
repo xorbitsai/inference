@@ -119,36 +119,36 @@ class PrefixCache:
         """Snapshot ``source`` (a just-prefilled prompt) into the cache."""
         if len(tokens) < self._min_tokens:
             return False
-        tokens = tuple(int(token) for token in tokens)
         if source.length < len(tokens):  # pragma: no cover - defensive
             return False
+        tokens = tuple(int(token) for token in tokens)
         bucket = self._bucket_key(tokens)
         for entry_id in list(self._buckets.get(bucket, ())):
             entry = self._entries.get(entry_id)
             if entry is not None and entry.tokens == tokens:
                 entry.last_used = time.monotonic()
                 return True
+        # Reject before allocating tensors or displacing useful entries. Only
+        # snapshots that fit need to make room before the first tensor copy.
+        memory = source.memory_bytes(prefix_length=len(tokens))
+        if memory > self._max_bytes:
+            return False
+        self._evict_until_fits(memory, source)
         cache = RequestKVCache(self._traits, block_size=self._block_size)
         try:
-            cache.reserve(len(tokens))
             cache.copy_from(source, len(tokens))
         except Exception:  # pragma: no cover - defensive
             cache.free()
             raise
-        memory = cache.memory_bytes()
-        if memory > self._max_bytes:
-            cache.free()
-            return False
-        self._evict_until_fits(memory)
         entry = PrefixCacheEntry(tokens, cache)
         entry_id = self._next_id
         self._next_id += 1
         self._entries[entry_id] = entry
         self._buckets.setdefault(bucket, []).append(entry_id)
-        self._memory_bytes += memory
+        self._memory_bytes += entry.memory_bytes
         return True
 
-    def _evict_until_fits(self, new_bytes: int) -> None:
+    def _evict_until_fits(self, new_bytes: int, source: RequestKVCache) -> None:
         while self._entries and (
             len(self._entries) >= self._max_entries
             or self._memory_bytes + new_bytes > self._max_bytes
@@ -156,12 +156,13 @@ class PrefixCache:
             oldest_id = min(
                 self._entries, key=lambda entry_id: self._entries[entry_id].last_used
             )
-            self._remove(oldest_id)
+            evicted = self._pop(oldest_id)
+            # A shorter prefix may be copied from the entry being evicted.
+            if evicted is not source:
+                evicted.free()
 
-    def _remove(self, entry_id: int) -> None:
-        entry = self._entries.pop(entry_id, None)
-        if entry is None:  # pragma: no cover - defensive
-            return
+    def _pop(self, entry_id: int) -> RequestKVCache:
+        entry = self._entries.pop(entry_id)
         self._memory_bytes -= entry.memory_bytes
         bucket = self._bucket_key(entry.tokens)
         bucket_entries = self._buckets.get(bucket)
@@ -172,7 +173,7 @@ class PrefixCache:
                 pass
             if not bucket_entries:
                 self._buckets.pop(bucket, None)
-        entry.cache.free()
+        return entry.cache
 
     def record_hit(self, matched_tokens: int) -> None:
         self.hits += 1

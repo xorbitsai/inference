@@ -529,3 +529,31 @@ msgstr "画像・動画の生成では、``n`` に正の整数を指定します
 #: user_guide/client_api.rst:146
 msgid "For a measured return window, send ``wait_window_ms`` with ``expected_wait_ms`` on a ``waiting`` update. The two integer offsets from now (0 to 300000 ms) must bracket the estimate. They override the fixed retention window. The end must be later than the start. LMCache schedules prefetch for the start and skips it if the worker wakes after the window closes."
 msgstr "実測した復帰時間の範囲を使うには、 ``waiting`` の更新時に ``wait_window_ms`` と ``expected_wait_ms`` を一緒に送信します。現在からの 2 つの整数オフセット（0～300000 ミリ秒）の範囲内に推定値が収まる必要があります。この範囲が固定の保持期間に優先します。終了時刻は開始時刻より後に設定してください。LMCache は開始時刻にプリフェッチを予定し、ワーカーが終了時刻を過ぎてから起動した場合はスキップします。"
+
+#: user_guide/client_api.rst:16
+msgid "Engine caches and profiling"
+msgstr "エンジンのキャッシュとプロファイリング"
+
+#: user_guide/client_api.rst:19
+msgid "Use a synchronous or asynchronous LLM handle. The default target is every active replica. Select a ``replica_id`` or a P/D ``role`` (``prefill`` or ``decode``). Check ``success`` and ``replicas`` even on HTTP 200. A failure on one replica does not undo successful operations on others."
+msgstr "同期または非同期の LLM ハンドルを使用します。既定ではすべての稼働中のレプリカが対象です。 ``replica_id`` または P/D の ``role`` （ ``prefill`` または ``decode`` ）で絞り込めます。HTTP 200 でも ``success`` と ``replicas`` を確認してください。あるレプリカで失敗しても、他のレプリカで成功した操作は取り消されません。"
+
+#: user_guide/client_api.rst:43
+msgid "Send selectors as query parameters for GET and JSON fields for POST. With authentication enabled, GET requires ``models:list`` and POST requires ``models:write``."
+msgstr "対象は GET ではクエリパラメーター、POST では JSON フィールドで指定します。認証が有効な場合、GET には ``models:list`` 、POST には ``models:write`` が必要です。"
+
+#: user_guide/client_api.rst:52
+msgid "Flush while idle. The default clears local prefix caches. vLLM also accepts ``cache_type`` values ``mm`` and ``encoder`` when available. Xavier can restore shared prefixes after a local reset. To include native single-pool Xavier storage, use ``scope=\"all\"`` without replica or role filters. Check ``shared_cache``. Distributed history, P/D transfers, external stores and leased pages cannot be cleared this way."
+msgstr "アイドル時に消去してください。既定ではローカルのプレフィックスキャッシュを消去します。対応する vLLM では ``cache_type`` に ``mm`` と ``encoder`` も指定できます。消去後も Xavier は共有プレフィックスを復元できます。単一プールのネイティブ Xavier ストレージも消去するには、レプリカやロールを指定せずに ``scope=\"all\"`` を使用し、 ``shared_cache`` を確認します。分散履歴、P/D 転送、外部ストレージ、リース中のページは消去できません。"
+
+#: user_guide/client_api.rst:54
+msgid "Check ``profiling`` and ``profile_options`` before starting. Configure the vLLM profiler at launch. SGLang and TRT-LLM write traces under the worker’s ``XINFERENCE_HOME/profiles``. The optional ``output_dir`` is a directory name. Use ``activities`` to select ``CPU`` or ``GPU`` and ``num_steps`` to limit iterations where supported."
+msgstr "開始前に ``profiling`` と ``profile_options`` を確認します。vLLM のプロファイラーは起動時に設定します。SGLang と TRT-LLM はワーカーの ``XINFERENCE_HOME/profiles`` にトレースを保存します。 ``output_dir`` には任意のディレクトリ名を指定できます。対応している場合は ``activities`` で ``CPU`` または ``GPU`` を選び、 ``num_steps`` で反復回数を制限します。"
+
+#: user_guide/client_api.rst:66
+msgid "Stop each replica that returned ``requires_stop=true``. TRT-LLM 1.2.1 uses the local PyExecutor when environment-based profiling is off. MPI replicas require native engine support. Profiling affects latency. For SGLang releases that require an admin key, set ``admin_api_key`` at launch."
+msgstr "``requires_stop=true`` を返した各レプリカで停止してください。TRT-LLM 1.2.1 は環境変数によるプロファイリングが無効な場合にローカルの PyExecutor を使用します。MPI レプリカはエンジン側の対応が必要です。プロファイリングはレイテンシに影響します。 管理者キーが必要な SGLang では、起動時に ``admin_api_key`` を設定してください。"
+
+#: user_guide/client_api.rst:68
+msgid "SGLang records CPU operators and GPU kernels by default. Xinference disables Python stack capture and tensor shape recording to limit memory use while other replicas export their traces."
+msgstr "SGLang は既定で CPU 演算と GPU カーネルを記録します。他のレプリカがトレースを出力する間のメモリ使用量を抑えるため、Xinference は Python の呼び出しスタックとテンソル形状の記録を無効にします。"

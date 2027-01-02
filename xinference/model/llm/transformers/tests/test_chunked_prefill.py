@@ -1546,6 +1546,88 @@ async def test_prefix_cache_repeated_prompt(monkeypatch, tmp_path):
     await model.stop_scheduler()
 
 
+@pytest.mark.parametrize("hybrid", [False, True])
+def test_prefix_cache_byte_budget(monkeypatch, tmp_path, hybrid):
+    from ..kv_cache import RequestKVCache
+    from ..prefix_cache import PrefixCache
+
+    engine = _make_model(
+        monkeypatch, tmp_path, _config(), hybrid=hybrid
+    )._chunked_engine
+    ids = list(range(3, 12))
+    src = RequestKVCache(engine.traits, block_size=1)
+    src.reserve(len(ids))
+    engine._forward_arrays([src], [ids])
+    # Include any fixed-size conv/recurrent states, but not unused capacity.
+    size = src.memory_bytes()
+    src.reserve(len(ids) + 32)
+    assert src.memory_bytes() > size
+
+    def unexpected_allocation(*args, **kwargs):
+        pytest.fail("allocated a snapshot that cannot fit")
+
+    small = PrefixCache(engine.traits, block_size=64, max_bytes=size - 1, min_tokens=1)
+    with monkeypatch.context() as patch:
+        patch.setattr(RequestKVCache, "_grow_attention", unexpected_allocation)
+        patch.setattr(torch.Tensor, "clone", unexpected_allocation)
+        assert not small.add(ids, src)
+    assert len(small) == small.memory_bytes == 0
+
+    exact = PrefixCache(engine.traits, block_size=64, max_bytes=size, min_tokens=1)
+    assert exact.add(ids, src)
+    _, entry = exact.match(ids)
+    assert entry.cache.memory_bytes() == exact.memory_bytes == size
+    engine._forward_arrays([src], [[12]])
+    assert not exact.add(ids + [12], src)
+    assert exact.match(ids) == (len(ids), entry)
+    assert exact.memory_bytes == size
+
+
+def test_prefix_cache_partial_snapshot_and_restore(monkeypatch):
+    from ..kv_cache import RequestKVCache
+    from ..prefix_cache import PrefixCache
+
+    engine = _continuation_engine("llama")
+    assert engine.probe()
+    ids = list(range(3, 19))
+    src = RequestKVCache(engine.traits, block_size=1)
+    src.reserve(len(ids))
+    engine._forward_arrays([src], [ids])
+    size = src.memory_bytes()
+    cache = PrefixCache(engine.traits, block_size=64, max_bytes=size, min_tokens=1)
+    assert cache.add(ids, src)
+    _, first = cache.match(ids)
+
+    # Replacing a full cache must free the old buffers before copying any KV.
+    copy_from = RequestKVCache.copy_from
+
+    def check_eviction(dst, source, length):
+        assert first.cache.memory_bytes() == cache.memory_bytes == 0
+        copy_from(dst, source, length)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(RequestKVCache, "copy_from", check_eviction)
+        assert cache.add(ids[:12], src)
+    matched, entry = cache.match(ids)
+    assert matched == 12 and cache.memory_bytes == size * 3 // 4
+
+    # The next eviction removes the entry that is itself the copy source.
+    assert cache.add(ids[:8], entry.cache)
+    matched, entry = cache.match(ids)
+    assert matched == 8 and cache.memory_bytes == size // 2
+
+    dst = RequestKVCache(engine.traits)
+    dst.reserve(len(ids))
+    with monkeypatch.context() as patch:
+        patch.setattr(torch.Tensor, "clone", lambda *_: pytest.fail("redundant clone"))
+        dst.copy_from(entry.cache, 7)
+    for layer in engine.traits.layers:
+        for expected, actual in zip(
+            src.attention_state(layer.idx), dst.attention_state(layer.idx)
+        ):
+            assert torch.equal(expected[:, :, :7, :], actual)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("hybrid", [False, True])
 async def test_prefix_cache_copy_states(monkeypatch, tmp_path, hybrid):
@@ -1580,19 +1662,31 @@ async def test_prefix_cache_copy_states(monkeypatch, tmp_path, hybrid):
     dst.reserve(len(ids))
     dst.copy_from(entry.cache, len(ids))
     assert dst.length == len(ids)
+
+    def check_copies(original, saved, restored):
+        assert torch.equal(original, saved) and torch.equal(saved, restored)
+        tensors = (original, saved, restored)
+        assert len({t.untyped_storage().data_ptr() for t in tensors}) == 3
+
     for layer_traits in engine._traits.layers:
         if layer_traits.attention:
             src_state = src.attention_state(layer_traits.idx)
+            cached_state = entry.cache.attention_state(layer_traits.idx)
             dst_state = dst.attention_state(layer_traits.idx)
-            assert src_state is not None and dst_state is not None
-            assert torch.equal(src_state[0], dst_state[0])
-            assert torch.equal(src_state[1], dst_state[1])
+            assert src_state and cached_state and dst_state
+            for states in zip(src_state, cached_state, dst_state):
+                check_copies(*states)
         if layer_traits.linear:
             src_linear = src.linear_state(layer_traits.idx)
+            cached_linear = entry.cache.linear_state(layer_traits.idx)
             dst_linear = dst.linear_state(layer_traits.idx)
             for kind in ("conv", "rec"):
                 for state_idx, tensor in src_linear[kind].items():
-                    assert torch.equal(tensor, dst_linear[kind][state_idx])
+                    check_copies(
+                        tensor,
+                        cached_linear[kind][state_idx],
+                        dst_linear[kind][state_idx],
+                    )
 
     next_token = 7
     src_logits = engine._forward_arrays([src], [[next_token]])

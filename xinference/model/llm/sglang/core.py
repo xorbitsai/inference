@@ -400,6 +400,11 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
         {"logprobs", "text_response_format", "response_format"}
     )
 
+    def engine_controls(self):
+        from ..engine_controls import SGLangControls
+
+        return SGLangControls(self)
+
     def supports_chat_priority(self) -> bool:
         return bool(
             (getattr(self, "_model_config", None) or {}).get(
@@ -640,12 +645,8 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
                 self._model_config, nixl_config, sgl.__version__, self._n_worker
             )
         if cache_config is not None:
-            from packaging.version import Version
-
             from .xavier.config import configure_xavier
 
-            if Version(sgl.__version__) < Version("0.5.21"):
-                raise ValueError("SGLang Xavier requires SGLang >= 0.5.21")
             if self._n_worker != 1:
                 raise ValueError("SGLang Xavier requires one worker per replica")
             # Names the writing replica in transfer logs and statistics. The
@@ -855,6 +856,7 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
                 self._engine.shutdown()
                 self._engine = None
         finally:
+            self._control_profile_engine = None
             self._prefill_tokenizer = None
             self._gc_freeze.close()
 
@@ -1798,9 +1800,32 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
                 pass
         return prepared
 
+    def _validate_hybrid_handoff_input(
+        self,
+        messages: Optional[List[Dict]] = None,
+        image_data: Optional[Union[List[str], str]] = None,
+    ) -> None:
+        cache = getattr(self, "_xavier_cache_config", None) or {}
+        if not cache.get("identity", {}).get("hybrid_layers"):
+            return
+        # SRT disables the vision processor but can still accept images. Its
+        # language_model_only flag rejects these Qwen architectures at launch.
+        if image_data or any(
+            isinstance(message.get("content"), list)
+            and any(
+                not isinstance(part, dict) or part.get("type") != "text"
+                for part in message["content"]
+            )
+            for message in messages or []
+        ):
+            raise InvalidModelRequestError(
+                "SGLang hybrid Qwen Xavier handoff supports text input only"
+            )
+
     async def async_count_tokens(
         self, messages: List[Dict], config: Optional[Dict] = None
     ) -> int:
+        self._validate_hybrid_handoff_input(messages)
         config = copy.deepcopy(config or {})
         messages = copy.deepcopy(messages)
         if is_forced_tool_choice(config):
@@ -1911,6 +1936,7 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
         generate_config: Optional[Dict] = None,
         request_id: Optional[str] = None,
     ) -> Union[ChatCompletion, AsyncGenerator[ChatCompletionChunk, None]]:
+        self._validate_hybrid_handoff_input(messages)
         config = dict(generate_config or {})
         continuous_usage = continuous_usage_requested(config)
         anthropic = config.get("_anthropic_request", False)
@@ -2102,6 +2128,7 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
         tools: Optional[List[Dict]] = None,
         request_id: Optional[str] = None,
     ) -> Union[Completion, AsyncGenerator[CompletionChunk, None]]:
+        self._validate_hybrid_handoff_input(image_data=image_data)
         config = dict(generate_config or {})
         config_request_id = config.pop("request_id", None)
         if request_id is None and config_request_id is not None:

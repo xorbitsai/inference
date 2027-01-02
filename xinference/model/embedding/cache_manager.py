@@ -1,5 +1,5 @@
 import os
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, List
 
 from ..cache_manager import CacheManager
 
@@ -33,21 +33,19 @@ class EmbeddingCacheManager(CacheManager):
             self._model_family.model_name, spec
         )
         self.cache_helper._cache_dir = self._cache_dir
+        self.cache_helper._owner = self
 
     def get_cache_status(self) -> bool:
         return self.cache_helper.get_cache_status()
 
+    @staticmethod
+    def get_user_defined_families() -> List[Any]:
+        from .custom import get_user_defined_embeddings
+
+        return get_user_defined_embeddings()
+
     def cache(self) -> str:
-        spec = self._model_family.model_specs[0]
-        if spec.model_uri is not None:
-            return self.cache_helper.cache_uri()
-        if getattr(spec, "auxiliary_files", None):
-            return self.cache_helper.cache()
-        if spec.model_hub == "huggingface":
-            return self.cache_helper.cache_from_huggingface()
-        if spec.model_hub == "modelscope":
-            return self.cache_helper.cache_from_modelscope()
-        raise ValueError(f"Unknown model hub: {spec.model_hub}")
+        return self.cache_helper.cache()
 
     def cache_sentence_transformers_config(self) -> None:
         spec = self._model_family.model_specs[0]

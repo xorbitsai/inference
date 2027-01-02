@@ -10781,6 +10781,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         replica_id: int,
         topology: Optional[ReplicaInfo],
         instance: Optional[int],
+        *,
+        allow_draining: bool = False,
     ) -> bool:
         return (
             topology is not None
@@ -10790,7 +10792,10 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             in self._replica_model_uid_to_worker
             and getattr(self, "_replica_instances", {}).get((model_uid, replica_id))
             == instance
-            and not SupervisorActor._replica_is_draining(self, model_uid, replica_id)
+            and (
+                allow_draining
+                or not SupervisorActor._replica_is_draining(self, model_uid, replica_id)
+            )
         )
 
     def _replica_is_draining(self, model_uid: str, replica_id: int) -> bool:
@@ -13065,6 +13070,11 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 "Agent cache capabilities unavailable for %s", model_uid, exc_info=True
             )
             return None
+
+    async def engine_control(self, model_uid: str, operation: str, options: dict):
+        from .engine_control import dispatch
+
+        return await dispatch(self, model_uid, operation, options)
 
     async def update_cache_session(self, model_uid: str, session: dict) -> bool:
         if not await self._supports_agent_cache_lifecycle(model_uid):

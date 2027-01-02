@@ -553,3 +553,31 @@ msgstr "生成图片和视频时，``n`` 必须是正整数，默认值为 ``1``
 #: user_guide/client_api.rst:146
 msgid "For a measured return window, send ``wait_window_ms`` with ``expected_wait_ms`` on a ``waiting`` update. The two integer offsets from now (0 to 300000 ms) must bracket the estimate. They override the fixed retention window. The end must be later than the start. LMCache schedules prefetch for the start and skips it if the worker wakes after the window closes."
 msgstr "如有实测的返回时间范围，请在 ``waiting`` 更新中同时发送 ``wait_window_ms`` 和 ``expected_wait_ms``。前者包含两个相对当前时间的整数偏移量（0 至 300000 毫秒），预估值必须在此范围内。该范围会覆盖固定的缓存保留时间窗。结束时间必须晚于开始时间。LMCache 计划在时间窗开始时预取。如果工作线程在时间窗结束后才唤醒，则跳过本次预取。"
+
+#: user_guide/client_api.rst:16
+msgid "Engine caches and profiling"
+msgstr "引擎缓存与性能分析"
+
+#: user_guide/client_api.rst:19
+msgid "Use a synchronous or asynchronous LLM handle. The default target is every active replica. Select a ``replica_id`` or a P/D ``role`` (``prefill`` or ``decode``). Check ``success`` and ``replicas`` even on HTTP 200. A failure on one replica does not undo successful operations on others."
+msgstr "同步和异步 LLM 句柄均可用。默认操作所有活跃副本。可用 ``replica_id`` 指定副本，也可用 ``role`` 选择 P/D 角色（``prefill`` 或 ``decode``）。即使 HTTP 状态码为 200，也要检查 ``success`` 和 ``replicas``。单个副本失败不会回滚其他副本已完成的操作。"
+
+#: user_guide/client_api.rst:43
+msgid "Send selectors as query parameters for GET and JSON fields for POST. With authentication enabled, GET requires ``models:list`` and POST requires ``models:write``."
+msgstr "GET 用查询参数选择目标，POST 用 JSON 字段。启用认证后，GET 需要 ``models:list`` 权限，POST 需要 ``models:write`` 权限。"
+
+#: user_guide/client_api.rst:52
+msgid "Flush while idle. The default clears local prefix caches. vLLM also accepts ``cache_type`` values ``mm`` and ``encoder`` when available. Xavier can restore shared prefixes after a local reset. To include native single-pool Xavier storage, use ``scope=\"all\"`` without replica or role filters. Check ``shared_cache``. Distributed history, P/D transfers, external stores and leased pages cannot be cleared this way."
+msgstr "请在引擎空闲时清理缓存。默认清理本地前缀缓存。支持的 vLLM 版本还可将 ``cache_type`` 设为 ``mm`` 或 ``encoder``。本地清理后，Xavier 仍可恢复共享前缀。要同时清理原生单池 Xavier 存储，请使用 ``scope=\"all\"`` 且不指定副本或角色，并检查 ``shared_cache``。此操作无法清理分布式历史缓存、P/D 传输数据、外部存储或租约占用的页面。"
+
+#: user_guide/client_api.rst:54
+msgid "Check ``profiling`` and ``profile_options`` before starting. Configure the vLLM profiler at launch. SGLang and TRT-LLM write traces under the worker’s ``XINFERENCE_HOME/profiles``. The optional ``output_dir`` is a directory name. Use ``activities`` to select ``CPU`` or ``GPU`` and ``num_steps`` to limit iterations where supported."
+msgstr "开始前请检查 ``profiling`` 和 ``profile_options``。vLLM 需在启动时配置性能分析器。SGLang 和 TRT-LLM 将跟踪文件写入工作节点的 ``XINFERENCE_HOME/profiles`` 下。可用 ``output_dir`` 指定子目录名。引擎支持时，可用 ``activities`` 选择 ``CPU`` 或 ``GPU``，用 ``num_steps`` 限制迭代次数。"
+
+#: user_guide/client_api.rst:66
+msgid "Stop each replica that returned ``requires_stop=true``. TRT-LLM 1.2.1 uses the local PyExecutor when environment-based profiling is off. MPI replicas require native engine support. Profiling affects latency. For SGLang releases that require an admin key, set ``admin_api_key`` at launch."
+msgstr "请对返回 ``requires_stop=true`` 的每个副本停止采集。未通过环境变量启用性能分析时，TRT-LLM 1.2.1 使用本地 PyExecutor。MPI 副本要求引擎原生支持。采集会影响延迟。如果 SGLang 版本要求管理员密钥，请在启动时设置 ``admin_api_key``。"
+
+#: user_guide/client_api.rst:68
+msgid "SGLang records CPU operators and GPU kernels by default. Xinference disables Python stack capture and tensor shape recording to limit memory use while other replicas export their traces."
+msgstr "SGLang 默认记录 CPU 算子和 GPU 内核。为限制其他副本导出跟踪文件期间的内存占用，Xinference 关闭了 Python 调用栈和张量形状采集。"
