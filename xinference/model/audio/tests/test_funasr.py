@@ -233,6 +233,35 @@ def test_funasr_converts_sentences_without_speaker(monkeypatch):
     assert len(response["words"]) == 2
 
 
+@pytest.mark.parametrize("timing", [{}, {"timestamp": []}, {"timestamp": [None]}])
+def test_funasr_keeps_vad_sentences_without_word_times(monkeypatch, timing):
+    """SenseVoiceSmall can return VAD boundaries without token timestamps."""
+    _install_fake_funasr(monkeypatch)
+    monkeypatch.setattr(
+        "xinference.model.audio.funasr.decode_audio", lambda audio, sr: range(4 * sr)
+    )
+    result = {
+        **timing,
+        "text": "hello world",
+        "sentence_info": [
+            {"start": 420, "end": 1460, "text": "hello", "timestamp": []},
+            {"start": 2900, "end": 3720, "text": "world", "timestamp": []},
+        ],
+    }
+
+    response = _new_funasr_model([result]).transcriptions(
+        b"audio", response_format="verbose_json", sentence_timestamp=True
+    )
+
+    assert response["text"] == "hello world"
+    assert response["duration"] == 4
+    assert response["words"] == []
+    assert response["segments"] == [
+        {"id": 0, "start": 0.42, "end": 1.46, "text": "hello"},
+        {"id": 1, "start": 2.9, "end": 3.72, "text": "world"},
+    ]
+
+
 def test_funasr_converts_vad_segment_sentences():
     """With ``spk_mode="vad_segment"`` FunASR 1.2.7 puts the text of a
     sentence under ``sentence`` and sets no ``text``."""
