@@ -106,6 +106,41 @@ def test_mlx_audio_stt_maps_qwen_arguments_and_verbose_result(monkeypatch):
     }
 
 
+@pytest.mark.parametrize(
+    "language, passed, returned, reported",
+    [
+        ("zh", {"language": "Chinese"}, ["Chinese"], "Chinese"),
+        # mlx-audio would put "auto" into the prompt as the name of a language.
+        ("auto", {}, ["Chinese"], "Chinese"),
+        (None, {}, ["Chinese", "English", "Chinese"], "Chinese,English"),
+    ],
+)
+def test_mlx_audio_stt_reports_qwen_language_as_text(
+    monkeypatch, language, passed, returned, reported
+):
+    _mock_mlx_audio_decoder(monkeypatch)
+    calls = []
+
+    def generate(audio, **kwargs):
+        calls.append(kwargs)
+        # mlx-audio returns the language of each chunk of the audio.
+        return SimpleNamespace(text="你好", language=returned)
+
+    model = MLXAudioSTTModel(
+        "uid",
+        "/fake/path",
+        _model_spec("Qwen3-ASR-0.6B", "qwen3_asr"),
+    )
+    model._model = SimpleNamespace(generate=generate, sample_rate=16000)
+
+    result = model.transcriptions(
+        b"audio", language=language, response_format="verbose_json"
+    )
+
+    assert calls == [{"temperature": 0, **passed}]
+    assert result["language"] == reported
+
+
 def test_mlx_audio_stt_maps_fun_asr_prompt_to_context(monkeypatch):
     _mock_mlx_audio_decoder(monkeypatch, expected_sample_rate=8000)
 
