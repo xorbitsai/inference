@@ -72,7 +72,8 @@ class Glm5ToolParser(ToolParser):
                 if first_end == -1:
                     first_end = match.start()
                 if (
-                    depth >= 1
+                    closed_end == -1
+                    and depth >= 1
                     and self._CLOSED_BEFORE_END_RE.search(text, start, match.start())
                     is not None
                 ):

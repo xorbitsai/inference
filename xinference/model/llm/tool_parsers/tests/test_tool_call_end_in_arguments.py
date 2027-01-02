@@ -338,3 +338,15 @@ def test_glm5_unterminated_value_still_held_on_length_truncation():
         assert TOOL_PARSERS["glm5"]().extract_tool_calls(text) == [(text, None, None)]
     finally:
         output_truncated_var.reset(token)
+
+
+@pytest.mark.parametrize("size", [1, 7, 1000])
+def test_glm5_literal_opener_does_not_merge_next_call_after_prose(size):
+    first = {"path": "a.md", "content": 'START = "<arg_value>"'}
+    second = {"path": "b.md", "content": "plain"}
+    text = _glm(first) + " Next. " + _glm(second)
+
+    assert _complete("glm5", text) == (" Next. ", [first, second])
+    content, calls = _stream("glm5", text, size)
+    assert content == " Next. "
+    assert [json.loads(call) for call in calls] == [first, second]
