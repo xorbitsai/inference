@@ -5,8 +5,8 @@ from typing import Any, Dict, Iterator, List, Optional, Tuple, Union
 from . import register_tool_parser
 from .abstract_tool_parser import (
     ToolParser,
-    find_outside_tagged_values,
     flush_with_finish_reason,
+    output_truncated_var,
 )
 from .argument_stream import ArgumentStart, tagged_string_start
 
@@ -25,6 +25,20 @@ class Glm5ToolParser(ToolParser):
 
     """
 
+    _VALUE_START = "<arg_value>"
+    _VALUE_END = "</arg_value>"
+    _ARG_OPEN = re.compile(r"\s*<arg_key>([^<>]+)</arg_key>\s*<arg_value>")
+    _VALUE_TAG_RE = re.compile(r"<arg_value>|</arg_value>")
+    _BLOCK_TAG_RE = re.compile(r"<tool_call>|</tool_call>|<arg_value>|</arg_value>")
+    _AFTER_VALUE_RE = re.compile(r"\s*(?:<arg_key>[^<>]+</arg_key>\s*<arg_value>|\Z)")
+    _AFTER_VALUE_IN_BLOCK_RE = re.compile(
+        r"\s*(?:<arg_key>[^<>]+</arg_key>\s*<arg_value>|</tool_call>)"
+    )
+    _NEXT_BLOCK_PATTERN = re.compile(
+        r"\s*<tool_call>\s*[^<>\s][^<>]*<arg_key>[^<>]+</arg_key>\s*<arg_value>"
+    )
+    _CLOSED_BEFORE_END_RE = re.compile(r"</arg_value>\s*\Z")
+
     def __init__(self):
         """
         Initialize the GLM5 tool parser.
@@ -32,9 +46,85 @@ class Glm5ToolParser(ToolParser):
         super().__init__()
         self.tool_call_start_token = "<tool_call>"
         self.tool_call_end_token = "</tool_call>"
-        self.tool_arg_regex = re.compile(
-            r"<arg_key>(.*?)</arg_key>\s*<arg_value>(.*?)</arg_value>", re.DOTALL
-        )
+
+    def _find_tool_call_end(self, text: str, start: int, final: bool = False) -> int:
+        depth = 0
+        call_depths: List[int] = []
+        first_end = -1
+        closed_end = -1
+        last_end = -1
+        for match in self._BLOCK_TAG_RE.finditer(text, start):
+            token = match[0]
+            if token == self.tool_call_start_token:
+                if self._NEXT_BLOCK_PATTERN.match(text, match.start()) is not None:
+                    if closed_end != -1:
+                        return closed_end
+                    call_depths.append(depth)
+            elif token == self._VALUE_START:
+                depth += 1
+            elif token == self._VALUE_END:
+                # A value closer followed by another arg or </tool_call>, with no
+                # new <tool_call> since the previous </tool_call>, means that
+                # earlier </tool_call> was literal text inside this still-open value.
+                if (
+                    closed_end != -1
+                    and self._AFTER_VALUE_IN_BLOCK_RE.match(text, match.end())
+                    is not None
+                    and text.find(self.tool_call_start_token, last_end, match.start())
+                    == -1
+                ):
+                    closed_end = -1
+                if depth == 1:
+                    if (
+                        self._AFTER_VALUE_IN_BLOCK_RE.match(text, match.end())
+                        is not None
+                    ):
+                        depth = 0
+                elif depth > 1:
+                    depth -= 1
+            else:
+                if depth == 0:
+                    return closed_end if closed_end != -1 else match.start()
+                if call_depths and depth == call_depths[-1]:
+                    call_depths.pop()
+                    continue
+                if self._NEXT_BLOCK_PATTERN.match(text, match.end()) is not None:
+                    return match.start()
+                last_end = match.start()
+                if first_end == -1:
+                    first_end = match.start()
+                if (
+                    closed_end == -1
+                    and depth >= 1
+                    and self._CLOSED_BEFORE_END_RE.search(text, start, match.start())
+                    is not None
+                ):
+                    closed_end = match.start()
+        if final:
+            if closed_end != -1:
+                return closed_end
+            if not output_truncated_var.get():
+                return first_end
+        return -1
+
+    def _find_value_end(self, text: str, start: int) -> int:
+        depth = 1
+        first_fallback = -1
+        for match in self._VALUE_TAG_RE.finditer(text, start):
+            if match[0] == self._VALUE_START:
+                depth += 1
+                continue
+            if depth == 1:
+                if self._AFTER_VALUE_RE.match(text, match.end()) is not None:
+                    return match.start()
+                continue
+            depth -= 1
+            if (
+                first_fallback == -1
+                and self._AFTER_VALUE_RE.match(text, match.end()) is not None
+            ):
+                first_fallback = match.start()
+        return first_fallback
 
     def _tool_call_blocks(
         self, text: str, position: int = 0, final: bool = False
@@ -43,15 +133,7 @@ class Glm5ToolParser(ToolParser):
         start_token = self.tool_call_start_token
         end_token = self.tool_call_end_token
         while (start := text.find(start_token, position)) != -1:
-            end = find_outside_tagged_values(
-                text,
-                end_token,
-                start + len(start_token),
-                "<arg_value>",
-                "</arg_value>",
-                start_token,
-                final,
-            )
+            end = self._find_tool_call_end(text, start + len(start_token), final=final)
             if end == -1:
                 return
             position = end + len(end_token)
@@ -71,12 +153,18 @@ class Glm5ToolParser(ToolParser):
             return function_call_str, None, None
 
         arguments: Dict[str, Any] = {}
-        for key, value in self.tool_arg_regex.findall(function_call_str):
-            key = key.strip()
+        position = arg_start if arg_start != -1 else len(function_call_str)
+        while (match := self._ARG_OPEN.match(function_call_str, position)) is not None:
+            end = self._find_value_end(function_call_str, match.end())
+            if end == -1:
+                break
+            key = match[1].strip()
+            value = function_call_str[match.end() : end]
             # A string value sits inline between the tags, so its whitespace is data.
             if not self._is_string_parameter(function_name, key):
                 value = self._decode_argument(function_name, key, value.strip())
             arguments[key] = value
+            position = end + len(self._VALUE_END)
 
         return None, function_name, arguments
 
