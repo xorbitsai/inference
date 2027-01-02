@@ -95,6 +95,58 @@ def test_ideogram46_selects_checkpoint_and_engine(
     assert model.model_family.model_id == spec.model_id
 
 
+@pytest.mark.parametrize(
+    ("model_format", "quantization"),
+    [("DIFFUSERS", "fp8"), ("Diffusers", "FP8"), ("diffusers", "FP8"), (None, "fp8")],
+)
+def test_create_image_model_matches_format_and_quantization_case_insensitively(
+    monkeypatch, model_format, quantization
+):
+    monkeypatch.setattr(
+        subprocess, "run", Mock(return_value=SimpleNamespace(returncode=0))
+    )
+    model = create_image_model_instance(
+        model_uid="ideogram46-case-test",
+        model_name=IDEOGRAM46_MODEL_NAME,
+        model_engine="diffusers",
+        model_path="/local/ideogram46",
+        download_hub="huggingface",
+        model_format=model_format,
+        quantization=quantization,
+        enable_virtual_env=False,
+    )
+    assert isinstance(model, Ideogram46DiffusersImageModel)
+    assert model.model_family.quantization == "FP8"
+    assert model.model_family.model_id == "ideogram-ai/Ideogram-4.6-dev-fp8"
+
+
+@pytest.mark.parametrize(
+    ("model_format", "quantization", "message"),
+    [
+        ("PYTORCH", "FP8", "cannot be run on engine"),
+        ("DIFFUSERS", "int8", "does not support quantization"),
+    ],
+)
+def test_image_model_still_rejects_unsupported_format_or_quantization(
+    monkeypatch, model_format, quantization, message
+):
+    monkeypatch.setattr(
+        subprocess, "run", Mock(return_value=SimpleNamespace(returncode=0))
+    )
+    with patch.object(ImageCacheManager, "cache") as cache:
+        with pytest.raises(ValueError, match=message):
+            create_image_model_instance(
+                model_uid="ideogram46-case-test",
+                model_name=IDEOGRAM46_MODEL_NAME,
+                model_engine="diffusers",
+                download_hub="huggingface",
+                model_format=model_format,
+                quantization=quantization,
+                enable_virtual_env=False,
+            )
+    cache.assert_not_called()
+
+
 @pytest.mark.parametrize("quantization", [None, "BF16"])
 def test_ideogram46_bf16_missing_diffusers_fails_before_cache(
     monkeypatch, quantization

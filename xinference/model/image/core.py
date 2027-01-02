@@ -324,7 +324,9 @@ def match_diffusion(
         and getattr(spec, "quantization", None)
     }
     if quantization and quantizations:
-        if quantization not in quantizations:
+        from .engine_family import _option_matches
+
+        if not any(_option_matches(quantization, q) for q in quantizations):
             raise ValueError(
                 f"Image model {model_name} does not support quantization "
                 f"{quantization!r}; available: {sorted(quantizations)}."
@@ -332,7 +334,7 @@ def match_diffusion(
         candidates = [
             spec
             for spec in candidates
-            if getattr(spec, "quantization", None) == quantization
+            if _option_matches(quantization, getattr(spec, "quantization", None))
         ]
 
     if download_hub == "modelscope" or (
