@@ -1023,8 +1023,15 @@ export function SpeechPanel({ form, model }: CapabilityFormProps) {
   const { t } = useI18n();
   const isMusicGeneration = model.model_ability.includes(ModelAbility.Text2music);
   const format = useWatch('response_format', form);
-  const { acceptsLanguage, canStream, isAceMusic, isZonos3, offerPcm, responseFormat } =
-    getSpeechOptions(model, format);
+  const {
+    acceptsLanguage,
+    acceptsPromptText,
+    canStream,
+    isAceMusic,
+    isZonos3,
+    offerPcm,
+    responseFormat,
+  } = getSpeechOptions(model, format);
   const stream = useWatch('stream', form);
   useEffect(() => {
     if (format === 'pcm' && responseFormat !== 'pcm') {
@@ -1048,7 +1055,7 @@ export function SpeechPanel({ form, model }: CapabilityFormProps) {
     supportsVoiceCloning && Array.isArray(promptSpeech) && promptSpeech.length > 0;
   const showPromptSpeech = supportsVoiceCloning;
   const showPromptText =
-    !isZonos3 && supportsVoiceCloning && (!supportsVoiceDesign || hasPromptSpeech);
+    acceptsPromptText && supportsVoiceCloning && (!supportsVoiceDesign || hasPromptSpeech);
   const showVoiceInstruction = supportsVoiceDesign && !hasPromptSpeech;
   const showInstruct = showVoiceInstruction || isMusicGeneration;
   const instructLabel = isMusicGeneration

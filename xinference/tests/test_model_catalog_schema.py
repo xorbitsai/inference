@@ -291,11 +291,22 @@ def test_grouped_audio_requires_valid_engine_and_sources(tmp_path):
     spec = {"engine": "vLLM", "model_src": record.pop("model_src")}
     record["model_specs"] = [spec]
     validate(tmp_path, "audio", [record])
+    record["model_specs"] = [
+        {
+            **spec,
+            "engine": "GGML",
+            "model_format": "gguf",
+            "quantization": "q4_0",
+            "cache_config": {"allow_patterns": ["gguf/*.gguf"]},
+        }
+    ]
+    validate(tmp_path, "audio", [record])
     for bad_spec in (
         {"model_src": spec["model_src"]},
         {**spec, "engine": "unsupported"},
         {**spec, "model_src": {"huggingface": {"model_id": "org/demo", "typo": 1}}},
         {**spec, "virtualenv": {"packages": "vllm"}},
+        {**spec, "cache_config": {"ignore_paterns": []}},
     ):
         record["model_specs"] = [bad_spec]
         with pytest.raises(ValueError):

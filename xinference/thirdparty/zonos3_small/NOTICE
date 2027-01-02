@@ -1,0 +1,55 @@
+zonos3 — Zonos3-Small inference engine
+
+This repository contains code copied, with the modifications stated in each file's header, from the following
+projects. Each copied file keeps its original SPDX licence header and carries a line
+"# Vendored from <project> <version>: <path>; changes: <summary>". Licence texts are in LICENSES/.
+
+vLLM 0.32.0 (Apache-2.0, Copyright contributors to the vLLM project)
+  zonos3/kernels/_skinny_gemm.py        vllm/model_executor/kernels/linear/cute_dsl/_skinny_gemm.py
+  zonos3/kernels/skinny_gemm.py         vllm/model_executor/kernels/linear/cute_dsl/skinny_gemm.py
+
+FlashInfer 0.7.0.post1 (Apache-2.0, Copyright FlashInfer team)
+  zonos3/kernels/delta_rule/delta_rule_sm90.py          flashinfer/gdn_kernels/delta_rule_dsl/delta_rule_sm90.py
+  zonos3/kernels/delta_rule/alpha.py                    flashinfer/gdn_kernels/delta_rule_dsl/alpha.py
+  zonos3/kernels/delta_rule/collective_store_tma.py     flashinfer/gdn_kernels/delta_rule_dsl/collective_store_tma.py
+  zonos3/kernels/delta_rule/collective_inverse_hmma.py  flashinfer/gdn_kernels/delta_rule_dsl/collective_inverse_hmma.py
+  zonos3/kernels/delta_rule/custom_compile_cache.py     flashinfer/gdn_kernels/delta_rule_dsl/custom_compile_cache.py
+  zonos3/kernels/delta_rule/helpers.py                  flashinfer/gdn_kernels/delta_rule_dsl/helpers.py
+  zonos3/kernels/delta_rule/schedule.py                 flashinfer/gdn_kernels/delta_rule_dsl/schedule.py
+  zonos3/kernels/delta_rule/varlen_helper.py            flashinfer/gdn_kernels/delta_rule_dsl/varlen_helper.py
+  zonos3/kernels/delta_rule/_utils.py                   flashinfer/utils.py (get_device_sm_count, _get_cache_buf)
+
+Hugging Face Transformers 4.57.3 (Apache-2.0, Copyright The HuggingFace Inc. team)
+  zonos3/tokenizer.py (bytes_to_unicode, get_pairs, BPE loop)  transformers/models/gpt2/tokenization_gpt2.py
+
+TorchAudio 2.9.1 (BSD-2-Clause, Copyright Facebook Inc.)
+  zonos3/audio.py (sinc_kernel, apply_sinc_kernel)      torchaudio/functional/functional.py
+
+sglang-omni, Zyphra Zonos3 port (zyphra_routes, 2026-11-03) (Apache-2.0)
+  from sglang_omni/models/zonos3/components/:
+  zonos3/codec/codec.py                       codec.py
+  zonos3/codec/codec_layers.py                codec_layers.py
+  zonos3/codec/codec_transformer.py           codec_transformer.py
+  zonos3/codec/istft_head.py                  istft_head.py
+  zonos3/codec/stream.py                      codec_stream.py (+ batched_decode.py, streaming_vocoder.py)
+  zonos3/codec/export.py                      loader helpers of codec.py / codec_layers.py
+  zonos3/codec/codec_encoder.py               codec_encoder.py
+  zonos3/codec/codec_encoder_layers.py        codec_encoder_layers.py
+  zonos3/codec/teacher.py                     semantic_features.py
+  zonos3/codec/export_encoder.py              loader helpers of codec_encoder.py / semantic_features.py
+  zonos3/codec/kernels/{codec_kernels,codec_decoder_kernels,codec_encoder_kernels,encoder_norm_kernels,
+    teacher_kernels,teacher_norm_kernels}.py  same names; Triton kernels rewritten in CuTe DSL
+  tests/oracles/*.py                          the Triton originals, used only as test oracles
+
+Zyphra/ZONOS3-Small-Modal (Apache-2.0)
+  from sglang_omni/models/zonos3/:
+  zonos3/nvfp4.py                             nvfp4.py (pure-torch NVFP4 quantization/dequantization)
+  zonos3/nvfp4_gptq.py                        nvfp4_gptq.py
+  zonos3/kernels/nvfp4_moe_cute.py            nvfp4_moe.cu (rewritten in CuTe DSL)
+  zonos3/kernels/nvfp4_moe.py                 nvfp4_moe.py
+  zonos3/kernels/nvfp4_moe_prefill_cute.py    nvfp4_moe_prefill.cu (rewritten in CuTe DSL)
+  zonos3/kernels/nvfp4_moe_prefill.py         nvfp4_moe_prefill.py
+
+Runtime dependencies (not redistributed here): PyTorch (BSD-3-Clause), NVIDIA CUTLASS Python DSL
+(nvidia-cutlass-dsl, NVIDIA Software License Agreement), quack-kernels (Apache-2.0), flash-attn-4
+(BSD-3-Clause), apache-tvm-ffi (Apache-2.0), cuda-bindings (NVIDIA Software License).

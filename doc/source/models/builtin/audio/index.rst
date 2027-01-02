@@ -165,3 +165,5 @@ The following is a list of built-in audio models in Xinference:
    yue2-3b
 
    zonos3-mini
+
+   zonos3-small

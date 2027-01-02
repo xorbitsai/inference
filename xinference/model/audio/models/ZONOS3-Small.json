@@ -1,0 +1,292 @@
+[
+  {
+    "version": 2,
+    "model_name": "ZONOS3-Small",
+    "model_family": "zonos3_small",
+    "model_description": "Zyphra ZONOS3-Small is a 61B (3.9B active) MoE unified audio-language model supporting 44.1 kHz TTS (with zero-shot voice cloning and voice design), multilingual ASR and speech translation, and audio understanding (Omni).",
+    "model_ability": [
+      "text2audio",
+      "text2audio_zero_shot",
+      "text2audio_voice_cloning",
+      "text2audio_voice_design",
+      "audio2text"
+    ],
+    "multilingual": true,
+    "model_lang": [
+      "en",
+      "fr",
+      "es",
+      "de",
+      "it",
+      "pt",
+      "nl",
+      "pl",
+      "ru",
+      "sv",
+      "tr",
+      "uk",
+      "cs",
+      "da",
+      "fi",
+      "el",
+      "hu",
+      "no",
+      "ro",
+      "sk",
+      "bg",
+      "zh",
+      "ja",
+      "ko",
+      "ar",
+      "he",
+      "vi",
+      "id",
+      "th",
+      "tl",
+      "ms",
+      "ka",
+      "hi",
+      "bn",
+      "ta",
+      "te",
+      "mr",
+      "gu",
+      "kn",
+      "ml",
+      "pa",
+      "or",
+      "ur"
+    ],
+    "model_format": "pytorch",
+    "updated_at": 1798848000,
+    "virtualenv": {
+      "packages": [
+        "numpy>=1.26",
+        "soundfile>=0.13.1 ; #engine# == \"transformers\" or #engine# == \"pytorch\" or #engine# == \"sglang-omni\" or #engine# == \"ggml\"",
+        "httpx>=0.27",
+        "#system_numpy#",
+        "transformers @ https://github.com/huggingface/transformers/archive/c7965fa96761e91b547751dadd3c65fb6d50dbb3.zip ; #engine# == \"transformers\"",
+        "accelerate>=0.28.0 ; #engine# == \"transformers\"",
+        "zyphra-textnorm>=0.3.2 ; #engine# == \"transformers\"",
+        "torch>=2.5 ; #engine# == \"transformers\"",
+        "#system_torch# ; #engine# == \"transformers\"",
+        "#system_torchaudio# ; #engine# == \"transformers\"",
+        "torch==2.11.0 ; #engine# == \"pytorch\"",
+        "#system_torch# ; #engine# == \"pytorch\"",
+        "nvidia-cutlass-dsl==4.8.0 ; #engine# == \"pytorch\"",
+        "cuda-bindings>=12.8,<13 ; #engine# == \"pytorch\"",
+        "apache-tvm-ffi>=0.1.12,<0.2 ; #engine# == \"pytorch\"",
+        "quack-kernels==0.6.5 ; #engine# == \"pytorch\"",
+        "flash-attn-4==4.0.0b28 ; #engine# == \"pytorch\"",
+        "huggingface-hub>=0.34,<1.0 ; #engine# == \"pytorch\"",
+        "zyphra-textnorm==0.3.2 ; #engine# == \"pytorch\"",
+        "fastapi>=0.115 ; #engine# == \"pytorch\"",
+        "uvicorn>=0.30 ; #engine# == \"pytorch\"",
+        "websockets>=13 ; #engine# == \"pytorch\"",
+        "python-multipart>=0.0.9 ; #engine# == \"pytorch\"",
+        "av>=13 ; #engine# == \"pytorch\"",
+        "sglang-omni @ https://github.com/sgl-project/sglang-omni/archive/8ced46c8a560c15bb14229ba0594358a0a06069a.zip ; #engine# == \"sglang-omni\"",
+        "torchaudio===2.11.0 ; #engine# == \"sglang-omni\""
+      ]
+    },
+    "model_specs": [
+      {
+        "engine": "transformers",
+        "cache_config": {
+          "allow_patterns": [
+            "config.json",
+            "generation_config.json",
+            "processor_config.json",
+            "tokenizer.json",
+            "tokenizer_config.json",
+            "chat_template.jinja",
+            "model.safetensors.index.json",
+            "model-*.safetensors",
+            "wave_encoder.safetensors"
+          ]
+        },
+        "model_src": {
+          "huggingface": {
+            "model_id": "Zyphra/ZONOS3-Small",
+            "model_revision": "main"
+          },
+          "modelscope": {
+            "model_id": "Zyphra/ZONOS3-Small",
+            "model_revision": "master",
+            "cache_name": "ZONOS3-Small-modelscope"
+          }
+        }
+      },
+      {
+        "engine": "PyTorch",
+        "quantization": "q8",
+        "cache_name": "ZONOS3-Small-PyTorch-q8",
+        "cache_config": {
+          "allow_patterns": [
+            "zonos3/config.json",
+            "zonos3/tokenizer.json",
+            "zonos3/manifest.json",
+            "zonos3/lm_dense.safetensors",
+            "zonos3/refcomp.safetensors",
+            "zonos3/wave_encoder.safetensors",
+            "zonos3/codec_decoder.safetensors",
+            "zonos3/codec_encoder.safetensors",
+            "zonos3/teacher.safetensors",
+            "zonos3/lm_experts_q8.safetensors"
+          ]
+        },
+        "model_src": {
+          "huggingface": {
+            "model_id": "Zyphra/ZONOS3-Small",
+            "model_revision": "main"
+          },
+          "modelscope": {
+            "model_id": "Zyphra/ZONOS3-Small",
+            "model_revision": "master",
+            "cache_name": "ZONOS3-Small-PyTorch-q8-modelscope"
+          }
+        }
+      },
+      {
+        "engine": "PyTorch",
+        "quantization": "nvfp4",
+        "cache_name": "ZONOS3-Small-PyTorch-nvfp4",
+        "cache_config": {
+          "allow_patterns": [
+            "zonos3/config.json",
+            "zonos3/tokenizer.json",
+            "zonos3/manifest.json",
+            "zonos3/lm_dense.safetensors",
+            "zonos3/refcomp.safetensors",
+            "zonos3/wave_encoder.safetensors",
+            "zonos3/codec_decoder.safetensors",
+            "zonos3/codec_encoder.safetensors",
+            "zonos3/teacher.safetensors",
+            "zonos3/lm_experts_nvfp4.safetensors"
+          ]
+        },
+        "model_src": {
+          "huggingface": {
+            "model_id": "Zyphra/ZONOS3-Small",
+            "model_revision": "main"
+          },
+          "modelscope": {
+            "model_id": "Zyphra/ZONOS3-Small",
+            "model_revision": "master",
+            "cache_name": "ZONOS3-Small-PyTorch-nvfp4-modelscope"
+          }
+        }
+      },
+      {
+        "engine": "PyTorch",
+        "quantization": "bf16",
+        "cache_name": "ZONOS3-Small-PyTorch-bf16",
+        "cache_config": {
+          "allow_patterns": [
+            "zonos3/config.json",
+            "zonos3/tokenizer.json",
+            "zonos3/manifest.json",
+            "zonos3/lm_dense.safetensors",
+            "zonos3/refcomp.safetensors",
+            "zonos3/wave_encoder.safetensors",
+            "zonos3/codec_decoder.safetensors",
+            "zonos3/codec_encoder.safetensors",
+            "zonos3/teacher.safetensors",
+            "zonos3/lm_experts_bf16.safetensors"
+          ]
+        },
+        "model_src": {
+          "huggingface": {
+            "model_id": "Zyphra/ZONOS3-Small",
+            "model_revision": "main"
+          },
+          "modelscope": {
+            "model_id": "Zyphra/ZONOS3-Small",
+            "model_revision": "master",
+            "cache_name": "ZONOS3-Small-PyTorch-bf16-modelscope"
+          }
+        }
+      },
+      {
+        "engine": "SGLang-Omni",
+        "cache_name": "ZONOS3-Small-SGLang-Omni",
+        "cache_config": {
+          "allow_patterns": [
+            "lm/zonos3/model.safetensors",
+            "lm/zonos3/params.json",
+            "lm/zonos3/refcomp_dequantizer.pt",
+            "lm/zonos3/wave_encoder.safetensors",
+            "lm/zonos3/tokenizer/superbpe_35000_40960.json",
+            "autoencoder/generator.pt",
+            "autoencoder/heads/full_mr/step_0050000.pt",
+            "autoencoder/teacher/config.json",
+            "autoencoder/teacher/model.safetensors",
+            "registries/codec_registry.json",
+            "registries/silence_frame_opus_dual_3n_600k_sched600k_r4096_step600000.json"
+          ]
+        },
+        "model_src": {
+          "huggingface": {
+            "model_id": "Zyphra/ZONOS3-Small",
+            "model_revision": "main"
+          },
+          "modelscope": {
+            "model_id": "Zyphra/ZONOS3-Small",
+            "model_revision": "master",
+            "cache_name": "ZONOS3-Small-SGLang-Omni-modelscope"
+          }
+        }
+      },
+      {
+        "engine": "GGML",
+        "model_format": "gguf",
+        "quantization": "q4_0",
+        "cache_name": "ZONOS3-Small-GGML-q4_0",
+        "cache_config": {
+          "allow_patterns": [
+            "gguf/backbone-q4_0.gguf",
+            "gguf/refcomp.gguf",
+            "gguf/wave-encoder.gguf",
+            "gguf/zac.gguf"
+          ]
+        },
+        "model_src": {
+          "huggingface": {
+            "model_id": "Zyphra/ZONOS3-Small",
+            "model_revision": "main"
+          },
+          "modelscope": {
+            "model_id": "Zyphra/ZONOS3-Small",
+            "model_revision": "master",
+            "cache_name": "ZONOS3-Small-GGML-q4_0-modelscope"
+          }
+        }
+      },
+      {
+        "engine": "GGML",
+        "model_format": "gguf",
+        "quantization": "q8_0",
+        "cache_name": "ZONOS3-Small-GGML-q8_0",
+        "cache_config": {
+          "allow_patterns": [
+            "gguf/backbone-q8_0.gguf",
+            "gguf/refcomp.gguf",
+            "gguf/wave-encoder.gguf",
+            "gguf/zac.gguf"
+          ]
+        },
+        "model_src": {
+          "huggingface": {
+            "model_id": "Zyphra/ZONOS3-Small",
+            "model_revision": "main"
+          },
+          "modelscope": {
+            "model_id": "Zyphra/ZONOS3-Small",
+            "model_revision": "master",
+            "cache_name": "ZONOS3-Small-GGML-q8_0-modelscope"
+          }
+        }
+      }
+    ]
+  }
+]

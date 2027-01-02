@@ -1,0 +1,16 @@
+ZONOS3-Small native inference runtime (zonos3 0.1.0)
+
+Source: https://github.com/Zyphra/ZONOS3-Small
+Commit: 1b24d6cd63e5d6dc9cf3f7a8475d84a6b1a5b05c
+License: Apache-2.0 (see LICENSES/ and NOTICE)
+
+This subset contains the unmodified Python inference engine, CuTe DSL Hopper
+(sm_90a) kernels, audio codec runtime, and FastAPI/Uvicorn server under
+zonos3/. Third-party attributions and license texts are preserved in NOTICE
+and LICENSES/.
+
+The upstream Studio frontend (studio/), tests, tools, and offline Hugging Face
+checkpoint conversion/export scripts (convert.py, export_hf.py, hf_lm.py,
+hf_processor.py, nvfp4_gptq.py, codec/export.py, codec/export_encoder.py,
+codec/from_hf.py) are omitted because Xinference manages checkpoint caching
+and runtime dependencies directly.

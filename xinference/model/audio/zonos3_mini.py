@@ -73,18 +73,27 @@ LANGUAGE_ALIASES = {
 }
 
 
-def _decode_reference(reference: bytes) -> "Tuple[np.ndarray, int]":
+def _decode_reference(
+    reference: bytes,
+    *,
+    max_seconds: int = 60,
+    error_label: str = "prompt_speech",
+) -> "Tuple[np.ndarray, int]":
     import numpy as np
     import soundfile
 
     try:
         with soundfile.SoundFile(BytesIO(reference)) as source:
             rate = source.samplerate
-            audio = source.read(frames=60 * rate, dtype="float32", always_2d=True)
+            audio = source.read(
+                frames=max_seconds * rate, dtype="float32", always_2d=True
+            )
     except (ValueError, soundfile.LibsndfileError) as exc:
-        raise InvalidAudioInputError("Unable to decode prompt_speech audio.") from exc
+        raise InvalidAudioInputError(f"Unable to decode {error_label} audio.") from exc
     if not audio.size or not np.isfinite(audio).all():
-        raise InvalidAudioInputError("prompt_speech must contain finite audio samples.")
+        raise InvalidAudioInputError(
+            f"{error_label} must contain finite audio samples."
+        )
 
     return audio.mean(axis=1), rate
 

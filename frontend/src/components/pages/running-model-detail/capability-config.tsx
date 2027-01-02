@@ -982,11 +982,9 @@ export const CAPABILITY_CONFIGS: Partial<Record<ModelAbility, CapabilityConfig>>
       const language = stringValue(values.language).trim();
       const instruct = stringValue(values.instruct).trim();
       const seed = parseScalarSeed(values.seed);
-      const { acceptsLanguage, canStream, isZonos3, responseFormat } = getSpeechOptions(
-        model,
-        values.response_format
-      );
-      const promptText = isZonos3 ? '' : stringValue(values.prompt_text).trim();
+      const { acceptsLanguage, acceptsPromptText, canStream, isZonos3, responseFormat } =
+        getSpeechOptions(model, values.response_format);
+      const promptText = acceptsPromptText ? stringValue(values.prompt_text).trim() : '';
       const speed = isZonos3 ? 1 : numberValue(values.speed, 1);
       const stream = canStream && booleanValue(values.stream);
 

@@ -22,6 +22,8 @@ from ..core import CacheableModelSpec, VirtualEnvSettings
 from ..utils import ModelInstanceInfoMixin
 from .ace_music_cache import FAMILY as ACE_MUSIC_FAMILY
 from .ace_music_cache import AceMusicCacheManager
+from .zonos3_small_cache import FAMILY as ZONOS3_SMALL_FAMILY
+from .zonos3_small_cache import Zonos3SmallCacheManager, default_quantization_for_engine
 
 if TYPE_CHECKING:
     from ..cache_manager import CacheManager
@@ -135,6 +137,8 @@ def get_audio_cache_manager(model_family: AudioModelFamilyV2) -> CacheManager:
 
     if getattr(model_family, "model_family", None) == ACE_MUSIC_FAMILY:
         return AceMusicCacheManager(model_family)
+    if getattr(model_family, "model_family", None) == ZONOS3_SMALL_FAMILY:
+        return Zonos3SmallCacheManager(model_family)
     if model_family.model_name == GGUF_MODEL:
         return R2T2GGUFCacheManager(model_family)
     return CacheManager(model_family)
@@ -216,6 +220,7 @@ def match_audio(
             elif getattr(model_families[0], "model_family", None) in {
                 ACE_MUSIC_FAMILY,
                 "groovamusic",
+                ZONOS3_SMALL_FAMILY,
             }:
                 raise ValueError(
                     f"{model_name} cannot be run on engine {model_engine}."
@@ -225,6 +230,15 @@ def match_audio(
             and (quantization or "none").lower() == "none"
         ):
             quantization = "bf16"
+        elif (
+            getattr(model_families[0], "model_family", None) == ZONOS3_SMALL_FAMILY
+            and (quantization or "none").lower() == "none"
+        ):
+            default_quant = default_quantization_for_engine(
+                model_engine or model_families[0].engine
+            )
+            if default_quant is not None:
+                quantization = default_quant
         # GGUF defaults to the first quantization listed by the selected hub.
         if quantization is not None or any(
             family.quantization is not None and family.model_format != "ggufv2"
@@ -570,6 +584,16 @@ def create_audio_model_instance(
                 model_spec = model_spec.copy(deep=True)
                 model_spec.is_builtin = False
             TransformersZonos3MiniModel.check_model_trust(model_spec)
+
+    if model_spec.model_family == ZONOS3_SMALL_FAMILY:
+        if audio_cls is None:
+            raise ValueError(f"Unsupported ZONOS3-Small engine: {model_engine}.")
+        if not cache_only:
+            check_host = getattr(audio_cls, "check_host", None)
+            if check_host is not None:
+                host_result = check_host()
+                if host_result is not True:
+                    raise ValueError(host_result[1])
 
     if model_spec.model_family == ACE_MUSIC_FAMILY:
         from .ace_music import _flag
