@@ -427,7 +427,10 @@ class FrozenCLIPEmbedderWithCustomWords(TextConditionalModel):
 
         self.id_start = model.tokenizer.bos_token_id
         self.id_end = model.tokenizer.eos_token_id
-        self.id_pad = self.id_end
+        # SD 2.x and the second SDXL text encoder pad with "!" instead of the end token.
+        self.id_pad = model.tokenizer.pad_token_id
+        if self.id_pad is None:
+            self.id_pad = self.id_end
 
     def tokenize(self, texts: List[str]):
         tokenized = self.tokenizer(texts, truncation=False, add_special_tokens=False)[
