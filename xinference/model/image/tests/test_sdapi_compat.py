@@ -537,6 +537,45 @@ async def test_basic_non_sd_txt2img_honors_batch_size_and_n_iter():
 
 
 @pytest.mark.asyncio
+async def test_basic_non_sd_keeps_default_cfg_scale_when_omitted():
+    from ....api.schemas.requests import SDAPIImg2imgRequst, SDAPITxt2imgRequst
+
+    model = FakeModel()
+    model._model_spec = match_diffusion("FLUX.1-schnell", "huggingface")
+    seen_txt = []
+    seen_img = []
+
+    async def basic_txt(**kwargs):
+        seen_txt.append(kwargs)
+        return {"data": [{"b64_json": "image"}], "created": 42}
+
+    def basic_img(**kwargs):
+        seen_img.append(kwargs)
+        return {"data": [{"b64_json": "image"}], "created": 42}
+
+    model.text_to_image = basic_txt
+    model.image_to_image = basic_img
+
+    txt_req = SDAPITxt2imgRequst(prompt="cat")
+    await model.txt2img(**txt_req.dict(exclude_none=True, exclude={"kwargs"}))
+    assert seen_txt[-1]["guidance_scale"] == 7.0
+
+    txt_explicit = SDAPITxt2imgRequst(prompt="cat", cfg_scale=3.5)
+    await model.txt2img(**txt_explicit.dict(exclude_none=True, exclude={"kwargs"}))
+    assert seen_txt[-1]["guidance_scale"] == 3.5
+
+    img_req = SDAPIImg2imgRequst(prompt="cat", init_images=[encoded()])
+    await model.img2img(**img_req.dict(exclude_none=True, exclude={"kwargs"}))
+    assert seen_img[-1]["guidance_scale"] == 7.0
+
+    img_explicit = SDAPIImg2imgRequst(
+        prompt="cat", init_images=[encoded()], cfg_scale=2.5
+    )
+    await model.img2img(**img_explicit.dict(exclude_none=True, exclude={"kwargs"}))
+    assert seen_img[-1]["guidance_scale"] == 2.5
+
+
+@pytest.mark.asyncio
 async def test_basic_non_sd_txt2img_reports_progress_per_iteration(monkeypatch):
     from ....api.schemas.requests import SDAPITxt2imgRequst
     from ....core import progress_tracker

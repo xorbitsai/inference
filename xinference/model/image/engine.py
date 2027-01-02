@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any, Dict, Optional, Tuple, Union
 
 from ..utils import has_cuda_device
 from .docanalyze.mineru25 import Mineru2_5Model
+from .dreamlite2 import DreamLite2Model
 from .engine_family import SUPPORTED_ENGINES, ImageEngineModel
 from .fibo2 import Fibo2ImageModel
 from .flux3 import Flux3Model
@@ -56,7 +57,19 @@ class DiffusersImageModel(DiffusionModel, ImageEngineModel):
             "flux3",
             "ideogram46",
             "minimax_h3_image",
+            "dreamlite2",
         )
+
+
+class DreamLite2DiffusersImageModel(DreamLite2Model, ImageEngineModel):
+    replica_autoscaling = "serialized"
+    engine_model_format = "diffusers"
+    engine_quantization = "none"
+    required_libs = ("torch", "diffusers", "transformers", "safetensors")
+
+    @classmethod
+    def match(cls, model_family: "ImageModelFamilyV2") -> bool:
+        return model_family.model_family == "dreamlite2"
 
 
 class Fibo2DiffusersImageModel(Fibo2ImageModel, ImageEngineModel):
@@ -388,6 +401,7 @@ def register_builtin_image_engines() -> None:
         MiniMaxH3DiffusersImageModel,
         Flux3ImageModel,
         Ideogram46DiffusersImageModel,
+        DreamLite2DiffusersImageModel,
         HiDreamO1ImageModel,
         MingImageEngineModel,
         MOSSDiffusersImageModel,

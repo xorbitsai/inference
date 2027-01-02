@@ -20,7 +20,11 @@ import logging
 
 from fastapi import HTTPException, Request, Response
 
-from ...core.exceptions import ModelNotReadyError, RequestIdConflictError
+from ...core.exceptions import (
+    InvalidModelRequestError,
+    ModelNotReadyError,
+    RequestIdConflictError,
+)
 from ...core.rpc_context import actor_call, correlate_model_ref
 from ..dependencies import APIHost, get_model
 from ..model_request_logging import InferenceRequestRejected, get_model_request_id
@@ -137,6 +141,8 @@ async def sdapi_txt2img(api: APIHost, request: Request) -> Response:
             status_code=409,
             detail=f"The request has been cancelled: {kwargs.get('request_id')}",
         )
+    except InvalidModelRequestError as e:
+        raise HTTPException(status_code=400, detail=e.client_message) from e
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     except RequestIdConflictError as e:
@@ -173,6 +179,8 @@ async def sdapi_img2img(api: APIHost, request: Request) -> Response:
             status_code=409,
             detail=f"The request has been cancelled: {kwargs.get('request_id')}",
         )
+    except InvalidModelRequestError as e:
+        raise HTTPException(status_code=400, detail=e.client_message) from e
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     except RequestIdConflictError as e:

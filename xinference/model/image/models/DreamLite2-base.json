@@ -1,0 +1,52 @@
+[
+  {
+    "version": 2,
+    "model_name": "DreamLite2-base",
+    "model_family": "dreamlite2",
+    "model_description": "DreamLite2 Base is a 0.39B hybrid Diffusion Transformer unifying text-to-image generation and instruction-guided single- and multi-image editing with classifier-free guidance.",
+    "model_ability": [
+      "text2image",
+      "image2image"
+    ],
+    "model_src": {
+      "huggingface": {
+        "model_id": "ByteDance/DreamLite2",
+        "model_revision": "main"
+      },
+      "modelscope": {
+        "model_id": "bytedance-community/DreamLite2",
+        "model_revision": "master"
+      }
+    },
+    "default_model_config": {
+      "checkpoint_subfolder": "DreamLite2-base",
+      "pipeline_variant": "base",
+      "torch_dtype": "bfloat16"
+    },
+    "default_generate_config": {
+      "num_inference_steps": 20,
+      "guidance_scale": 7.5,
+      "text_guidance_scale": 4.0,
+      "image_guidance_scale": 1.5
+    },
+    "cache_config": {
+      "allow_patterns": [
+        "DreamLite2-base/*"
+      ]
+    },
+    "virtualenv": {
+      "packages": [
+        "diffusers>=0.36.0 ; #engine# == \"diffusers\"",
+        "transformers>=5.16.1,<6 ; #engine# == \"diffusers\"",
+        "accelerate>=1.0.0 ; #engine# == \"diffusers\"",
+        "safetensors>=0.4.5 ; #engine# == \"diffusers\"",
+        "Pillow>=10 ; #engine# == \"diffusers\"",
+        "#system_torch# ; #engine# == \"diffusers\"",
+        "#system_torchvision# ; #engine# == \"diffusers\"",
+        "#system_numpy# ; #engine# == \"diffusers\""
+      ]
+    },
+    "featured": false,
+    "updated_at": 1798866000
+  }
+]

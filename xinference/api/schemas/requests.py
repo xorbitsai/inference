@@ -105,7 +105,7 @@ class SDAPITxt2imgRequst(BaseModel):
     seed_resize_from_w: int = Field(0, ge=0)
     batch_size: int = Field(1, ge=1)
     n_iter: int = Field(1, ge=1)
-    cfg_scale: float = 7.0
+    cfg_scale: Optional[float] = None
     override_settings: dict = Field(default_factory=dict)
     width: int = Field(512, ge=8)
     height: int = Field(512, ge=8)

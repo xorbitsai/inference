@@ -326,6 +326,8 @@ async def create_image_edits(
             raise InvalidModelRequestError(
                 "Ideogram-4.6-dev does not support masked editing"
             )
+        if mask is not None and description.get("model_family") == "dreamlite2":
+            raise InvalidModelRequestError("DreamLite2 does not support masked editing")
         minimax_engine = (
             (description.get("model_engine") or "").lower()
             if model_name == "minimax-h3-image"
