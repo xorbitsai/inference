@@ -668,7 +668,7 @@ class DeepSeekOCRModel(OCRModel):
     ) -> Dict[str, Any]:
         """Perform OCR with visualization for a single image."""
         # Convert image to RGB if needed
-        if image.mode in ["RGBA", "CMYK"]:
+        if image.mode != "RGB":
             image = image.convert("RGB")
 
         # Get model configuration
@@ -811,7 +811,7 @@ class DeepSeekOCRModel(OCRModel):
     ) -> Dict[str, Any]:
         """Perform OCR on a single image with all enhanced features."""
         # Convert image to RGB if needed
-        if image.mode in ["RGBA", "CMYK"]:
+        if image.mode != "RGB":
             image = image.convert("RGB")
 
         if self._model is None or self._tokenizer is None:
