@@ -5702,7 +5702,7 @@ async def _lose_replica(supervisor, replica_uid, address="worker-1"):
     await supervisor.add_worker(address, replica_states=[])
 
 
-async def _launch(supervisor, n_worker=1):
+async def _launch(supervisor, n_worker=1, worker_ip=None):
     await supervisor.launch_builtin_model(
         model_uid="model-a",
         model_name="demo-model",
@@ -5712,6 +5712,7 @@ async def _launch(supervisor, n_worker=1):
         model_engine=None,
         model_type="LLM",
         n_worker=n_worker,
+        worker_ip=worker_ip,
     )
 
 
@@ -5804,6 +5805,68 @@ async def _delete_launch(supervisor):
     await _cancel_launch(supervisor, delete=True)
 
 
+async def _launch_on_lost_worker(supervisor, launch_model):
+    """Launch on a Worker that is cut off, so the rollback can't reach it."""
+    await _lose_all_replicas(supervisor)
+    worker_ref = supervisor._worker_address_to_worker["worker-3"]
+    worker_ref.resolve_download_hub = AsyncMock(return_value=None)
+    worker_ref.launch_builtin_model = launch_model
+    worker_ref.wait_for_load = AsyncMock(side_effect=ConnectionError)
+    worker_ref.cancel_launch_model = AsyncMock(side_effect=ConnectionError)
+    worker_ref.terminate_model = AsyncMock(side_effect=ConnectionError)
+    supervisor.ref.place_launch = AsyncMock(return_value=0)
+    with pytest.raises((ConnectionError, RuntimeError)):
+        await _launch(supervisor, worker_ip="worker-3")
+    launch_model.assert_awaited_once()
+    assert "model-a" in supervisor._initial_model_launches
+
+
+async def _fail_to_launch_on_lost_worker(supervisor):
+    await _launch_on_lost_worker(supervisor, AsyncMock(side_effect=ConnectionError))
+
+
+async def _fail_to_launch_after_restart(supervisor):
+    await _restart_supervisor(supervisor)
+    await _fail_to_launch_on_lost_worker(supervisor)
+
+
+async def _fail_to_load_on_lost_worker(supervisor):
+    await _launch_on_lost_worker(supervisor, AsyncMock(return_value="worker-3"))
+    assert "model-a-rep0" in supervisor._replica_model_uid_to_worker
+
+
+async def _serve_elsewhere_after_failed_launch(supervisor):
+    await _fail_to_load_on_lost_worker(supervisor)
+    await supervisor.add_worker("worker-2", replica_model_uids=["model-a-rep0"])
+
+
+async def _cancel_launch_on_lost_worker(supervisor, delete=False):
+    async def launch_model(**kwargs):
+        launch_id = supervisor._initial_model_launches["model-a"].launch_id
+        cancellations.append(
+            asyncio.create_task(
+                supervisor.terminate_model("model-a", launch_id=launch_id)
+                if delete
+                else supervisor.cancel_launch_builtin_model("model-a")
+            )
+        )
+        await asyncio.Event().wait()
+
+    cancellations: List[asyncio.Task] = []
+    await _launch_on_lost_worker(supervisor, AsyncMock(side_effect=launch_model))
+    with pytest.raises(ConnectionError):
+        await cancellations[0]
+
+
+async def _delete_launch_on_lost_worker(supervisor):
+    await _cancel_launch_on_lost_worker(supervisor, delete=True)
+
+
+async def _delete_launch_after_restart(supervisor):
+    await _restart_supervisor(supervisor)
+    await _delete_launch_on_lost_worker(supervisor)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("meanwhile", [_fail_to_launch, _cancel_launch])
 async def test_restarted_worker_recovers_model_after_failed_launch(
@@ -5822,8 +5885,12 @@ async def _enable_autostart(supervisor):
     supervisor._autostart_model_states["model-a"] = {"attempts": 0}
 
 
+def _running_launch():
+    return Mock(cleanup_pending=False, cancelling=False, delete_requested=False)
+
+
 async def _fail_first_launch(supervisor):
-    supervisor._initial_model_launches["model-a"] = Mock()
+    supervisor._initial_model_launches["model-a"] = _running_launch()
 
 
 async def _lose_newer_launch(supervisor):
@@ -5877,7 +5944,7 @@ async def test_restarted_worker_recovers_replica_of_unfinished_launch(lost_model
     await lost_model.add_worker("worker-2", replica_model_uids=["model-a-rep1"])
     await _lose_replica(lost_model, "model-a-rep0")
     # The launch still loads a third replica.
-    lost_model._initial_model_launches["model-a"] = Mock()
+    lost_model._initial_model_launches["model-a"] = _running_launch()
 
     await _RestartedWorker(lost_model).recover()
 
@@ -6055,6 +6122,30 @@ async def _delete_other_replica(supervisor):
     await supervisor.terminate_model_replica("model-a", 1)
 
 
+async def _delete_all_other_replicas(supervisor):
+    for replica_id in (1, 2):
+        await supervisor.terminate_model_replica("model-a", replica_id)
+
+
+async def _remove_other_lost_replicas(supervisor):
+    await _lose_all_replicas(supervisor)
+    await _delete_all_other_replicas(supervisor)
+
+
+async def _roll_back_scale_up(supervisor):
+    async def add_replica(model_uid, *args, **kwargs):
+        if supervisor._add_model_replica.await_count == 2:
+            raise RuntimeError("out of memory")
+        await supervisor.add_worker("worker-3", replica_model_uids=["model-a-rep3"])
+        # The other replicas are lost too while the first new one loads.
+        await supervisor.remove_worker("worker-2")
+        return {"replica_id": 3, "replica_model_uid": "model-a-rep3"}
+
+    supervisor._add_model_replica = AsyncMock(side_effect=add_replica)
+    with pytest.raises(RuntimeError, match="out of memory"):
+        await supervisor.add_model_replicas("model-a", replica=2)
+
+
 async def _launch_elsewhere(supervisor):
     await _delete_model(supervisor)
     await supervisor.add_worker("worker-3", replica_model_uids=["model-a-rep0"])
@@ -6081,7 +6172,7 @@ async def test_forgotten_worker_registers_during_recovery(
             lost_model._model_uid_to_replica_info["model-a"] = replica_info
             lost_model._clear_unexpected_down_replicas("model-a")
         if meanwhile == "is loading":
-            lost_model._initial_model_launches["model-a"] = Mock()
+            lost_model._initial_model_launches["model-a"] = _running_launch()
             for _ in range(2):
                 # The second report drops the replica ID without a route.
                 await lost_model.add_worker(
@@ -6404,10 +6495,20 @@ async def test_replica_deleted_before_late_answer_is_checked_again(
         (_delete_other_replica, "worker-1"),
         (_fail_to_launch, "worker-1"),
         (_cancel_launch, "worker-1"),
+        (_fail_to_launch_on_lost_worker, "worker-1"),
+        (_fail_to_launch_after_restart, "worker-1"),
+        (_fail_to_load_on_lost_worker, "worker-1"),
+        (_cancel_launch_on_lost_worker, "worker-1"),
+        (_roll_back_scale_up, "worker-1"),
+        (_remove_other_lost_replicas, "worker-1"),
         (_delete_launch, None),
+        (_delete_launch_on_lost_worker, None),
+        (_delete_launch_after_restart, None),
         (_delete_first_replica, None),
+        (_delete_all_other_replicas, None),
         (_delete_model, None),
         (_launch_elsewhere, "worker-3"),
+        (_serve_elsewhere_after_failed_launch, "worker-2"),
     ],
 )
 async def test_recovered_replica_is_checked_when_its_worker_returns(
@@ -6428,6 +6529,27 @@ async def test_recovered_replica_is_checked_when_its_worker_returns(
     assert bool(worker._model_uid_to_model) is (address == "worker-1")
     route = lost_model._replica_model_uid_to_worker.get("model-a-rep0")
     assert (route and route.address) == address
+
+
+@pytest.mark.asyncio
+async def test_refused_replica_is_not_asked_for_its_capabilities(
+    lost_model, monkeypatch
+):
+    await lost_model.add_worker("worker-2", replica_model_uids=["model-a-rep1"])
+    worker = _RestartedWorker(lost_model)
+    await worker.recover()
+    await _drop_worker(lost_model)
+    await _launch_elsewhere(lost_model)
+    info = lost_model._model_uid_to_replica_info["model-a"]
+    info.replica_capabilities = {0: frozenset({"tools"})}
+    get_model = AsyncMock(side_effect=ConnectionRefusedError)
+    monkeypatch.setattr(DummyReplicaWorkerRef, "get_model", get_model)
+
+    worker._registered = False
+    await _report_status(worker)
+
+    get_model.assert_not_awaited()
+    assert not worker._model_uid_to_model
 
 
 @pytest.mark.asyncio

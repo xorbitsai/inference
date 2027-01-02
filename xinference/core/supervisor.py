@@ -1538,11 +1538,22 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
 
     def _claim_is_valid(self, worker_address: str, replica_model_uid: str) -> bool:
         """Whether a lost replica was neither deleted nor replaced since."""
-        if replica_model_uid in self._replica_model_uid_to_worker:
+        key = parse_replica_model_uid(replica_model_uid)
+        launch = self._initial_model_launches.get(key[0])
+        info = self._model_uid_to_replica_info.get(key[0])
+        worker_ref = self._replica_model_uid_to_worker.get(replica_model_uid)
+        if (
+            launch is not None
+            and (launch.cleanup_pending or launch.cancelling)
+            and not launch.delete_requested
+        ):
+            # It failed. What its rollback could not remove yet replaces nothing.
+            if worker_ref in launch.workers.get(replica_model_uid, ()):
+                worker_ref = None
+            launch = info = None
+        if worker_ref is not None:
             # It is back already, or runs on another Worker now.
             return self.can_recover_model(worker_address, replica_model_uid)
-        key = parse_replica_model_uid(replica_model_uid)
-        info = self._model_uid_to_replica_info.get(key[0])
         return (
             # Nothing is known about it if the Supervisor was restarted too.
             worker_address in self._lost_replica_workers.get(key, {worker_address})
@@ -1551,10 +1562,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             and key not in self._replicas_loading
             and (info is None or key[1] not in info.active_replica_ids)
             # Reports of other replicas drop the IDs of a launch under way.
-            and (
-                key in self._lost_replica_workers
-                or key[0] not in self._initial_model_launches
-            )
+            and (launch is None or key in self._lost_replica_workers)
         )
 
     def _cancel_claims(self, model_uid: str, replica_id: Optional[int] = None) -> None:
@@ -1575,7 +1583,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
 
     def _restore_claims(self, operation: InitialModelLaunch) -> None:
         """Let Workers bring back what a failed launch did not replace."""
-        if operation.former_claims:
+        if operation.former_claims and not operation.delete_requested:
             self._lost_replica_workers.update(operation.former_claims)
 
     @contextmanager
@@ -7421,6 +7429,9 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             # not try its worker again.
             self._replica_model_uid_to_worker.pop(model_uid + "-rank0", None)
             await self._clear_model_routing(model_uid, replica_uids)
+        except BaseException:
+            SupervisorActor._restore_claims(self, operation)
+            raise
         finally:
             # Preserve the existing cancelled-launch ERROR record. Keep
             # ownership on failure so a retry cannot target a new model.
@@ -7430,8 +7441,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         async with self._get_model_replica_lock(model_uid):
             if operation.delete_requested:
                 await self._status_guard_ref.remove_failed_instance_info(model_uid)
-            else:
-                SupervisorActor._restore_claims(self, operation)
+            SupervisorActor._restore_claims(self, operation)
             self._initial_model_launches.pop(model_uid, None)
 
     async def _published_instances(self, guard, **filters) -> List[InstanceInfo]:
@@ -8188,6 +8198,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                         )
                     )
             except Exception:
+                claims = SupervisorActor._get_claims(self, model_uid)
                 for result in reversed(results):
                     try:
                         with self._refuse_claims(result["replica_model_uid"]):
@@ -8200,6 +8211,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                             result.get("replica_model_uid"),
                             exc_info=True,
                         )
+                # The new replicas may have reused the IDs of lost ones.
+                self._lost_replica_workers.update(claims)
                 raise
             return results
 
@@ -9734,7 +9747,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                     "The deployment changed during manual replica deletion"
                 )
         return await self._finalize_replica_termination(
-            model_uid, replica_id, drain=drain
+            model_uid, replica_id, drain=drain, lost=not worker_refs
         )
 
     def _scale_in_termination_done(self, task: asyncio.Future) -> None:
@@ -9776,6 +9789,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         replica_id: int,
         *,
         drain: Optional[ManualReplicaDrain] = None,
+        lost: bool = False,
     ) -> int:
         if drain is not None:
             self._check_manual_replica_deletion(model_uid, drain)
@@ -9823,8 +9837,9 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             if replica_info is not None:
                 replica_info.pending_xavier_ready = True
             return 0
+        # Removing what was lost already does not give up the other lost replicas.
         SupervisorActor._cancel_claims(
-            self, model_uid, replica_id if remaining_replica_count else None
+            self, model_uid, replica_id if remaining_replica_count or lost else None
         )
         await self._status_guard_ref.update_instance_info(
             model_uid,
@@ -9841,7 +9856,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             return remaining_replica_count
 
         self._model_uid_to_replica_info.pop(model_uid, None)
-        self._clear_unexpected_down_replicas(model_uid)
+        if not lost:
+            self._clear_unexpected_down_replicas(model_uid)
 
         await self._cleanup_distributed_actors(
             model_uid, terminate_rank0_on_worker=True
@@ -12521,6 +12537,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             uid = row.get("replica_model_uid")
             if not isinstance(uid, str) or "inference_capabilities" in row:
                 continue
+            if row.get("claimed") and not self._claim_is_valid(worker_address, uid):
+                continue  # It is refused below.
             parsed = self._get_model_uid_and_replica_index(uid)
             info = self._model_uid_to_replica_info.get(parsed[0]) if parsed else None
             if info is not None and info.replica_capabilities:
