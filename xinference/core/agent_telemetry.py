@@ -4,21 +4,31 @@
 
 import json
 import logging
+import os
+import threading
 from contextlib import suppress
 from functools import lru_cache
 
 from .otel import is_otel_initialized, setup_otel
 
 logger = logging.getLogger(__name__)
+_setup_lock = threading.Lock()
+_setup_pid: int | None = None
 
 
 def service_metrics_enabled() -> bool:
     """A Xavier service actor can live outside the supervisor process."""
     from ..constants import XINFERENCE_ENABLE_OTEL
 
+    global _setup_pid
     if XINFERENCE_ENABLE_OTEL and not is_otel_initialized():
-        with suppress(Exception):
-            setup_otel(instrument_app=False, register_worker_metrics=False)
+        # setup_otel can log and return after installing only some providers.
+        # Do not register them again on every model launch in this process.
+        with _setup_lock:
+            if _setup_pid != os.getpid() and not is_otel_initialized():
+                _setup_pid = os.getpid()
+                with suppress(Exception):
+                    setup_otel(instrument_app=False, register_worker_metrics=False)
     return is_otel_initialized()
 
 

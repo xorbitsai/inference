@@ -195,6 +195,26 @@ async def test_warmup_counts_only_demand_reads_of_same_publication(monkeypatch):
         await actor.__pre_destroy__()
 
 
+def test_warmup_otel_setup_attempted_once_per_process(monkeypatch):
+    from unittest.mock import Mock
+
+    from xinference import constants
+
+    telemetry = storage.agent_telemetry
+    setup = Mock()
+    monkeypatch.setattr(constants, "XINFERENCE_ENABLE_OTEL", True)
+    monkeypatch.setattr(telemetry, "_setup_pid", None)
+    monkeypatch.setattr(telemetry, "setup_otel", setup)
+    monkeypatch.setattr(telemetry, "is_otel_initialized", lambda: False)
+    assert not telemetry.service_metrics_enabled()
+    assert not telemetry.service_metrics_enabled()
+    setup.assert_called_once_with(instrument_app=False, register_worker_metrics=False)
+    # A later successful process-wide setup must still be visible.
+    monkeypatch.setattr(telemetry, "is_otel_initialized", lambda: True)
+    assert telemetry.service_metrics_enabled()
+    assert setup.call_count == 1
+
+
 def test_warmup_otel_exports_deltas_without_log_snapshots(monkeypatch):
     from unittest.mock import Mock
 
@@ -251,6 +271,9 @@ def test_warmup_observation_excludes_inflight_expired_and_displaced_pages(monkey
 async def test_disabled_diagnostics_still_warm(monkeypatch):
     backend, _ = mock_lmcache_backend(monkeypatch)
     monkeypatch.setattr(storage.inference_diagnostics, "ENABLED", False)
+    monkeypatch.setattr(
+        storage.agent_telemetry, "service_metrics_enabled", lambda: False
+    )
     actor = XavierHistoryCacheActor(backend)
     ns, key = "a" * 64, "1" * 64
     actor.configure_pages(ns, 4096)
