@@ -402,7 +402,12 @@ class SentenceTransformerRerankModel(RerankModel, BatchMixin):
                     raise RuntimeError(
                         f"Unsupported Rank model type: {self.model_family.type}"
                     )
-            self._model = FlagReranker(self._model_path, use_fp16=self._use_fp16)
+            self._model = FlagReranker(
+                self._model_path,
+                use_fp16=self._use_fp16,
+                # FlagEmbedding has no "auto": it picks the device if none is given.
+                devices=None if self._device == "auto" else self._device,
+            )
             self._tokenizer = self._model.tokenizer
         # Note: In sentence-transformers 5.x, token tracking via wrapper is complex
         # due to signature compatibility issues. We'll track tokens manually
