@@ -20,6 +20,7 @@ import shutil
 import sys
 import tempfile
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 from packaging.version import Version
@@ -329,6 +330,36 @@ def test_jina_reranker_v3_loads_tied_config_with_identity_lm_head(
     assert type(model._model).__name__ == "JinaForRanking"
     assert type(model._model.lm_head).__name__ == "Identity"
     assert model._model.config.tie_word_embeddings is False
+
+
+@pytest.mark.parametrize("device, device_map", [("cpu", "cpu"), (None, "auto")])
+@pytest.mark.parametrize(
+    "model_name, loader",
+    [
+        ("Qwen3-Reranker-0.6B", "AutoModelForCausalLM"),
+        ("jina-reranker-v3", "AutoModel"),
+    ],
+)
+def test_reranker_loads_on_requested_device(
+    monkeypatch, model_name, loader, device, device_map
+):
+    import transformers
+
+    from ..rerank_family import match_rerank
+    from ..sentence_transformers import core
+
+    load_model = Mock()
+    monkeypatch.setattr(core, "is_flash_attn_available", lambda: True)
+    monkeypatch.setattr(transformers.AutoTokenizer, "from_pretrained", Mock())
+    monkeypatch.setattr(getattr(transformers, loader), "from_pretrained", load_model)
+    model = core.SentenceTransformerRerankModel(
+        "mock", "/unused", match_rerank(model_name), "none", device=device
+    )
+    model.load()
+
+    options = load_model.call_args.kwargs
+    assert options["device_map"] == device_map
+    assert ("attn_implementation" in options) == (device != "cpu")
 
 
 @pytest.mark.parametrize("model_name", ["bge-reranker-v2-m3", "bge-reranker-base"])

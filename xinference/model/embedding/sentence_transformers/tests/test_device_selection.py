@@ -1,12 +1,20 @@
 # Copyright 2022-2026 Xinference Holdings Pte. Ltd
+# CI: linux
 
 from __future__ import annotations
 
 import warnings
+from unittest.mock import Mock
 
+import pytest
 import torch
 
-from ..core import _resolve_sentence_transformer_device
+from ...embed_family import BUILTIN_EMBEDDING_MODELS
+from ..adapters import qwen
+from ..core import (
+    SentenceTransformerEmbeddingModel,
+    _resolve_sentence_transformer_device,
+)
 
 
 class _PublicDeviceModel:
@@ -49,3 +57,21 @@ def test_resolve_sentence_transformer_device_preserves_supported_values() -> Non
     for device in ("cpu", "cuda", "cuda:1", "mps"):
         model = _PublicDeviceModel(device)
         assert _resolve_sentence_transformer_device(model, None) == device
+
+
+@pytest.mark.parametrize("device, device_map", [("cpu", "cpu"), (None, "auto")])
+@pytest.mark.parametrize("model_name", ["Qwen3-Embedding-0.6B", "gte-Qwen2"])
+def test_qwen_models_load_on_requested_device(
+    monkeypatch, model_name, device, device_map
+) -> None:
+    load_model = Mock()
+    monkeypatch.setattr(qwen, "is_flash_attn_available", lambda: True)
+    monkeypatch.setattr(qwen, "_device_mapped_transformer", lambda _: load_model)
+    family = BUILTIN_EMBEDDING_MODELS[model_name][0]
+    engine = SentenceTransformerEmbeddingModel("mock", "/unused", family, device=device)
+    engine._adapter.load_model(Mock(), None, None)
+
+    options = load_model.call_args.kwargs["model_kwargs"]
+    assert options["device_map"] == device_map
+    if model_name == "Qwen3-Embedding-0.6B":
+        assert ("attn_implementation" in options) == (device != "cpu")
