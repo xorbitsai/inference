@@ -188,6 +188,10 @@ class SDAPIDiffusionModelMixin:
                 "SD WebUI extensions require a Stable Diffusion or SDXL model"
             )
         kwargs = self._check_kwargs(sd_type, params)
+        if "guidance_scale" not in kwargs and not getattr(
+            self, "_sdapi_uses_model_default_cfg", False
+        ):
+            kwargs["guidance_scale"] = 7.0
         if (use_lightning := params.get("use_lightning")) is not None:
             adapter_loaded = getattr(self._model_spec, "lightning_model_loaded", False)
             resolve_request_lightning(use_lightning, adapter_loaded)

@@ -541,3 +541,168 @@ def test_dreamlite2_real_tiny_pipeline_t2i_and_edit_on_cpu(
     assert Image.open(
         BytesIO(base64.b64decode(compose_res["data"][0]["b64_json"]))
     ).size == (64, 64)
+
+
+def _sdapi_api_for_model(model):
+    from unittest.mock import AsyncMock
+
+    from ....api.restful_api import RESTfulAPI
+
+    class _ActorProxy:
+        uid = "dl2-actor"
+
+        async def txt2img(self, **kwargs):
+            return json.dumps(await model.txt2img(**kwargs))
+
+        async def img2img(self, **kwargs):
+            return json.dumps(await model.img2img(**kwargs))
+
+    api = object.__new__(RESTfulAPI)
+    api._get_supervisor_ref = AsyncMock()
+    api._get_supervisor_ref.return_value.get_model = AsyncMock(
+        return_value=_ActorProxy()
+    )
+    api._check_model_access = lambda *a: None
+    api._set_trace_model = lambda *a: None
+    api._set_trace_model_type = lambda *a: None
+    api._report_error_event = AsyncMock()
+    return api
+
+
+def _sdapi_http_request(payload: dict):
+    from starlette.requests import Request
+
+    async def receive():
+        return {
+            "type": "http.request",
+            "body": json.dumps(payload).encode(),
+            "more_body": False,
+        }
+
+    return Request(
+        {
+            "type": "http",
+            "method": "POST",
+            "path": "/",
+            "headers": [],
+            "query_string": b"",
+        },
+        receive,
+    )
+
+
+def _b64_png(size=(64, 64), color="red") -> str:
+    buf = BytesIO()
+    Image.new("RGB", size, color).save(buf, format="PNG")
+    return base64.b64encode(buf.getvalue()).decode()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mobile", [False, True])
+@pytest.mark.parametrize("route", ["txt2img", "img2img"])
+async def test_dreamlite2_sdapi_preserves_default_and_explicit_cfg_scale(mobile, route):
+    from fastapi import HTTPException
+
+    from ....api.schemas import SDAPIImg2imgRequst, SDAPITxt2imgRequst
+
+    model = DreamLite2Model("dl2-sdapi", "/unused", _spec(mobile), device="cpu")
+    calls = []
+
+    def fake_pipe(**kwargs):
+        calls.append(kwargs)
+        width = kwargs.get("width") or 512
+        height = kwargs.get("height") or 512
+        return [Image.new("RGB", (width, height), "blue")]
+
+    fake_pipe.cfg_free = mobile
+    model._pipeline = fake_pipe
+    api = _sdapi_api_for_model(model)
+    handler = api.sdapi_txt2img if route == "txt2img" else api.sdapi_img2img
+
+    base_payload = {"model": "dl2-sdapi", "prompt": "a corgi"}
+    if route == "img2img":
+        base_payload["init_images"] = [_b64_png()]
+
+    # 1. Default SDAPI request omitting cfg_scale uses each variant's own defaults.
+    schema = SDAPITxt2imgRequst if route == "txt2img" else SDAPIImg2imgRequst
+    assert schema.parse_obj(base_payload).cfg_scale is None
+    resp = await handler(_sdapi_http_request(base_payload))
+    assert resp.status_code == 200
+    assert len(json.loads(resp.body)["images"]) == 1
+    assert len(calls) == 1
+    if mobile:
+        assert calls[-1]["num_inference_steps"] == 4
+        if route == "txt2img":
+            assert calls[-1]["guidance_scale"] == 1.0
+    else:
+        assert calls[-1]["num_inference_steps"] == 20
+        if route == "txt2img":
+            assert calls[-1]["guidance_scale"] == 7.5
+        else:
+            assert calls[-1]["text_guidance_scale"] == 4.0
+            assert calls[-1]["image_guidance_scale"] == 1.5
+
+    # 2. Explicit cfg_scale=1.0 succeeds on both Base and Mobile.
+    calls.clear()
+    resp_one = await handler(_sdapi_http_request({**base_payload, "cfg_scale": 1.0}))
+    assert resp_one.status_code == 200
+    assert len(calls) == 1
+    if not mobile:
+        if route == "txt2img":
+            assert calls[-1]["guidance_scale"] == 1.0
+        else:
+            assert calls[-1]["text_guidance_scale"] == 1.0
+
+    # 3. Explicit cfg_scale=7.0 is rejected with HTTP 400 on Mobile and applied on Base.
+    calls.clear()
+    explicit_payload = {**base_payload, "cfg_scale": 7.0}
+    if mobile:
+        with pytest.raises(HTTPException) as exc_info:
+            await handler(_sdapi_http_request(explicit_payload))
+        assert exc_info.value.status_code == 400
+        assert "DreamLite2-mobile" in exc_info.value.detail
+        assert calls == []
+    else:
+        resp_seven = await handler(_sdapi_http_request(explicit_payload))
+        assert resp_seven.status_code == 200
+        assert len(calls) == 1
+        if route == "txt2img":
+            assert calls[-1]["guidance_scale"] == 7.0
+        else:
+            assert calls[-1]["text_guidance_scale"] == 7.0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mobile", [False, True])
+async def test_dreamlite2_sdapi_img2img_rejects_mask_with_400(monkeypatch, mobile):
+    from fastapi import HTTPException
+
+    model = DreamLite2Model("dl2-sdapi", "/unused", _spec(mobile), device="cpu")
+    model._pipeline = Mock()
+    model._pipeline.cfg_free = mobile
+    inpainting_spy = Mock(side_effect=AssertionError("inpainting must not be called"))
+    image_to_image_spy = Mock(
+        side_effect=AssertionError("image_to_image must not be called")
+    )
+    monkeypatch.setattr(model, "inpainting", inpainting_spy)
+    monkeypatch.setattr(model, "image_to_image", image_to_image_spy)
+    api = _sdapi_api_for_model(model)
+
+    payload = {
+        "model": "dl2-sdapi",
+        "prompt": "edit subject",
+        "init_images": [_b64_png()],
+        "mask": _b64_png(color="white"),
+    }
+    with pytest.raises(HTTPException) as exc_info:
+        await api.sdapi_img2img(_sdapi_http_request(payload))
+    assert exc_info.value.status_code == 400
+    assert "DreamLite2 does not support masked editing" in exc_info.value.detail
+    inpainting_spy.assert_not_called()
+    image_to_image_spy.assert_not_called()
+    model._pipeline.assert_not_called()
+
+    # Direct inpainting call also fails with InvalidModelRequestError.
+    plain_model = DreamLite2Model("dl2-sdapi", "/unused", _spec(mobile), device="cpu")
+    with pytest.raises(InvalidModelRequestError, match="masked editing"):
+        plain_model.inpainting(Image.new("RGB", (64, 64)), Image.new("L", (64, 64)))

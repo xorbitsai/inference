@@ -141,6 +141,8 @@ def _resolve_torch_dtype(dtype_value: Any):
 class DreamLite2Model(SDAPIDiffusionModelMixin):
     """Shared loader and inference adapter for DreamLite2-base and DreamLite2-mobile."""
 
+    _sdapi_uses_model_default_cfg = True
+
     def __init__(
         self,
         model_uid: str,
@@ -524,3 +526,11 @@ class DreamLite2Model(SDAPIDiffusionModelMixin):
             response_format=response_format,
             kwargs=kwargs,
         )
+
+    def inpainting(self, *args: Any, **kwargs: Any):
+        raise InvalidModelRequestError("DreamLite2 does not support masked editing")
+
+    async def img2img(self, **kwargs: Any):
+        if kwargs.get("mask"):
+            raise InvalidModelRequestError("DreamLite2 does not support masked editing")
+        return await super().img2img(**kwargs)
