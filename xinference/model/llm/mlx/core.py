@@ -50,7 +50,7 @@ from .... import inference_diagnostics
 from ....cache_isolation import cache_scope, redact_cache_salt, validate_cache_salt
 from ....constants import XINFERENCE_MAX_TOKENS, XINFERENCE_TRUST_REMOTE_CODE
 from ....core.replica_capabilities import InferenceFeature
-from ....core.replica_load import EngineLoad
+from ....core.replica_load import EngineLoad, RuntimeLoad
 from ....fields import max_tokens_field
 from ....types import (
     ChatCompletion,
@@ -1231,6 +1231,9 @@ class MLXModel(PrefillMixin, LLM, ChatModelMixin):
             and not self._xavier_config.get("native_scale_in")
         ):
             raise ValueError("MLX replica autoscaling requires ordinary replicas")
+
+    def runtime_load(self) -> RuntimeLoad:
+        return RuntimeLoad("mlx_batch", owned=self.get_engine_load().running)
 
     def get_engine_load(self) -> EngineLoad:
         batch_model = self._batch_model

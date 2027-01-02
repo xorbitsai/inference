@@ -3,8 +3,10 @@
 # CI: linux
 
 import asyncio
+import json
 import sys
 import threading
+import time
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
@@ -25,7 +27,8 @@ from ...model.llm.vllm import core as vllm_core
 from ...model.scheduler.batch import BatchScheduler
 from ...model.utils import _clean_engine_param
 from ..model import ModelActor
-from ..replica_load import EngineLoad
+from ..replica_load import EngineLoad, RuntimeLoad
+from ..supervisor import SupervisorActor
 from ..worker import WorkerActor
 
 
@@ -42,6 +45,7 @@ def test_builtin_engines_publish_explicit_load_reporters(engine):
     for adapter in supported:
         assert callable(adapter.enable_engine_load_reporting)
         assert callable(adapter.get_engine_load)
+        assert callable(adapter.runtime_load)
         assert _clean_engine_param({"llm_class": adapter}, "llm_class")[
             "replica_autoscaling"
         ]
@@ -207,6 +211,7 @@ async def test_llama_cpp_owns_work_until_callback_returns():
             queued = model._submit_generation(lambda: None)
             load = model.get_engine_load()
             assert load is not None and (load.waiting, load.running) == (1, 1)
+            assert model.runtime_load() == RuntimeLoad("llama_cpp_executor", 1, 1)
         finally:
             finish.set()
         assert await asyncio.wrap_future(task)
@@ -219,6 +224,7 @@ def test_llama_cpp_does_not_track_native_jobs_with_reporting_disabled():
     with ThreadPoolExecutor(max_workers=1) as model._executor:
         assert model._submit_generation(lambda: "done").result(1) == "done"
         assert getattr(model, "_native_jobs", None) is None
+        assert model.runtime_load() is None
 
 
 @pytest.mark.parametrize("check_load", [True, False])
@@ -231,8 +237,11 @@ def test_trt_reports_pending_native_retirement(check_load):
     native = SimpleNamespace(finished=False)
     model._retiring_requests["cancelled"] = native
     assert model.get_engine_load() == EngineLoad(running=1)
+    assert model.runtime_load() == RuntimeLoad("trt_handles", owned=1)
     assert model._has_native_request("cancelled")
     native.finished = True
+    assert model.runtime_load() == RuntimeLoad("trt_handles", owned=0)
+    assert "cancelled" in model._retiring_requests
     if check_load:
         assert model.get_engine_load() == EngineLoad()
     else:
@@ -316,7 +325,7 @@ async def test_exclusive_gpu_group_is_reserved_and_released_together():
 async def test_sglang_requires_both_native_counters(pp, tmp_path):
     model = SGLANGModel.__new__(SGLANGModel)
     model._n_worker = 1
-    model._model_config = {"pp_size": pp}
+    model._model_config = {"pp_size": pp, "enable_metrics": True}
     samples = []
     if pp > 1:
         with pytest.raises(ValueError, match="Xavier replica handoff"):
@@ -349,10 +358,15 @@ async def test_sglang_requires_both_native_counters(pp, tmp_path):
     app.router.add_get("/metrics", metrics)
     async with TestServer(app) as server:
         model._engine = SimpleNamespace(url=str(server.make_url("/")).rstrip("/"))
+        runtime = await model.runtime_load()
+        assert runtime is not None
+        assert (runtime.waiting, runtime.running) == (2, 1)
+        assert not hasattr(model, "_prefill_busy_until")
         snapshot = await model.get_engine_load()
         assert snapshot is not None and snapshot.waiting == 2 and snapshot.running == 1
         session = model._replica_load_session
         samples.pop()
+        assert await model.runtime_load() is None
         assert await model.get_engine_load() is None
         assert model._replica_load_session is session
         await model.close_engine_load_reporting()
@@ -590,3 +604,204 @@ async def test_worker_drops_pending_memory_budget_on_replica_teardown(load_faile
         await worker.terminate_model(uid)
     assert uid not in worker._pending_replica_memory
     assert uid not in worker._model_uid_to_model
+
+
+def test_runtime_load_requires_recent_samples_from_all_managed_vllm_cores():
+    model = vllm_core.VLLMModel.__new__(vllm_core.VLLMModel)
+    model._engine = SimpleNamespace(
+        engine_core=SimpleNamespace(engine_ranks_managed=[2, 3])
+    )
+    left = model._scheduler_stat_logger(None, 2)
+    left.update(2, 3)
+    left.kv_cache_usage = 0.25
+    assert model.runtime_load() is None
+    right = model._scheduler_stat_logger(None, 3)
+    assert model.runtime_load() is None
+    right.update(1, 4)
+    load = model.runtime_load()
+    assert load and (load.waiting, load.running, load.kv_usage) == (3, 7, None)
+    right.kv_cache_usage = 0.75
+    assert model.runtime_load().kv_usage == 0.5
+    right.observed_at = time.monotonic() - 10
+    assert model.runtime_load() is None
+    right.observed_at = 0.0
+    left.updated_at -= 10
+    assert model.runtime_load() is None
+
+
+@pytest.mark.asyncio
+async def test_runtime_observations_without_autoscaling():
+    sglang = SGLANGModel.__new__(SGLANGModel)
+    sglang._model_config = {}
+    sglang._engine = object()
+    sglang._active_request_ids = {"a"}
+    assert await sglang.runtime_load() == RuntimeLoad("sglang_handles", owned=1)
+    assert "_replica_load_session" not in vars(sglang)
+
+    trt = TRTLLMModel.__new__(TRTLLMModel)
+    trt._engine = object()
+    trt._requests = {"a": object()}
+    trt._prompts = SimpleNamespace(pending={"b"})
+    assert trt.runtime_load() == RuntimeLoad("trt_handles", owned=2)
+    assert trt.get_engine_load() is None
+
+    mlx = MLXModel.__new__(MLXModel)
+    mlx._batch_model = SimpleNamespace(_batch_generators={0: {"active": [1, 2]}})
+    assert mlx.runtime_load() == RuntimeLoad("mlx_batch", owned=2)
+    transformers = PytorchModel.__new__(PytorchModel)
+    transformers._batch_scheduler = None
+    assert transformers.runtime_load() is None
+    transformers._batch_scheduler = SimpleNamespace(
+        get_engine_load=lambda: EngineLoad(waiting=2, running=3)
+    )
+    assert transformers.runtime_load() == RuntimeLoad("transformers_batch", 2, 3)
+
+
+@pytest.mark.asyncio
+async def test_runtime_snapshot_keeps_actor_and_native_work_separate():
+    actor = ModelActor.__new__(ModelActor)
+    actor._model_state = "ready"
+    actor._metrics_labels = {"engine": "mock"}
+    actor._serve_count = 2
+    actor._request_limits = float("inf")
+    actor._chat_reservations = {"pending", "preflight"}
+    actor._chat_preflight_reservations = {"preflight"}
+    actor._model = SimpleNamespace(
+        runtime_load=lambda: RuntimeLoad("test", waiting=0, running=1),
+        prefill_metrics=lambda: {
+            "pending_prefill_tokens": 1024,
+            "unrelated": 1,
+            "prefill_tokens_per_second": float("nan"),
+        },
+    )
+    row = await actor.get_runtime_load()
+    assert row["in_flight"] == 3
+    assert row["request_limit"] is None
+    assert row["native"]["waiting"] == 0
+    assert row["prefill"] == {"pending_prefill_tokens": 1024}
+    for invalid in [
+        RuntimeLoad("bad", owned=-1),
+        RuntimeLoad("bad", kv_usage=float("nan")),
+        None,
+    ]:
+        actor._model.runtime_load = AsyncMock(return_value=invalid)
+        assert (await actor.get_runtime_load())["native"] is None
+    actor._model.runtime_load = AsyncMock(side_effect=asyncio.CancelledError)
+    with pytest.raises(asyncio.CancelledError):
+        await actor.get_runtime_load()
+    actor._model.runtime_load = AsyncMock(side_effect=OSError)
+    assert (await actor.get_runtime_load())["in_flight"] == 3
+    actor._model = object()
+    assert (await actor.get_runtime_load())["native"] is None
+    actor._model_state = "reloading"
+    assert await actor.get_runtime_load() is None
+
+
+@pytest.mark.asyncio
+async def test_runtime_snapshot_follows_serving_generation():
+    actor = ModelActor.__new__(ModelActor)
+    actor._model_state = "ready"
+    actor._serve_count = 1
+    actor._request_limits = 4
+    actor._model = object()
+    actor._kv_forwarded = {"new": {"req": None}}
+    new = SimpleNamespace(
+        get_runtime_load=AsyncMock(return_value={"in_flight": 1, "engine": "new"})
+    )
+    actor._serving_generation = new
+    assert await actor.get_runtime_load() == {
+        "engine": "new",
+        "in_flight": 2,
+        "request_limit": 4,
+    }
+
+    async def replace():
+        actor._serving_generation = None
+        return {"engine": "obsolete"}
+
+    new.get_runtime_load = replace
+    assert await actor.get_runtime_load() is None
+
+
+@pytest.mark.asyncio
+async def test_replica_load_opt_in_pd_partial_failure_and_replacement():
+    from ...api.handlers.models import get_model_replicas
+
+    supervisor = SupervisorActor.__new__(SupervisorActor)
+    supervisor._model_uid_to_replica_info = {
+        "m": SupervisorActor._build_replica_info(4)
+    }
+    supervisor._replica_instances = {}
+    supervisor._pd_roles = {"m": {0: "prefill", 1: "decode", 2: "decode", 3: "decode"}}
+    supervisor._replica_model_uid_to_worker = {f"m-rep{i}": object() for i in range(4)}
+    statuses = [
+        SimpleNamespace(
+            replica_id=i,
+            replica_model_uid=f"m-rep{i}",
+            worker_address="worker",
+            status="READY" if i < 3 else "LOADING",
+            created_ts=1,
+            error_message=None,
+            replica_uid=None,
+            gpu_idx=None,
+        )
+        for i in range(4)
+    ]
+    supervisor._status_guard_ref = SimpleNamespace(
+        get_replica_statuses=AsyncMock(return_value=statuses)
+    )
+    supervisor._get_replica_runtime_info = AsyncMock(return_value={})
+
+    async def get_model(uid, index, **kwargs):
+        assert index < 3
+
+        async def read():
+            if index == 1:
+                raise AttributeError("retained actor")
+            if index == 2:
+                supervisor._replica_instances[(uid, index)] = 1
+            return {"in_flight": index}
+
+        return SimpleNamespace(get_runtime_load=read)
+
+    supervisor._get_replica_model = AsyncMock(side_effect=get_model)
+    host = SimpleNamespace(_get_supervisor_ref=AsyncMock(return_value=supervisor))
+    response = await get_model_replicas(host, "m")
+    assert all("runtime_load" not in row for row in json.loads(response.body))
+    supervisor._get_replica_model.assert_not_awaited()
+    response = await get_model_replicas(host, "m", include_load=True)
+    rows = json.loads(response.body)
+    assert supervisor._get_replica_model.await_count == 3
+    assert rows[0]["runtime_load"] == {"in_flight": 0, "role": "prefill"}
+    assert [r["runtime_load"] for r in rows[1:]] == [None, None, None]
+
+    # A later response can invalidate an earlier one while gathering the pool.
+    finished = asyncio.Event()
+
+    async def change_route(uid, index, **kwargs):
+        async def read():
+            if index == 0:
+                finished.set()
+            else:
+                await finished.wait()
+                supervisor._replica_model_uid_to_worker["m-rep0"] = object()
+            return {"in_flight": index}
+
+        return SimpleNamespace(get_runtime_load=read)
+
+    supervisor._get_replica_model = AsyncMock(side_effect=change_route)
+    snapshots = await supervisor._get_replica_runtime_load("m", [0, 1])
+    assert snapshots == {1: {"in_flight": 1, "role": "decode"}}
+
+
+@pytest.mark.parametrize("invalid", ["-1", "0.5", "NaN", "+Inf"])
+def test_sglang_validates_counts_and_ignores_duplicate_ranks(invalid):
+    values = (
+        'sglang:num_running_reqs{tp_rank="0"} 2.0\n'
+        'sglang:num_running_reqs{tp_rank="1"} 2.0\n'
+        "sglang:num_grammar_queue_reqs 1\n"
+        "sglang:num_queue_reqs "
+    )
+    parse = SGLANGModel._parse_scheduler_counts
+    assert parse(values + "4\n") == (5, 2)
+    assert parse(values + invalid + "\n") is None

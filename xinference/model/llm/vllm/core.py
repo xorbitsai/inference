@@ -62,7 +62,7 @@ from ....core.exceptions import InvalidModelRequestError
 from ....core.large_prefill import chat_route
 from ....core.lifecycle import finish_before_cancelling
 from ....core.replica_capabilities import InferenceFeature
-from ....core.replica_load import EngineLoad
+from ....core.replica_load import EngineLoad, RuntimeLoad
 from ....device_utils import is_npu_available, is_vacc_available
 from ....request_priority import (
     VLLM_PRIORITY_DISABLED,
@@ -2809,6 +2809,47 @@ class VLLMModel(WeightCachedModel, LLM):
             logger.debug("Prefill residency unavailable", exc_info=True)
             return local
 
+    def _has_all_scheduler_cores(self) -> bool:
+        config = getattr(self._engine, "vllm_config", None)
+        # Hybrid and external load balancers may manage only a subset of DP.
+        loads = self.__dict__.get("_scheduler_stats", {})
+        client = getattr(self._engine, "engine_core", None)
+        managed = getattr(client, "engine_ranks_managed", None)
+        parallel = getattr(config, "parallel_config", None)
+        if managed is not None:
+            return isinstance(managed, Collection) and set(managed) == loads.keys()
+        if getattr(parallel, "data_parallel_external_lb", False) is True:
+            expected: Optional[int] = 1
+        elif getattr(parallel, "data_parallel_hybrid_lb", False) is True:
+            expected = getattr(parallel, "data_parallel_size_local", None)
+        else:
+            expected = getattr(parallel, "data_parallel_size", 1)
+        return len(loads) == normalize_runtime_positive_int(expected)
+
+    def runtime_load(self) -> Optional[RuntimeLoad]:
+        from ..prefill import RECOVERY_SECONDS
+
+        loads = self.__dict__.get("_scheduler_stats")
+        if not loads or self._engine is None or not self._has_all_scheduler_cores():
+            return None
+        now = time.monotonic()
+        # Never extrapolate a missing DP rank as idle. Prefer the original
+        # observation time when the engine core shares our clock.
+        ages = [now - (load.observed_at or load.updated_at) for load in loads.values()]
+        if not all(load.updated_at > 0 for load in loads.values()) or not all(
+            0 <= age <= RECOVERY_SECONDS for age in ages
+        ):
+            return None
+        ratios = [load.kv_cache_usage for load in loads.values()]
+        valid = [r for r in ratios if r is not None and 0 <= r <= 1]
+        return RuntimeLoad(
+            "vllm_scheduler",
+            waiting=sum(load.waiting for load in loads.values()),
+            running=sum(load.running for load in loads.values()),
+            kv_usage=sum(valid) / len(loads) if len(valid) == len(loads) else None,
+            age_seconds=max(ages),
+        )
+
     def _prefill_pressure(self) -> "EnginePressure":
         from ..prefill import RECOVERY_SECONDS, EnginePressure
 
@@ -2846,21 +2887,9 @@ class VLLMModel(WeightCachedModel, LLM):
             )
             or sequences
         )
-        # Hybrid and external load balancers may manage only a subset of DP.
         loads = self.__dict__.get("_scheduler_stats", {})
-        client = getattr(self._engine, "engine_core", None)
-        managed = getattr(client, "engine_ranks_managed", None)
         parallel = getattr(config, "parallel_config", None)
-        if managed is not None:
-            complete = isinstance(managed, Collection) and set(managed) == loads.keys()
-        else:
-            if getattr(parallel, "data_parallel_external_lb", False) is True:
-                expected: Optional[int] = 1
-            elif getattr(parallel, "data_parallel_hybrid_lb", False) is True:
-                expected = getattr(parallel, "data_parallel_size_local", None)
-            else:
-                expected = getattr(parallel, "data_parallel_size", 1)
-            complete = cores == normalize_runtime_positive_int(expected)
+        complete = self._has_all_scheduler_cores()
         # The 30s metrics retention window is too long for increasing admission.
         cutoff = time.monotonic() - RECOVERY_SECONDS
         clear = (

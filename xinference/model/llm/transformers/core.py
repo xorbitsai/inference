@@ -35,7 +35,7 @@ import torch
 
 from ....constants import XINFERENCE_MAX_TOKENS, XINFERENCE_TRUST_REMOTE_CODE
 from ....core.exceptions import InvalidModelRequestError
-from ....core.replica_load import EngineLoad
+from ....core.replica_load import EngineLoad, RuntimeLoad
 from ....device_utils import (
     get_device_preferred_dtype,
     gpu_count,
@@ -551,6 +551,12 @@ class PytorchModel(LLM):
         # The scheduler runs on the same event loop as the model actor. Direct
         # execution is owned by the actor through native stream cleanup.
         pass
+
+    def runtime_load(self) -> Optional[RuntimeLoad]:
+        if self._batch_scheduler is None:
+            return None
+        load = self._batch_scheduler.get_engine_load()
+        return RuntimeLoad("transformers_batch", load.waiting, load.running)
 
     def get_engine_load(self) -> EngineLoad:
         scheduler = self._batch_scheduler

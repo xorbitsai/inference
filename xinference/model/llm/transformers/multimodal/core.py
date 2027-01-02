@@ -64,7 +64,6 @@ class PytorchMultiModalModel(PytorchDirectChatMixin, PytorchChatModel):
         self._processor = None
         self._model = None
         self._chunked_runner = None
-        self._chunked_runner_lock = threading.Lock()
 
     def _cap_context_max_new_tokens(
         self, input_length: int, max_new_tokens: int
@@ -101,6 +100,9 @@ class PytorchMultiModalModel(PytorchDirectChatMixin, PytorchChatModel):
         pass
 
     def load(self):
+        # The Worker serializes the adapter before loading it in the model
+        # process. A thread lock cannot cross that boundary.
+        self._chunked_runner_lock = threading.Lock()
         self.decide_device()
         reasoning_content = self._pytorch_model_config.pop("reasoning_content")
         enable_thinking = self._pytorch_model_config.pop("enable_thinking", False)

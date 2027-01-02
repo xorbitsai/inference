@@ -531,6 +531,9 @@ class ModelReloadMixin:
                 ],
             }
             self._model_reload_status[model_uid] = status
+            info = self._model_uid_to_replica_info.get(model_uid)
+            if info is not None and hasattr(info, "invalidate_load"):
+                info.invalidate_load()
 
             async def run() -> None:
                 from ..model.llm.weight_cache import IMAGE_LIMIT_FIELDS

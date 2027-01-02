@@ -16,7 +16,7 @@ from typing import Any, AsyncGenerator, Callable, Dict, Optional, Union, cast
 from .... import inference_diagnostics
 from ....cache_isolation import validate_cache_salt
 from ....constants import XINFERENCE_MAX_TOKENS
-from ....core.replica_load import EngineLoad
+from ....core.replica_load import EngineLoad, RuntimeLoad
 from ....request_priority import (
     TRT_PRIORITY_DISABLED,
     TRT_PRIORITY_VERSION,
@@ -90,6 +90,18 @@ class TRTLLMModel(PrefillMixin, LLM, ChatModelMixin):
         # does not expose a stable scheduler waiting/running split.
         preparing = len(self._prompts.pending) if self._prompts is not None else 0
         return EngineLoad(running=len(self._requests) + len(retiring) + preparing)
+
+    def runtime_load(self) -> Optional[RuntimeLoad]:
+        if self._engine is None:
+            return None
+        # Without autoscaling, only live adapter handles are tracked. Do not
+        # claim that a cancelled handle has retired in the native scheduler.
+        retiring = self.__dict__.get("_retiring_requests", {})
+        pending = sum(not req.finished for req in retiring.values())
+        preparing = len(self._prompts.pending) if self._prompts is not None else 0
+        return RuntimeLoad(
+            "trt_handles", owned=len(self._requests) + preparing + pending
+        )
 
     def _prefill_pressure(self) -> EnginePressure:
         limit = self._model_config.get("max_batch_size")

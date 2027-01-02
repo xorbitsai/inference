@@ -45,7 +45,7 @@ from ....constants import XINFERENCE_MAX_TOKENS, XINFERENCE_TRUST_REMOTE_CODE
 from ....core.exceptions import InvalidModelRequestError
 from ....core.lifecycle import finish_before_cancelling
 from ....core.replica_capabilities import InferenceFeature
-from ....core.replica_load import BacklogTimer, EngineLoad
+from ....core.replica_load import BacklogTimer, EngineLoad, RuntimeLoad
 from ....request_priority import SGLANG_PRIORITY_DISABLED, validate_request_priority
 from ....types import (
     ChatCompletion,
@@ -503,51 +503,83 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
         self._replica_load_backlog = BacklogTimer()
         self._replica_load_session: Optional[Any] = None
 
-    async def get_engine_load(self) -> Optional[EngineLoad]:
-        import aiohttp
+    @staticmethod
+    def _parse_scheduler_counts(text: str) -> Optional[Tuple[int, int]]:
         from prometheus_client.parser import text_string_to_metric_families
 
-        if self._engine is None:
-            return None
         names = (
             "sglang:num_queue_reqs",
             "sglang:num_running_reqs",
             "sglang:num_grammar_queue_reqs",
         )
         counts: Dict[str, int] = {}
-        pipeline = (self._model_config or {}).get("pp_size", 1) > 1
-        if "_replica_load_session" not in self.__dict__:
+        for family in text_string_to_metric_families(text):
+            for sample in family.samples:
+                if sample.name not in names:
+                    continue
+                # All stages execute the same requests. Count the ingress
+                # scheduler once even when SRT exports every TP rank.
+                if (
+                    sample.labels.get("pp_rank", "0") != "0"
+                    or sample.labels.get("tp_rank", "0") != "0"
+                ):
+                    continue
+                if sample.value < 0 or not float(sample.value).is_integer():
+                    return None
+                counts[sample.name] = counts.get(sample.name, 0) + int(sample.value)
+        if names[0] not in counts or names[1] not in counts:
+            return None
+        waiting = counts[names[0]] + counts.get(names[2], 0)
+        return waiting, counts[names[1]]
+
+    async def _scheduler_counts(self, session, engine) -> Optional[Tuple[int, int]]:
+        async with session.get(engine.url + "/metrics") as response:
+            response.raise_for_status()
+            text = await response.text()
+        # Parsing every exported histogram on the actor loop stalls streaming.
+        return await asyncio.to_thread(self._parse_scheduler_counts, text)
+
+    async def runtime_load(self) -> Optional[RuntimeLoad]:
+        # Diagnostics must not enable metrics or mutate the autoscaler's
+        # backlog clock. Never scrape on the request routing path.
+        engine = self._engine
+        if engine is None:
+            return None
+        config = self._model_config or {}
+        if config.get("enable_metrics") and config.get("dp_size", 1) == 1:
+            import aiohttp
+
+            started = time.monotonic()
+            async with aiohttp.ClientSession(
+                timeout=aiohttp.ClientTimeout(total=0.2)
+            ) as session:
+                counts = await self._scheduler_counts(session, engine)
+            if self._engine is not engine or counts is None:
+                return None
+            return RuntimeLoad(
+                "sglang_scheduler", *counts, age_seconds=time.monotonic() - started
+            )
+        return RuntimeLoad("sglang_handles", owned=len(self._active_request_ids))
+
+    async def get_engine_load(self) -> Optional[EngineLoad]:
+        import aiohttp
+
+        if self._engine is None or "_replica_load_session" not in self.__dict__:
             return None
         session = self._replica_load_session
         if session is None:
             session = self._replica_load_session = aiohttp.ClientSession(
                 timeout=aiohttp.ClientTimeout(total=0.2)
             )
-        async with session.get(self._engine.url + "/metrics") as response:
-            response.raise_for_status()
-            for family in text_string_to_metric_families(await response.text()):
-                for sample in family.samples:
-                    # PP stages process the same requests. Count the ingress
-                    # scheduler once, including when SRT exports all TP ranks.
-                    if pipeline and (
-                        sample.labels.get("pp_rank", "0") != "0"
-                        or sample.labels.get("tp_rank", "0") != "0"
-                    ):
-                        continue
-                    if sample.name in names:
-                        counts[sample.name] = counts.get(sample.name, 0) + int(
-                            sample.value
-                        )
-        if names[0] not in counts or names[1] not in counts:
+        counts = await self._scheduler_counts(session, self._engine)
+        if counts is None:
             return None
-        waiting = counts[names[0]] + counts.get(names[2], 0)
+        waiting, running = counts
         now = time.monotonic()
         self._replica_load_backlog.update(waiting, now)
         # Reuse the existing load poll. A stale sample cannot throttle new work.
         self._prefill_busy_until = now + RECOVERY_SECONDS if waiting else 0.0
-        return EngineLoad(
-            waiting, self._replica_load_backlog.age(now), counts[names[1]]
-        )
+        return EngineLoad(waiting, self._replica_load_backlog.age(now), running)
 
     def _prefill_pressure(self) -> EnginePressure:
         busy = time.monotonic() < getattr(self, "_prefill_busy_until", 0.0)

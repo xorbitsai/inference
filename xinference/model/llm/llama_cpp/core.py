@@ -26,7 +26,7 @@ from packaging import version
 
 from .... import inference_diagnostics
 from ....constants import XINFERENCE_MAX_TOKENS
-from ....core.replica_load import BacklogTimer, EngineLoad
+from ....core.replica_load import BacklogTimer, EngineLoad, RuntimeLoad
 from ....types import (
     ChatCompletion,
     ChatCompletionChunk,
@@ -373,9 +373,7 @@ class XllamaCppModel(LLM, ChatModelMixin):
             task.add_done_callback(jobs.discard)
         return task
 
-    def get_engine_load(self) -> Optional[EngineLoad]:
-        if self._llm is None:
-            return None
+    def _executor_counts(self) -> Tuple[int, int]:
         # Executor-queued requests have not reached llama.cpp. Running
         # callbacks can still be queued in the server's native scheduler.
         waiting = running = 0
@@ -384,6 +382,17 @@ class XllamaCppModel(LLM, ChatModelMixin):
                 running += 1
             elif not job.done():
                 waiting += 1
+        return waiting, running
+
+    def runtime_load(self) -> Optional[RuntimeLoad]:
+        if not hasattr(self, "_native_jobs") or self._llm is None:
+            return None
+        return RuntimeLoad("llama_cpp_executor", *self._executor_counts())
+
+    def get_engine_load(self) -> Optional[EngineLoad]:
+        if self._llm is None:
+            return None
+        waiting, running = self._executor_counts()
         now = time.monotonic()
         self._executor_backlog.update(waiting, now)
         return EngineLoad(waiting, self._executor_backlog.age(now), running)

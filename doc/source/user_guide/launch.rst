@@ -370,6 +370,25 @@ Smart Allocation: Number of replicas may differ from GPU count; system intellige
 - Configuration: Replicas=3, GPUs=2
 - Result: GPU0 runs 2 instances, GPU1 runs 1 instance
 
+Load-aware routing
+------------------
+
+The Supervisor samples active LLM replicas in the background. After checking request
+compatibility, it can shift a round-robin turn to a less busy replica or break a tie
+in live scores. Samples expire within one second. P/D and autoscaled deployments keep
+their own routing policies. Set ``XINFERENCE_LOAD_ROUTING=0`` on the Supervisor to
+disable this optimization.
+
+Use ``GET /v1/models/{model_uid}/replicas?include_load=true`` to inspect
+``runtime_load``. The default response is unchanged. ``in_flight`` includes
+reservations. The ``native`` counts and ``prefill`` estimates overlap with it, so do
+not add them together. ``null`` means unavailable.
+
+vLLM can report queue depth and KV usage. SGLang needs metrics enabled and DP=1 for
+queue counts. Transformers needs batching and llama.cpp needs executor tracking. Where
+a queue breakdown is unavailable, adapters such as MLX and TRT-LLM report ``owned``
+work.
+
 Per-replica placement
 ---------------------
 

@@ -75,6 +75,7 @@ from ..constants import (
     XINFERENCE_LAUNCH_STRATEGY,
     XINFERENCE_LIST_MODELS_DEBOUNCE_SECONDS,
     XINFERENCE_LIST_MODELS_PER_WORKER_TIMEOUT,
+    XINFERENCE_LOAD_ROUTING,
     XINFERENCE_MODEL_GPU_MEMORY_CACHE_TTL,
     XINFERENCE_PREFILL_ROUTING,
     XINFERENCE_SYSTEM_SETTINGS_PATH,
@@ -141,6 +142,7 @@ from .replica_config import (
     resolve_pd_block_size,
     validate_pd_replica_configs,
 )
+from .replica_load import LOAD_SAMPLE_INTERVAL, LoadPlan
 from .resource import GPUStatus, ResourceStatus
 from .rpc_context import actor_call
 from .utils import (
@@ -420,6 +422,11 @@ class ReplicaInfo:
         default_factory=PrefillFlights, repr=False, compare=False
     )
     prefill_routing: bool = False
+    # Transient hints only. Never restore load from a previous supervisor.
+    is_llm: bool = False
+    load_requested: bool = False
+    load_revision: int = 0
+    load_plan: Optional[LoadPlan] = field(default=None, repr=False, compare=False)
     cache_lifecycle: Optional[_CacheLifecycleProbe] = field(
         default=None, repr=False, compare=False
     )
@@ -447,6 +454,11 @@ class ReplicaInfo:
         default_factory=asyncio.Lock, repr=False, compare=False
     )
 
+    def invalidate_load(self) -> None:
+        # Fence any in-flight sample as well as the last published plan.
+        self.load_revision += 1
+        self.load_plan = None
+
     def supports_request(self, replica: int, request: Optional[dict]) -> bool:
         if (
             not self.replica_capabilities
@@ -469,6 +481,7 @@ class ReplicaInfo:
 
 
 def _invalidate_replica_capabilities(info: ReplicaInfo) -> None:
+    info.invalidate_load()
     info.cache_lifecycle = None
     info.thinking_budget = None
     info.chat_priority = None
@@ -1538,6 +1551,11 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 "n_worker": n_worker,
                 "shard": shard,
                 "prefill_routing": replica_state.get("prefill_routing") is True,
+                "is_llm": replica_state.get("model_type") == "LLM"
+                or any(
+                    ability in ("chat", "generate")
+                    for ability in (replica_state.get("model_ability") or ())
+                ),
             }
 
             existing_worker_refs = self._replica_model_uid_to_worker.get(
@@ -1601,6 +1619,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                     replica_info.replica_capabilities[idx] = capabilities[
                         model_uid
                     ].get(idx)
+            if any(state["is_llm"] for state in replica_metadata.values()):
+                replica_info.is_llm = True
             if any(state["prefill_routing"] for state in replica_metadata.values()):
                 replica_info.prefill_routing = True
             self._refresh_replica_scheduler(replica_info)
@@ -2059,6 +2079,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         self._standby = False
         self._upgrade_state.maintenance.resume()
         self._supervisor_tasks_started = True
+        if XINFERENCE_LOAD_ROUTING:
+            self._load_sampler = asyncio.create_task(self._sample_routing_load())
         if not XINFERENCE_DISABLE_HEALTH_CHECK:
             # Run _check_dead_nodes() in a dedicated thread.
             from ..isolation import Isolation
@@ -6368,6 +6390,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         SupervisorActor._check_manual_drain_released(self, model_uid)
         # Set replica info first for exception handler to terminate model.
         replica_info = self._build_replica_info(replica)
+        replica_info.is_llm = (model_type or "LLM") == "LLM"
         if heterogeneous_cache:
             replica_info.replica_capabilities = dict.fromkeys(range(replica))
         replica_info.prefill_routing = prefill_routing_enabled(
@@ -6622,6 +6645,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
 
         # Set replica info first for exception handler to terminate model.
         info = self._build_replica_info(replica)
+        info.is_llm = (model_type or "LLM") == "LLM"
         info.prefill_routing = prefill_routing_enabled(
             model_engine, kwargs.get("prefill_admission")
         )
@@ -7393,7 +7417,147 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                         info["accelerators"] = [str(accelerators)]
         return runtime_info
 
-    async def get_replica_statuses(self, model_uid: str) -> List[Dict]:
+    async def _sample_routing_load(self) -> None:
+        """One bounded round at a time, outside request and admission paths."""
+        limit = asyncio.Semaphore(16)
+        while True:
+            await asyncio.sleep(LOAD_SAMPLE_INTERVAL)
+            try:
+                active = []
+                for uid, info in self._model_uid_to_replica_info.items():
+                    if info.load_requested:
+                        info.load_requested = False
+                        active.append((uid, info))
+                    else:
+                        info.load_plan = None
+                if not active or not await self._control_available():
+                    continue
+                maintenance = self._upgrade_state.maintenance
+                if not maintenance.begin():
+                    continue
+                try:
+                    await asyncio.gather(
+                        *(
+                            self._refresh_routing_load(uid, info, limit)
+                            for uid, info in active
+                        )
+                    )
+                finally:
+                    maintenance.end()
+            except Exception:
+                logger.debug("Could not refresh routing load", exc_info=True)
+
+    async def _refresh_routing_load(
+        self, uid: str, info: ReplicaInfo, limit: asyncio.Semaphore
+    ) -> None:
+        ids = info.active_replica_ids
+        if (
+            len(ids) < 2
+            or self._model_uid_to_replica_info.get(uid) is not info
+            or uid in self._pd_model_mapping
+            or uid in getattr(self, "_replica_autoscalers", {})
+            or uid in self._model_reload_tasks
+        ):
+            info.load_plan = None
+            return
+        revision = info.load_revision
+        started = time.monotonic()
+        try:
+            rows = await self._get_replica_runtime_load(uid, ids, limit=limit)
+            if (
+                info.load_revision != revision
+                or self._model_uid_to_replica_info.get(uid) is not info
+                or uid in self._model_reload_tasks
+            ):
+                return
+            info.load_plan = LoadPlan.build(rows, started)
+            # Follow long streams even without new arrivals. Never erase
+            # a request that raced this sample.
+            if any(row.get("in_flight") for row in rows.values()):
+                info.load_requested = True
+        except Exception:
+            info.load_plan = None
+            logger.debug("Routing load unavailable for %s", uid, exc_info=True)
+
+    async def _get_replica_runtime_load(
+        self,
+        model_uid: str,
+        replica_ids: List[int],
+        *,
+        limit: Optional[asyncio.Semaphore] = None,
+    ) -> Dict[int, dict]:
+        """Observe individual actors, including P/D, without routing a request."""
+        info = self._model_uid_to_replica_info.get(model_uid)
+        if not replica_ids or info is None:
+            return {}
+
+        slots = limit if limit is not None else asyncio.Semaphore(16)
+
+        async def read(index: int) -> Optional[dict]:
+            try:
+                async with slots:
+                    model = await self._get_replica_model(
+                        model_uid, index, rpc_timeout=0.5
+                    )
+                    return await model.get_runtime_load()
+            except Exception:
+                # Retained actors may predate this diagnostic.
+                logger.debug(
+                    "Runtime load unavailable for %s replica %d",
+                    model_uid,
+                    index,
+                    exc_info=True,
+                )
+                return None
+
+        # Recheck even the fast replies after the slowest peer has settled.
+        routes = {
+            idx: (
+                self._replica_instances.get((model_uid, idx)),
+                self._replica_model_uid_to_worker.get(
+                    build_replica_model_uid(model_uid, idx)
+                ),
+            )
+            for idx in replica_ids
+        }
+        # One deadline covers queueing, the Worker lookup and the model RPC.
+        # Never let one cancelled RPC cancel the sampler. Forward cancellation
+        # directly to pending calls without waiting for a remote acknowledgement.
+        revision = info.load_revision
+        tasks = {asyncio.create_task(read(idx)): idx for idx in routes}
+        try:
+            done, _ = await asyncio.wait(tasks, timeout=LOAD_SAMPLE_INTERVAL)
+        finally:
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+                    task.add_done_callback(
+                        lambda t: None if t.cancelled() else t.exception()
+                    )
+        if info.load_revision != revision:
+            return {}
+        roles = self._pd_roles.get(model_uid, {})
+        result = {}
+        for task in done:
+            if task.cancelled():
+                continue
+            sample = task.result()
+            idx = tasks[task]
+            instance, worker = routes[idx]
+            uid = build_replica_model_uid(model_uid, idx)
+            if (
+                isinstance(sample, dict)
+                and self._replica_model_uid_to_worker.get(uid) is worker
+                and self._replica_is_routable(
+                    model_uid, idx, info, instance, allow_draining=True
+                )
+            ):
+                result[idx] = {**sample, "role": roles.get(idx, "hybrid")}
+        return result
+
+    async def get_replica_statuses(
+        self, model_uid: str, *, include_load: bool = False
+    ) -> List[Dict]:
         """Get replica statuses and their actual model runtime information."""
         unpublished = getattr(self, "_unpublished_model_status", {})
         if model_uid in unpublished:
@@ -7407,7 +7571,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             if status.replica_model_uid
         }
         runtime_info = await self._get_replica_runtime_info(replica_model_uids)
-        return [
+        rows = [
             {
                 "replica_id": status.replica_id,
                 "replica_model_uid": status.replica_model_uid,
@@ -7426,6 +7590,12 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             }
             for status in replica_statuses
         ]
+        if include_load:
+            ready = [row["replica_id"] for row in rows if row["status"] == "READY"]
+            loads = await self._get_replica_runtime_load(model_uid, ready)
+            for row in rows:
+                row["runtime_load"] = loads.get(row["replica_id"])
+        return rows
 
     async def get_instance_count(self, model_name: str) -> int:
         if getattr(self, "_unpublished_model_status", None):
@@ -8838,6 +9008,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 peer_cache=peer_cache,
                 worker_replica_tokens=worker_replica_tokens,
             )
+            info.invalidate_load()
             self._manual_replica_drains[model_uid] = drain
             self._set_manual_drain_lease(drain, MANUAL_DRAIN_POLL_LEASE)
             return drain.public()
@@ -10599,6 +10770,17 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                     routing_request["required_features"],
                 )
             multi = len(replica_info.active_replica_ids) > 1
+            if (
+                multi
+                and XINFERENCE_LOAD_ROUTING
+                and (eligible is None or len(eligible) > 1)
+                and (
+                    replica_info.is_llm
+                    or reservation_id is not None
+                    or replica_info.replica_capabilities
+                )
+            ):
+                replica_info.load_requested = True
             interactive = routing_request and routing_request.get("interactive")
             prefix = None
             if (
@@ -10691,15 +10873,32 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         # Advance round robin once per eligible turn. Replaced instances get one
         # retry after the other candidates.
         ids = replica_info.active_replica_ids
-        start = ids.index(first) if first in ids else 0
-        candidates = ids[start:] + ids[:start]
+        # Preserve a separate list for retries without slicing twice on the
+        # most common single-replica and first-turn paths.
+        if ids[0] == first:
+            candidates = ids.copy()
+        else:
+            start = ids.index(first) if first in ids else 0
+            candidates = ids[start:] + ids[:start]
         if eligible is not None:
             candidates = [idx for idx in candidates if idx in eligible]
+        drain = getattr(self, "_manual_replica_drains", {}).get(model_uid)
+        if drain is not None and drain.status in ("cancelled", "succeeded"):
+            drain = None
         if state is not None:
             candidates = sorted(candidates, key=state.should_avoid)
+        elif (
+            multi
+            and (plan := replica_info.load_plan) is not None
+            and first in plan.sources
+            and drain is None
+            and len(candidates) > 1
+            and model_uid not in getattr(self, "_model_reload_tasks", {})
+        ):
+            plan.prefer(candidates)
         if getattr(replica_info, "large_prefill", None) is not None:
             self._prefer_large_prefill_peer(model_uid, replica_info, candidates)
-        last_error = ModelNotReadyError(f"Model {model_uid} has no available replica")
+        not_ready: Optional[ModelNotReadyError] = None
         saved_stopping: Optional[
             Tuple[Exception, int, Optional[ReplicaInfo], Optional[int]]
         ] = None
@@ -10725,32 +10924,47 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 retried.add(replica_id)
                 candidates.append(replica_id)
 
+        topology: Optional[ReplicaInfo]
         for replica_id in candidates:
-            topology = self._model_uid_to_replica_info.get(model_uid)
-            if (
-                topology is not replica_info
-                and routing_request
-                and routing_request.get("required_features")
-            ):
-                raise ModelNotReadyError("Deployment changed during replica selection")
+            # No await precedes the first attempt. Reuse the policy and
+            # topology already checked for ordering, then recheck every
+            # route after lookup and on retries.
+            if not attempts:
+                if (drain is not None and drain.replica_id == replica_id) or (
+                    state is not None and replica_id in state.draining
+                ):
+                    continue
+                topology = replica_info
+            else:
+                topology = self._model_uid_to_replica_info.get(model_uid)
+                if (
+                    topology is not replica_info
+                    and routing_request
+                    and routing_request.get("required_features")
+                ):
+                    raise ModelNotReadyError(
+                        "Deployment changed during replica selection"
+                    )
+                if (
+                    topology is None
+                    or replica_id not in topology.active_replica_ids
+                    or SupervisorActor._replica_is_draining(self, model_uid, replica_id)
+                ):
+                    continue
             instance = instances.get((model_uid, replica_id))
             uid = build_replica_model_uid(model_uid, replica_id)
             # A replica without a route yet is still asked: it reports launching.
             routed = uid in self._replica_model_uid_to_worker
-            if (
-                topology is None
-                or replica_id not in topology.active_replica_ids
-                or SupervisorActor._replica_is_draining(self, model_uid, replica_id)
-            ):
-                continue
             attempts += 1
+            if replica_info.load_plan is not None and replica_info.load_plan.spare:
+                replica_info.load_plan.charge(replica_id)
             try:
                 model = await self._get_replica_model(model_uid, replica_id)
             except ModelNotReadyError as exc:
                 if routed and not routable(replica_id, topology, instance):
                     retry_if_replaced(replica_id)
                 else:
-                    last_error = exc
+                    not_ready = exc
                 continue
             except Exception as exc:
                 if not routable(replica_id, topology, instance):
@@ -10773,7 +10987,9 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         # A saved stopping error counts only while its instance is still routed.
         if saved_stopping is not None and routable(*saved_stopping[1:]):
             raise saved_stopping[0]
-        raise last_error
+        if not_ready is not None:
+            raise not_ready
+        raise ModelNotReadyError(f"Model {model_uid} has no available replica")
 
     def _replica_is_routable(
         self,
@@ -11013,6 +11229,20 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         if not loads:
             return sorted(replicas, key=lambda replica: replica not in models), models
         ranked = sorted(replicas, key=score)
+        # Live prefill/cache costs and explicit affinity take precedence. Only
+        # break a complete tie, never disturb producer/follower assignments.
+        if (
+            info.load_plan is not None
+            and unbound
+            and not prefix
+            and model_uid not in getattr(self, "_replica_autoscalers", {})
+            and len(loads) == len(replicas)
+            and score(ranked[0]) == score(ranked[-1])
+            and model_uid not in getattr(self, "_model_reload_tasks", {})
+        ):
+            drain = getattr(self, "_manual_replica_drains", {}).get(model_uid)
+            if drain is None or drain.status in ("cancelled", "succeeded"):
+                info.load_plan.prefer(ranked)
         pinned = False
         if (
             slot is not None
@@ -11288,6 +11518,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                         continue
                     available = True
                     reserved = False
+                    if info.load_plan is not None and info.load_plan.spare:
+                        info.load_plan.charge(replica)
                     if len(info.active_replica_ids) > 1:
                         try:
                             needs_capacity_probe = reservation_id is None
@@ -11955,6 +12187,10 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             control.fence.ready = False
             control.fence.lifecycle.stop_background()
         try:
+            sampler = getattr(self, "_load_sampler", None)
+            if sampler is not None:
+                sampler.cancel()
+                await asyncio.gather(sampler, return_exceptions=True)
             autoscalers = list(getattr(self, "_replica_autoscalers", {}).values())
             for state in autoscalers:
                 state.close()
@@ -14626,6 +14862,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             ):
                 return False
             info.replica_capabilities[idx] = status.inference_capabilities
+            info.invalidate_load()
             return True
 
     async def call_collective_manager(
