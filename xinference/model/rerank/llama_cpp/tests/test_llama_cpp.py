@@ -108,17 +108,20 @@ def test_rerank_model_rejects_max_chunks_per_doc():
         model.rerank(["doc"], "query", None, 2, False, False)
 
 
-def test_gguf_rerank_defaults_engine_and_quantization(tmp_path, monkeypatch):
+@pytest.mark.parametrize("family_type", ["normal", "unknown"])
+def test_gguf_rerank_defaults_engine_and_quantization(
+    tmp_path, monkeypatch, family_type
+):
     # A GGUF-only custom rerank model launched without ``--model-engine`` or
     # ``--quantization`` must pick llama.cpp and the spec's quantization
     # instead of failing on sentence_transformers / rendering ``None`` into
-    # the GGUF file name.
+    # the GGUF file name. The type is unknown unless the registration gives one.
     from ...custom import CustomRerankModelFamilyV2, register_rerank, unregister_rerank
 
     model_name = "custom_test_rerank_gguf"
     model_family = CustomRerankModelFamilyV2(
         model_name=model_name,
-        type="normal",
+        type=family_type,
         language=["en"],
         max_tokens=512,
         model_specs=[
