@@ -194,6 +194,18 @@ def test_resume_uses_original_wait_once(monkeypatch, arrival, expected):
         record.assert_not_called()
 
 
+def test_private_resume_result_does_not_depend_on_logging(monkeypatch):
+    from ..... import inference_diagnostics
+
+    monkeypatch.setattr(inference_diagnostics, "ENABLED", False)
+    registry = CacheSessionRegistry()
+    assert registry.update(dict(id="a", phase="waiting", revision=1)) is True
+    chat = dict(id="a", phase="active", revision=2, report_resume=True)
+    assert registry.update(chat) == "untimed"
+    assert registry.update(chat) is True
+    assert registry.update(dict(chat, revision=1)) is False
+
+
 def test_late_waiting_cannot_override_resume_or_finish():
     registry = CacheSessionRegistry()
     assert registry.update({"id": "a", "revision": 2, "phase": "active"})

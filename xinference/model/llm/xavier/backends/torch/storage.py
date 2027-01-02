@@ -15,6 +15,7 @@ import xoscar as xo
 from async_timeout import timeout
 
 from ...... import inference_diagnostics
+from ......core import agent_telemetry
 from ...cache_lifecycle import (
     CACHE_SESSION_TTL,
     MAX_SESSION_PREFIX_KEYS,
@@ -35,6 +36,7 @@ class _WarmupStats:
     def __init__(self):
         self.actor_id = uuid.uuid4().hex
         self.sequence = 0
+        self._exported: dict[str, int] = {}
         self.pending: OrderedDict[int, tuple[object, float, int]] = OrderedDict()
         self.totals = dict(
             attempts=0,
@@ -49,12 +51,18 @@ class _WarmupStats:
 
     def emit(self):
         self.sequence += 1
-        inference_diagnostics.record(
-            "cache_warmup",
-            actor_id=self.actor_id,
-            sequence=self.sequence,
-            **self.totals,
-        )
+        if agent_telemetry.is_otel_initialized():
+            agent_telemetry.warmup_delta(
+                {k: v - self._exported.get(k, 0) for k, v in self.totals.items()}
+            )
+            self._exported = self.totals.copy()
+        if inference_diagnostics.ENABLED:
+            inference_diagnostics.record(
+                "cache_warmup",
+                actor_id=self.actor_id,
+                sequence=self.sequence,
+                **self.totals,
+            )
 
     def skip(self):
         self.totals["skipped"] += 1
@@ -153,7 +161,11 @@ class XavierCacheActor(xo.StatelessActor):
         self._session_warmup = None
         self._warmup_stats = (
             _WarmupStats()
-            if self._backend_name == "lmcache" and inference_diagnostics.ENABLED
+            if self._backend_name == "lmcache"
+            and (
+                agent_telemetry.service_metrics_enabled()
+                or inference_diagnostics.ENABLED
+            )
             else None
         )
         self._warmup_changed = asyncio.Event()

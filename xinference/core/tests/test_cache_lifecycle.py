@@ -57,6 +57,10 @@ async def test_cache_resume_has_one_reporting_registry(cache_group):
     tracker.update_cache_session.assert_awaited_once_with(update)
     cache.update_cache_session.assert_awaited_once_with(session)
     assert "diagnostic_id" in update
+    tracker.update_cache_session.return_value = "within"
+    observed = dict(session, report_resume=True)
+    assert await owner.update_cache_session("model", observed) == "within"
+    cache.update_cache_session.assert_awaited_with(session)
 
 
 @pytest.mark.asyncio

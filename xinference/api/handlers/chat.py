@@ -33,6 +33,7 @@ from ...constants import (
     XINFERENCE_SSE_PING_ATTEMPTS_SECONDS,
     xl_prefill_reselect_enabled,
 )
+from ...core.agent_telemetry import CacheResume, is_otel_initialized
 from ...core.assistant_settings import ASSISTANT_RELAUNCH_MODEL
 from ...core.exceptions import (
     AssistantModelUnavailableError,
@@ -619,21 +620,31 @@ async def _create_chat_completion(
         if routed_metadata is not None
         else await model.is_vllm_backend()
     )
+    resume = None
     if cache_session is not None:
         tag = _cache_session_tag(request, cache_session)
         update = tag.to_dict()
+        if is_otel_initialized():
+            update["report_resume"] = True
         if inference_diagnostics.ENABLED:
             update["diagnostic_id"] = inference_diagnostics.chat_inference_id(
                 request_id
             )
         try:
-            await asyncio.wait_for(
+            arrival = await asyncio.wait_for(
                 supervisor_ref.update_cache_session(model_uid, update),
                 timeout=1,
             )
         except Exception:
             logger.debug("Agent cache hint unavailable; continuing chat", exc_info=True)
         else:
+            if update.get("report_resume") and arrival in (
+                "early",
+                "within",
+                "late",
+                "untimed",
+            ):
+                resume = CacheResume(arrival)
             for config in (kwargs, raw_kwargs):
                 config[CACHE_SESSION_ARG] = tag
     model_call_kwargs: Dict[str, Any] = {
@@ -1071,7 +1082,11 @@ async def _create_chat_completion(
                 async for item in observed_iterator:
                     if prefix is not None:
                         finish_prefill()
+                    if resume is not None:
+                        resume.observe(item)
                     yield null_choice_usage(item) if null_usage else item
+                if resume is not None:
+                    resume.finish()
                 completed = True
                 abort_controller.mark_completed()
                 yield "[DONE]"
@@ -1152,6 +1167,9 @@ async def _create_chat_completion(
                     try:
                         result = await model.chat(messages, kwargs, **model_call_kwargs)
                         reservations.pop_all()
+                        if resume is not None:
+                            resume.observe(result)
+                            resume.finish()
                         return result
                     except PrefillRedirect as redirect:
                         await reselect(redirect, reservations)

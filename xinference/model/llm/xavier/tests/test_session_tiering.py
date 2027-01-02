@@ -195,6 +195,35 @@ async def test_warmup_counts_only_demand_reads_of_same_publication(monkeypatch):
         await actor.__pre_destroy__()
 
 
+def test_warmup_otel_exports_deltas_without_log_snapshots(monkeypatch):
+    from unittest.mock import Mock
+
+    metrics = {}
+    telemetry = storage.agent_telemetry
+    monkeypatch.setattr(telemetry, "is_otel_initialized", lambda: True)
+    monkeypatch.setattr(
+        telemetry, "_counter", lambda name: metrics.setdefault(name, Mock())
+    )
+    monkeypatch.setattr(storage.inference_diagnostics, "ENABLED", False)
+    backend, _ = mock_lmcache_backend(monkeypatch)
+    actor = XavierHistoryCacheActor(backend)
+    stats = actor._warmup_stats
+    marker = object()
+    store = Mock()
+    store.page_publication.return_value = marker
+    stats.skip()
+    stats.completed(store, [1], [marker], [marker], storage.time.monotonic(), 64)
+    stats.observe_read(store, [1], [marker], stats.sequence)
+    stats.emit()
+    for key in ("skipped", "attempts", "requested_pages", "read_pages"):
+        metrics["warmup." + key].add.assert_called_once_with(1)
+    assert [c.args[0] for c in metrics["warmup.reread_pages"].add.call_args_list] == [
+        0,
+        1,
+    ]
+    metrics["warmup.read_bytes"].add.assert_called_once_with(64)
+
+
 def test_warmup_observation_excludes_inflight_expired_and_displaced_pages(monkeypatch):
     from types import SimpleNamespace
 
