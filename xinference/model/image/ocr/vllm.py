@@ -195,7 +195,11 @@ class VLLMDeepSeekOCRModel(DeepSeekOCRModel):
         kwargs.pop("save_dir", None)
         kwargs.pop("eval_mode", None)
 
+        # As in the model's own code. Its table, reference and box tags are special
+        # tokens.
+        kwargs.setdefault("max_new_tokens", 8192)
         sampling_params = _build_sampling_params(kwargs)
+        sampling_params.skip_special_tokens = False
         inputs = self._prepare_inputs(prompt, image)
         outputs = self._model.generate(inputs, sampling_params)
         texts = _extract_text(outputs)

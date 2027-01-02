@@ -292,7 +292,7 @@ class MLXDeepSeekOCRModel(DeepSeekOCRModel):
         stop_token_ids = kwargs.pop("stop_token_ids", [])
         max_new_tokens = kwargs.pop("max_new_tokens", None)
         if max_new_tokens is None:
-            max_new_tokens = kwargs.pop("max_tokens", 512)
+            max_new_tokens = kwargs.pop("max_tokens", 8192)
         temperature = kwargs.pop("temperature", 0.0)
         top_p = kwargs.pop("top_p", None)
 
