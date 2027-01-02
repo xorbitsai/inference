@@ -52,7 +52,9 @@ def handoff_contract(
         or (dsa and config.get("index_head_dim") != 128)
     ):
         raise ValueError("Unsupported TRT-LLM MLA or indexer layout")
-    contract = build_text_contract(path, config, context_length, "bfloat16")
+    contract = build_text_contract(
+        path, config, context_length, "bfloat16", feature="TRT-LLM Xavier handoff"
+    )
     if kind == "glm4_moe":
         return contract
     # The single-pool actor sizes its opaque slots in pairs of BF16 values.

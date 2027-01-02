@@ -1239,6 +1239,19 @@ def test_unsupported_mla_checkpoint(checkpoint, overrides):
         )
 
 
+@pytest.mark.parametrize("missing", ["model.safetensors", "tokenizer.json"])
+def test_handoff_missing_assets(checkpoint, missing):
+    _mla_checkpoint(checkpoint, True)
+    (Path(checkpoint) / missing).unlink()
+    with pytest.raises(
+        ValueError,
+        match="^TRT-LLM Xavier handoff requires local weights and tokenizer assets$",
+    ):
+        configure_xavier(
+            checkpoint, {}, {"scale_in_path": "/tmp/rank"}, engine_version=NEW
+        )
+
+
 def test_mla_requires_replica_handoff(checkpoint):
     _mla_checkpoint(checkpoint, False)
     for cache in [{}, {"shared_prefix": True, "scale_in_path": "/tmp/rank"}]:
