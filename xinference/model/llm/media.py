@@ -357,6 +357,46 @@ def apply_exif_orientation(image: "Image.Image") -> "Image.Image":
         return image
 
 
+def upright_images(messages: List[Any]) -> List[Any]:
+    """Prepare transformed messages for ``qwen_vl_utils`` and ``qwen_omni_utils``.
+
+    Their readers ignore the EXIF orientation, so pass rotated images upright as
+    decoded images.  Returns new messages and leaves ``messages`` unchanged.
+    """
+    return [
+        (
+            {**message, "content": [_upright_part(part) for part in message["content"]]}
+            if isinstance(message.get("content"), list)
+            else message
+        )
+        for message in messages
+    ]
+
+
+def _upright_part(part: Any) -> Any:
+    from io import BytesIO
+
+    from PIL import Image
+
+    url = part.get("image") if isinstance(part, dict) else None
+    if not isinstance(url, str):
+        return part
+    remote = url.lower().startswith(("http://", "https://"))
+    # A remote image is passed on decoded, so that it isn't fetched again.
+    data = fetch_media(url) if remote else None
+    try:
+        if data is None:
+            data = load_media_bytes(url)
+        image = Image.open(BytesIO(data))
+        # 1 is upright, and most images have no orientation.
+        if not remote and image.getexif().get(0x0112, 1) == 1:
+            return part
+    except Exception:
+        # Leave the error to the reader.
+        return part
+    return {**part, "image": apply_exif_orientation(image)}
+
+
 def _suffix_for(url: str, kind: str) -> str:
     match = _SAFE_SUFFIX.search(urlparse(url).path)
     return match.group(0) if match else _DEFAULT_SUFFIX.get(kind, ".bin")

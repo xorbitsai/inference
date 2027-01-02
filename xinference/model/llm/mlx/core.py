@@ -64,7 +64,7 @@ from ...utils import check_dependency_available
 from ..context_length import ContextLengthExceeded
 from ..core import LLM, chat_context_var
 from ..llm_family import LLMFamilyV2, LLMSpecV1
-from ..media import validate_messages_media
+from ..media import upright_images, validate_messages_media
 from ..prefill import PrefillMixin
 from ..qwen4 import (
     QWEN4_MOE_ARCHITECTURE,
@@ -3791,7 +3791,7 @@ class MLXVisionModel(MLXModel, ChatModelMixin):
                 **full_context_kwargs,
             )
             prompt = self._prepare_reasoning_prompt(prompt, generate_config or {})
-            images, video_inputs = process_vision_info(messages)
+            images, video_inputs = process_vision_info(upright_images(messages))
             if video_inputs:
                 raise ValueError("Not support video input now.")
             if not images:

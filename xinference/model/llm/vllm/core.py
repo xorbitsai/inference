@@ -100,7 +100,12 @@ from ..llm_family import (
     PytorchLLMSpecV2,
     cache_model_tokenizer_and_config,
 )
-from ..media import materialize_messages_media, media_workspace, validate_messages_media
+from ..media import (
+    materialize_messages_media,
+    media_workspace,
+    upright_images,
+    validate_messages_media,
+)
 from ..muse_logprobs import MuseVLLMStream, prepare_vllm_scores
 from ..qwen4 import QWEN4_MOE_ARCHITECTURE, qwen4_chat_context, qwen4_prompt_ids
 from ..reasoning_controls import active_guided_constraints, has_reasoning_controls
@@ -5764,10 +5769,11 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
 
                 # These readers open files and fetch URLs; async_chat runs on the
                 # model actor's event loop, so they must not block it.
+                media_messages = await asyncio.to_thread(upright_images, messages)
                 if "omni" in self.model_family.model_ability:
                     audios, images, videos, video_kwargs = await asyncio.to_thread(
                         process_mm_info,
-                        messages,
+                        media_messages,
                         use_audio_in_video=True,
                         return_video_kwargs=True,
                     )
@@ -5777,11 +5783,13 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
                     )
                     if "vision" in self.model_family.model_ability:
                         images, videos, video_kwargs = await asyncio.to_thread(
-                            process_vision_info, messages, return_video_kwargs=True
+                            process_vision_info,
+                            media_messages,
+                            return_video_kwargs=True,
                         )
                 elif "vision" in self.model_family.model_ability:
                     images, videos, video_kwargs = await asyncio.to_thread(  # type: ignore
-                        process_vision_info, messages, return_video_kwargs=True
+                        process_vision_info, media_messages, return_video_kwargs=True
                     )
 
                 if is_qwen4:
