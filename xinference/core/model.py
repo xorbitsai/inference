@@ -3381,8 +3381,15 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         self._require_ready()
         target = self.__dict__.get("_serving_generation")
         if target is not None:
-            return await target.engine_control(operation, options)
-        return await control_replica(self, operation, options)
+            result = await target.engine_control(operation, options)
+        else:
+            result = await control_replica(self, operation, options)
+        if self.__dict__.get("_serving_generation") is not target:
+            return dict(
+                success=False,
+                error="Serving generation changed during control. Outcome unknown",
+            )
+        return result
 
     def supports_agent_cache_lifecycle(self) -> bool:
         self._require_ready()

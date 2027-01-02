@@ -403,7 +403,9 @@ class ModelGenerationMixin:
                                 self, target, method, args, kwargs or {}, keep, request
                             )
                             return result
-                if target is None:
+                # Keep the pending-call reservation, but let the anchor's
+                # engine_control verify the generation after forwarding.
+                if target is None or method == "engine_control":
                     reply = await super().__on_receive__(message)
                     if request is not None and request.cancelled:
                         # A matching abort can also arrive while the local

@@ -78,6 +78,49 @@ async def test_serialized_controls():
     assert (await first)["success"]
 
 
+@pytest.mark.parametrize("operation", ["start_profile", "flush_cache"])
+@pytest.mark.parametrize("route", ["initial", "forwarded", "rpc"])
+async def test_control_rejects_retired_generation(operation, route):
+    from ....core.model import ModelActor
+
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def block(*args):
+        entered.set()
+        await release.wait()
+        return {"success": True, "requires_stop": True}
+
+    actor = ModelActor.__new__(ModelActor)
+    actor._model_state = "ready"
+    actor._model = replica(
+        VLLMControls,
+        SimpleNamespace(
+            start_profile=block, stop_profile=AsyncMock(), reset_prefix_cache=block
+        ),
+    )._model
+    actor._model._weight_cache = SimpleNamespace(directory="initial")
+    actor._start_generation_retirement = Mock()
+    if route != "initial":
+        actor._serving_generation = SimpleNamespace(uid=b"old", engine_control=block)
+    replacement = SimpleNamespace(
+        uid=b"new", generation_ready=AsyncMock(), engine_control=AsyncMock()
+    )
+    if route == "rpc":
+        call = actor.__on_receive__(("engine_control", 0, (operation, {}), {}))
+    else:
+        call = actor.engine_control(operation, {})
+    task = asyncio.create_task(call)
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        assert await actor.commit_model_generation(replacement, "reload", True, "new")
+    finally:
+        release.set()
+    result = await task
+    assert not result["success"] and "unknown" in result["error"]
+    assert not result.get("requires_stop")
+    replacement.engine_control.assert_not_called()
+
+
 async def test_reload_waits_for_cancelled_control():
     from ....core.model import ModelActor
     from ..weight_cache import ModelReloadError
