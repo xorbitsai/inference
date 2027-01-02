@@ -1,55 +1,19 @@
 name: vLLM KV handoff
 
 on:
-  pull_request:
-    types: [opened, reopened, synchronize, ready_for_review]
-    paths: &handoff_paths
-      - '.github/workflows/kv-handoff-gpu.yaml'
-      - 'xinference/core/model.py'
-      - 'xinference/core/model_generation.py'
-      - 'xinference/core/model_reload.py'
-      - 'xinference/core/supervisor.py'
-      - 'xinference/core/tests/test_model_generation_gpu.py'
-      - 'xinference/core/worker.py'
-      - 'xinference/model/llm/sglang/gc_lifecycle.py'
-      - 'xinference/model/llm/vllm/core.py'
-      - 'xinference/model/llm/vllm/kv_handoff*.py'
-      - 'xinference/model/llm/vllm/xavier/shard_restore.py'
-      - 'xinference/model/llm/vllm/xavier/transfer.py'
-      - 'xinference/model/llm/vllm/xavier/v1_connector.py'
-      - 'xinference/model/llm/xavier/backends/config.py'
-      - 'xinference/model/llm/xavier/backends/lmcache.py'
-      - 'xinference/model/llm/xavier/backends/torch/backend.py'
-      - 'xinference/model/llm/xavier/backends/torch/gpu_transfer.py'
-      - 'xinference/model/llm/xavier/backends/torch/request_transfer.py'
-      - 'xinference/model/llm/xavier/backends/torch/shard_gpu_transfer.py'
-      - 'xinference/model/llm/xavier/backends/torch/snapshot.py'
-      - 'xinference/model/llm/xavier/tests/test_backends.py'
-  push:
-    branches: [main]
-    paths: *handoff_paths
-  workflow_dispatch:
+  workflow_call:
     inputs:
       runner:
-        description: Optional Linux runner label with two free NVIDIA GPUs
+        description: Hosted T4 or a Linux runner with two free NVIDIA GPUs
+        required: true
         type: string
 
 permissions:
   contents: read
 
-concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
 jobs:
   handoff:
-    # Keep PR code on the existing hosted T4. Set KV_HANDOFF_GPU_RUNNER to a
-    # two-GPU label for automatic post-merge TP and PP acceptance.
-    if: >-
-      (github.event_name == 'pull_request' && !github.event.pull_request.draft) ||
-      (github.event_name == 'push' && vars.KV_HANDOFF_GPU_RUNNER != '') ||
-      github.event_name == 'workflow_dispatch'
-    runs-on: ${{ github.event_name == 'pull_request' && 'gpu-t4' || inputs.runner || vars.KV_HANDOFF_GPU_RUNNER || 'gpu-t4' }}
+    runs-on: ${{ inputs.runner }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -60,7 +24,7 @@ jobs:
       XINFERENCE_TEST_KV_HANDOFF: '1'
       XINFERENCE_ALLOW_MULTI_REPLICA_PER_GPU: '1'
       XINFERENCE_AUTH_ADVANCED: 'false'
-      MULTI_GPU: ${{ github.event_name != 'pull_request' && (inputs.runner != '' || vars.KV_HANDOFF_GPU_RUNNER != '') }}
+      MULTI_GPU: ${{ inputs.runner != 'gpu-t4' }}
       VLLM_VERSION: ${{ matrix.vllm }}
     steps:
       - uses: actions/checkout@v7

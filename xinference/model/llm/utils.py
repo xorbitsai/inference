@@ -2419,7 +2419,7 @@ class ChatModelMixin:
             if not completion_chunk.get("choices"):
                 pending = tool_call_state.pop("undecided_chunk", None)
                 if pending is not None:
-                    yield _stamp_usage(tracker, pending)
+                    yield tracker.stamp(pending)
                 if completion_chunk.get("usage") is not None:
                     yield self._get_usage_chat_completion_chunk(
                         completion_chunk, fallback_chunk
@@ -2465,7 +2465,7 @@ class ChatModelMixin:
 
         pending = tool_call_state.pop("undecided_chunk", None)
         if pending is not None:
-            yield _stamp_usage(tracker, pending)
+            yield tracker.stamp(pending)
 
     async def _async_to_tool_completion_chunks(
         self,
@@ -2499,7 +2499,7 @@ class ChatModelMixin:
                 if not completion_chunk.get("choices"):
                     pending = tool_call_state.pop("undecided_chunk", None)
                     if pending is not None:
-                        yield _stamp_usage(tracker, pending)
+                        yield tracker.stamp(pending)
                     if completion_chunk.get("usage") is not None:
                         yield self._get_usage_chat_completion_chunk(
                             completion_chunk, fallback_chunk
@@ -2544,7 +2544,7 @@ class ChatModelMixin:
                     first_usage = None
             pending = tool_call_state.pop("undecided_chunk", None)
             if pending is not None:
-                yield _stamp_usage(tracker, pending)
+                yield tracker.stamp(pending)
             logger.debug("Chat finished, output: %s", full_text)
         finally:
             # Keep request cleanup deterministic when the converted tool stream

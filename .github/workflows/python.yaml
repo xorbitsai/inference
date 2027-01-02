@@ -12,6 +12,10 @@ on:
     types: ['submitted']
   # Run this full cross-platform suite manually before releases.
   workflow_dispatch:
+    inputs:
+      kv_handoff_runner:
+        description: Optional vLLM KV handoff runner (gpu-t4 or a two-GPU label). Leave blank to skip.
+        type: string
 
 concurrency:
   # Main pushes must not cancel manual full-suite checks.
@@ -289,6 +293,7 @@ jobs:
       reviewer_can_write: ${{ steps.reviewer.outputs.approved }}
       gpu: ${{ steps.gpu.outputs.gpu }}
       groups: ${{ steps.gpu.outputs.groups }}
+      kv_handoff: ${{ steps.kv_handoff.outputs.kv_handoff }}
       platform: ${{ steps.platform.outputs.platform }}
       metal: ${{ steps.platform.outputs.metal }}
       platform_suite: ${{ steps.platform.outputs.suite }}
@@ -430,6 +435,38 @@ jobs:
           echo "diff_available=$diff_available" >> "$GITHUB_OUTPUT"
           echo "GPU CI required: $gpu (groups: ${groups:-none})"
 
+      # The regular GPU suite skips vLLM and Xavier. Check the same diff
+      # independently, even if another file already selected all GPU groups.
+      - name: Detect vLLM KV handoff changes
+        id: kv_handoff
+        shell: bash
+        run: |
+          set -euo pipefail
+          kv_handoff=false
+          if [ "${{ steps.gpu.outputs.diff_available }}" != "true" ]; then
+            kv_handoff=true
+          else
+            while IFS= read -r file; do
+              case "$file" in
+                .github/workflows/kv-handoff-gpu.yaml) ;;
+                xinference/core/model.py|xinference/core/model_generation.py|xinference/core/model_reload.py) ;;
+                xinference/core/supervisor.py|xinference/core/worker.py|xinference/core/tests/test_model_generation_gpu.py) ;;
+                xinference/model/llm/sglang/gc_lifecycle.py|xinference/model/llm/vllm/core.py) ;;
+                xinference/model/llm/vllm/kv_handoff*/*) continue ;;
+                xinference/model/llm/vllm/kv_handoff*.py) ;;
+                xinference/model/llm/vllm/xavier/shard_restore.py|xinference/model/llm/vllm/xavier/transfer.py|xinference/model/llm/vllm/xavier/v1_connector.py) ;;
+                xinference/model/llm/xavier/backends/config.py|xinference/model/llm/xavier/backends/lmcache.py) ;;
+                xinference/model/llm/xavier/backends/torch/backend.py|xinference/model/llm/xavier/backends/torch/gpu_transfer.py) ;;
+                xinference/model/llm/xavier/backends/torch/request_transfer.py|xinference/model/llm/xavier/backends/torch/shard_gpu_transfer.py) ;;
+                xinference/model/llm/xavier/backends/torch/snapshot.py|xinference/model/llm/xavier/tests/test_backends.py) ;;
+                *) continue ;;
+              esac
+              kv_handoff=true
+              break
+            done < changed-files.txt
+          fi
+          echo "kv_handoff=$kv_handoff" >> "$GITHUB_OUTPUT"
+
       - name: Detect documentation-only changes
         id: docs
         shell: bash
@@ -520,6 +557,21 @@ jobs:
           echo "install=$install" >> "$GITHUB_OUTPUT"
           echo "Installer CI required: $install"
 
+
+  kv_handoff:
+    name: vLLM KV handoff
+    needs: [lint, changes]
+    if: >-
+      (github.event_name == 'workflow_dispatch' && inputs.kv_handoff_runner != '') ||
+      (needs.changes.outputs.kv_handoff == 'true' &&
+       (github.event_name == 'pull_request' ||
+        (github.event_name == 'push' && vars.KV_HANDOFF_GPU_RUNNER != '')))
+    permissions:
+      contents: read
+    uses: ./.github/workflows/kv-handoff-gpu.yaml
+    with:
+      # Only trusted pushes and manual runs can select a two-GPU runner.
+      runner: ${{ github.event_name == 'pull_request' && 'gpu-t4' || inputs.kv_handoff_runner || vars.KV_HANDOFF_GPU_RUNNER }}
 
   install_script:
     name: Install Script CI
