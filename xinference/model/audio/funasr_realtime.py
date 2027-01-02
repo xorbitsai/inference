@@ -32,6 +32,7 @@ from unicodedata import east_asian_width
 
 from ...core.realtime.protocol import RealtimeError
 from ..realtime import RealtimeSession
+from .funasr import nano_language
 from .realtime import PCM_FORMAT, validate_config
 
 CAPABILITIES = {
@@ -229,13 +230,7 @@ class NanoRealtimeSession(RealtimeSession):
             getattr(self.owner._model_spec, "default_transcription_config", None) or {}
         )
         kwargs.update(copy.deepcopy(self.parameters))
-        kwargs["language"] = {
-            "auto": None,
-            "zh": "中文",
-            "zh-CN": "中文",
-            "en": "English",
-            "ja": "日本語",
-        }.get(self.parameters["language"], self.parameters["language"])
+        kwargs["language"] = nano_language(self.parameters["language"])
         # Nano supplies the target sample rate through frontend.fs internally.
         # Avoid passing fs again through **kwargs, including from defaults.
         kwargs.pop("fs", None)
