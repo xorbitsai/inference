@@ -28,7 +28,7 @@ from ....core.exceptions import InvalidModelRequestError
 from ....core.replica_load import EngineLoad
 from ....types import Document, DocumentObj, Meta, Rerank, RerankTokens
 from ....utils import dependency_import_guard
-from ..._llamacpp import configure_gpu_layers
+from ..._llamacpp import configure_gpu_layers, configure_whole_input_batch
 from ...llama_cpp_load import LlamaCppSchedulerLoad
 from ..core import RerankModel, RerankModelFamilyV2, RerankSpecV1
 
@@ -151,8 +151,11 @@ class XllamaCppRerankModel(RerankModel):
             except Exception:
                 params.model.path = model_path
 
-            # This is the default value, could be overwritten by _llamacpp_model_config
+            # These are default values, could be overwritten by _llamacpp_model_config
             params.n_parallel = min(8, os.cpu_count() or 1)
+            configure_whole_input_batch(
+                params, self._llamacpp_model_config, self.model_family.max_tokens
+            )
             params.pooling_type = llama_pooling_type.LLAMA_POOLING_TYPE_RANK
             for k, v in self._llamacpp_model_config.items():
                 if k == "rerank":

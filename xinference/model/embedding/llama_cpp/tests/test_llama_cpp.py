@@ -173,6 +173,44 @@ def test_load_uses_gguf_pooling_with_last_fallback(
     )
 
 
+@pytest.mark.parametrize(
+    "gguf_pooling,config,n_batch,n_ubatch",
+    [
+        # llama.cpp splits an input that it pools by the last token.
+        (None, {}, 2048, 512),
+        (3, {}, 2048, 512),
+        # Any other input has to fit into one physical batch (e.g. bge-m3 CLS).
+        (2, {}, 8192, 8192),
+        (None, {"pooling_type": 2}, 8192, 8192),
+        (2, {"n_ctx": 1024}, 1024, 1024),
+        # Launch options win, and the one that is not given follows.
+        (2, {"n_ubatch": 4096}, 4096, 4096),
+        (2, {"n_batch": 4096}, 4096, 4096),
+        (2, {"n_batch": 4096, "n_ubatch": 1024}, 4096, 1024),
+    ],
+)
+def test_load_makes_room_for_inputs_that_cannot_be_split(
+    tmp_path, monkeypatch, gguf_pooling, config, n_batch, n_ubatch
+):
+    xllamacpp = pytest.importorskip("xllamacpp")
+    _write_gguf(tmp_path / "Qwen3-Embedding-0.6B-Q8_0.gguf", gguf_pooling)
+    server = MagicMock()
+    monkeypatch.setattr(xllamacpp, "Server", server)
+    model = XllamaCppEmbeddingModel(
+        "mock",
+        str(tmp_path),
+        TEST_MODEL_SPEC,
+        quantization="Q8_0",
+        n_gpu_layers=0,
+        **config,
+    )
+    model.load()
+    model._executor.shutdown()
+
+    params = server.call_args.args[0]
+    assert (params.n_batch, params.n_ubatch) == (n_batch, n_ubatch)
+
+
 async def test_embedding_model_with_xllamacpp():
     model_path = None
     try:

@@ -15,11 +15,15 @@
 
 import logging
 import pprint
-from typing import Any, List, Optional
+from typing import Any, Dict, List, Optional
 
 from .llm.context_length import ContextLengthExceeded
 
 logger = logging.getLogger(__name__)
+
+# The compute buffer grows with the physical batch, so models with a very long
+# context (Qwen3-Reranker: 32768 tokens) do not get a batch for all of it.
+MAX_WHOLE_INPUT_TOKENS = 8192
 
 
 def context_length_error(error: Any) -> Optional[ContextLengthExceeded]:
@@ -82,3 +86,22 @@ def configure_gpu_layers(params: Any, model_path: str, projectors: List[str]) ->
                 params.n_gpu_layers = estimate.layers
     except Exception as e:
         logger.exception("Estimate num gpu layers for llama.cpp backend failed: %s", e)
+
+
+def configure_whole_input_batch(
+    params: Any, config: Dict[str, Any], max_tokens: Optional[int]
+) -> None:
+    """Make room for inputs that llama.cpp cannot split into several batches.
+
+    It rejects an input to rerank, or to embed with other than last-token pooling,
+    that is longer than ``n_ubatch``. That is 512 tokens unless it is configured.
+    """
+    limits = (max_tokens, config.get("n_ctx"), MAX_WHOLE_INPUT_TOKENS)
+    n_ubatch = (
+        config.get("n_ubatch")
+        or config.get("n_batch")
+        or max(params.n_ubatch, min(limit for limit in limits if limit))
+    )
+    params.n_ubatch = n_ubatch
+    # llama.cpp uses the smaller one of both.
+    params.n_batch = config.get("n_batch") or n_ubatch
