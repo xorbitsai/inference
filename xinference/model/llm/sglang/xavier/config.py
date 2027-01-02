@@ -4,6 +4,7 @@
 
 import json
 import logging
+import re
 from pathlib import Path
 
 from packaging.version import Version
@@ -16,6 +17,13 @@ logger = logging.getLogger(__name__)
 
 # Full-attention text models keep the single-pool page contract at TP=1.
 _PAGE_MODEL_TYPES = ("qwen2", "qwen3", "llama")
+_HYBRID_HANDOFF_TYPES = {
+    "qwen3_5": "Qwen3_5ForConditionalGeneration",
+    "qwen3_5_moe": "Qwen3_5MoeForConditionalGeneration",
+    "qwen3_5_moe_text": "Qwen3_5MoeForCausalLM",
+    "qwen4_exp": "Qwen4ExpForConditionalGeneration",
+    "qwen4_moe": "Qwen4MoeForConditionalGeneration",
+}
 DEFAULT_PAGE_SIZE = 64
 # SGLang offloads these as several host pools with replicated MLA pages.
 _POOL_MODEL_TYPES = _PAGE_MODEL_TYPES + ("deepseek_v4", "deepseek_v41")
@@ -69,9 +77,72 @@ def _uses_page_contract(model_config: dict, config: dict, cache_config: dict) ->
     )
 
 
+def _qwen4_handoff_build(version: str) -> bool:
+    # The Qwen4 registry pins the upstream source build. Its generated
+    # version depends on which tags were available when building the wheel.
+    from importlib.metadata import PackageNotFoundError, distribution
+
+    revision = "b69214f35e86050e9e7663fefb0836c2b630b323"
+    node = re.search(r"\+g([0-9a-f]{7,40})(?:\.|$)", version)
+    if version.split("+")[0] == "1.0.1" or (node and revision.startswith(node[1])):
+        return True
+    try:
+        source = distribution("sglang").read_text("direct_url.json")
+    except PackageNotFoundError:
+        return False
+    return json.loads(source or "{}").get("vcs_info", {}).get("commit_id") == revision
+
+
+def _configure_hybrid(options: dict, text: dict, qsa: bool) -> None:
+    layers = text.get("layer_types") or []
+    if (
+        len(layers) != text.get("num_hidden_layers")
+        or set(layers) != {"linear_attention", "full_attention"}
+        or text.get("use_sliding_window")
+        or text.get("indexer_compress_ratio") != (4 if qsa else None)
+    ):
+        raise ValueError("Unsupported SGLang hybrid Qwen layer or index layout")
+    if options.get("enable_kv_cache_sharding") or options.get("kv_cache_dtype") in (
+        "mxfp8",
+        "nvfp4",
+        "fp4_mx_block16",
+        "fp4_e4m3_block16",
+    ):
+        raise ValueError(
+            "SGLang hybrid Qwen handoff uses 64-token pages and does not support "
+            "enable_kv_cache_sharding or block-scaled KV cache dtypes"
+        )
+    # Flash-Next's launch defaults use the old name for this SRT option.
+    strategy = options.pop("mamba_scheduler_strategy", "extra_buffer")
+    if (
+        strategy != "extra_buffer"
+        or options.get("mamba_radix_cache_strategy", strategy) != strategy
+        or options.get("page_size", DEFAULT_PAGE_SIZE) != DEFAULT_PAGE_SIZE
+        or options.get("mamba_track_interval", DEFAULT_PAGE_SIZE) != DEFAULT_PAGE_SIZE
+        or options.get("hicache_io_backend", "kernel") != "kernel"
+        or options.get("enable_int8_mamba_checkpoint")
+        or options.get("enable_unified_memory")
+        or options.get("enable_multimodal")
+    ):
+        raise ValueError(
+            "SGLang hybrid Qwen handoff requires text, kernel HiCache and "
+            "static pools with uncompressed extra_buffer checkpoints every 64 tokens"
+        )
+    options.update(
+        enable_multimodal=False,
+        mamba_radix_cache_strategy=strategy,
+        mamba_track_interval=DEFAULT_PAGE_SIZE,
+    )
+
+
 def configure_xavier(model_path: str, model_config: dict, cache_config: dict) -> None:
+    scale_in = cache_config.get("scale_in")
+    if not scale_in:
+        version = cache_config.get("sglang_version")
+        if version is not None and Version(version) < Version("0.5.21"):
+            raise ValueError("SGLang Xavier requires SGLang >= 0.5.21")
     config = json.loads((Path(model_path) / "config.json").read_text())
-    if cache_config.get("scale_in"):
+    if scale_in:
         # Snapshotting the live Python radix tree depends on this SRT layout.
         pp = model_config.get("pp_size", 1)
         kind = config.get("model_type")
@@ -79,18 +150,34 @@ def configure_xavier(model_path: str, model_config: dict, cache_config: dict) ->
         mla = kind in _MLA_HANDOFF_TYPES and _MLA_HANDOFF_TYPES[kind] in (
             config.get("architectures") or []
         )
+        hybrid = kind in _HYBRID_HANDOFF_TYPES and _HYBRID_HANDOFF_TYPES[kind] in (
+            config.get("architectures") or []
+        )
+        version = cache_config["sglang_version"]
+        if hybrid and kind == "qwen4_moe":
+            if not _qwen4_handoff_build(version):
+                raise ValueError(
+                    "Qwen4 handoff requires the pinned Qwen4 SGLang build or 1.0.1"
+                )
+            # A 0.x source version causes the launcher to inject an obsolete
+            # default that the pinned build's ServerArgs no longer accepts.
+            model_config.pop("triton_attention_reduce_in_fp32", None)
+            model_config.pop("attention_reduce_in_fp32", None)
+        elif version.split("+")[0] != "0.5.23":
+            raise ValueError("SGLang Xavier scale-in requires SGLang 0.5.23")
         if (
-            cache_config["sglang_version"].split("+")[0] != "0.5.23"
-            or (kind not in _PAGE_MODEL_TYPES and not mla)
+            (kind not in _PAGE_MODEL_TYPES and not mla and not hybrid)
             or type(pp) is not int
             or not 1 <= pp <= text.get("num_hidden_layers", 1)
             or model_config.get("hicache_host_memory_mode", "default") == "buffer_only"
         ):
             raise ValueError(
-                "SGLang Xavier scale-in requires SGLang 0.5.23, full-attention "
-                "Qwen2, Qwen3 or Llama or a supported DeepSeek or GLM MLA model, "
+                "SGLang Xavier scale-in requires full-attention Qwen2, Qwen3 or "
+                "Llama, a supported hybrid Qwen or DeepSeek or GLM MLA model, "
                 "a persistent host pool and at least one layer per pipeline stage"
             )
+        if hybrid:
+            _configure_hybrid(model_config, text, kind in ("qwen4_exp", "qwen4_moe"))
         if mla:
             if kind in _SELF_PAGED_MODEL_TYPES:
                 if pp != 1 or model_config.get("enable_encoder_swa_bounded_replay"):
@@ -114,9 +201,7 @@ def configure_xavier(model_path: str, model_config: dict, cache_config: dict) ->
                     "SGLang Xavier handoff requires replicated native MLA without "
                     "HiSparse or DSA cache layer splitting"
                 )
-    if cache_config.get("scale_in") or not _uses_page_contract(
-        model_config, config, cache_config
-    ):
+    if scale_in or not _uses_page_contract(model_config, config, cache_config):
         _configure_pools(model_path, model_config, cache_config, config)
         return
     if any(
@@ -246,7 +331,7 @@ def configure_xavier(model_path: str, model_config: dict, cache_config: dict) ->
     )
 
 
-def _check_engine_options(model_config: dict) -> None:
+def _check_engine_options(model_config: dict, layout: str = "layer_first") -> None:
     if any(
         model_config.get(name)
         for name in (
@@ -282,10 +367,8 @@ def _check_engine_options(model_config: dict) -> None:
         raise ValueError(
             "SGLang Xavier cannot be combined with another HiCache storage backend"
         )
-    if model_config.get("hicache_mem_layout", "layer_first") != "layer_first":
-        raise ValueError(
-            "SGLang Xavier currently requires layer_first host cache layout"
-        )
+    if model_config.get("hicache_mem_layout", layout) != layout:
+        raise ValueError(f"SGLang Xavier currently requires {layout} host cache layout")
     if model_config.get("disaggregation_mode", "null") not in (None, "null"):
         raise ValueError(
             "SGLang Xavier PD cannot be combined with native disaggregation"
@@ -326,7 +409,7 @@ def _enable_hicache(model_config: dict, storage_config: dict) -> None:
     if storage_config.get("shared_prefix"):
         storage_config["hicache_storage_pass_prefix_keys"] = True
     model_config["enable_hierarchical_cache"] = True
-    model_config["hicache_mem_layout"] = "layer_first"
+    model_config.setdefault("hicache_mem_layout", "layer_first")
     model_config.setdefault("hicache_write_policy", "write_through")
     model_config.setdefault("hicache_io_backend", "kernel")
     model_config.setdefault("hicache_storage_prefetch_policy", "wait_complete")
@@ -358,16 +441,20 @@ def _configure_pools(
         raise ValueError(
             "SGLang Xavier pool sharing requires one worker without DP or CP"
         )
-    _check_engine_options(model_config)
+    model_type = config.get("model_type")
+    hybrid = cache_config.get("scale_in") and model_type in _HYBRID_HANDOFF_TYPES
+    # SRT's Mamba host pool requires page-first storage.
+    layout = "page_first" if hybrid else "layer_first"
+    _check_engine_options(model_config, layout)
+    model_config["hicache_mem_layout"] = layout
     if model_config.get("load_format", "auto") not in ("auto", "safetensors"):
         # The namespace fingerprints safetensors shards; other formats would
         # load files outside it (SGLang prefers safetensors under "auto").
         raise ValueError(
             "SGLang Xavier pool sharing requires automatic or safetensors loading"
         )
-    model_type = config.get("model_type")
     mla = cache_config.get("scale_in") and model_type in _MLA_HANDOFF_TYPES
-    if model_type not in _POOL_MODEL_TYPES and not mla:
+    if model_type not in _POOL_MODEL_TYPES and not mla and not hybrid:
         raise ValueError(
             "SGLang Xavier supports Qwen2, Qwen3, Llama and DeepSeek-V4 models"
         )
@@ -380,7 +467,12 @@ def _configure_pools(
             "SGLang Xavier supports full-attention Qwen2, Qwen3 and Llama text models"
         )
     version = cache_config.get("sglang_version")
-    if version is not None and Version(version) < POOL_SHARING_MIN_SGLANG_VERSION:
+    # Handoff already checked the exact release or pinned revision above.
+    if (
+        not cache_config.get("scale_in")
+        and version is not None
+        and Version(version) < POOL_SHARING_MIN_SGLANG_VERSION
+    ):
         # Older releases lack the host-pool registration callback that
         # publishes the namespace, and the multi-pool storage interface.
         raise ValueError(
@@ -431,6 +523,20 @@ def _configure_pools(
         "quantization": model_config.get("quantization"),
     }
     text = config.get("text_config") or config
+    if hybrid:
+        identity["hybrid_layers"] = text["layer_types"]
+        identity["qsa"] = bool(text.get("indexer_compress_ratio"))
+        if identity["qsa"] and text.get("ple_layer_ids"):
+            # Match Qwen4ExpTextConfig before SRT filters PLE layers by PP rank.
+            ngram = text.get("ngram_size", 3)
+            identity["ple"] = {
+                "layers": sorted({int(i) - 1 for i in text["ple_layer_ids"]}),
+                "shape": [
+                    text["hidden_size"] * text.get("hc_count", 4),
+                    (text.get("ple_conv_kernel_size", 4) - 1) * ngram,
+                ],
+                "context": max(ngram - 1, 0),
+            }
     if mla:
         identity["mla_model"] = model_type
         if model_type == "glm_moe_dsa":
