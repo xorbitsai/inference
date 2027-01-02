@@ -383,12 +383,19 @@ class VideoCacheManager(CacheManager):
             raise NotImplementedError(
                 f"{self._model_family.model_name} does not support GGUF quantization"
             )
-        if quantization not in (self._model_family.gguf_quantizations or []):
+        available = self._model_family.gguf_quantizations or []
+        matched = quantization if quantization in available else None
+        if matched is None and isinstance(quantization, str):
+            for q in available:
+                if q.lower() == quantization.lower():
+                    matched = q
+                    break
+        if matched is None:
             raise ValueError(
                 f"Cannot support quantization {quantization}, "
                 f"available quantizations: {self._model_family.gguf_quantizations}"
             )
-        return filename_template.format(quantization=quantization)
+        return filename_template.format(quantization=matched)
 
     def cache_gguf(self, quantization: Optional[str] = None):
         from ..utils import IS_NEW_HUGGINGFACE_HUB, retry_download, symlink_local_file
