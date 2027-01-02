@@ -159,6 +159,39 @@ async def test_create_subpool_timeout_releases_devices_and_kills_leftover(
     other.kill.assert_not_called()
 
 
+async def _cancel_coro(*args, **kwargs):
+    raise asyncio.CancelledError()
+
+
+async def test_create_subpool_cancellation_kills_leftover(
+    patched_subpool_deps,
+):
+    self = _make_worker()
+    self._main_pool.append_sub_pool = _cancel_coro
+
+    my_pid = os.getpid()
+    matching = MagicMock()
+    matching.info = {
+        "pid": 9993,
+        "ppid": my_pid,
+        "cmdline": ["python", "-m", "xoscar", "start_sub_pool", "-sn", "x"],
+    }
+    other = MagicMock()
+    other.info = {"pid": 9994, "ppid": my_pid + 1, "cmdline": ["unrelated"]}
+    mock_psutil = MagicMock()
+    mock_psutil.process_iter.return_value = [matching, other]
+    mock_psutil.NoSuchProcess = ProcessLookupError
+    mock_psutil.AccessDenied = PermissionError
+
+    with patch.dict("sys.modules", {"psutil": mock_psutil}):
+        with pytest.raises(asyncio.CancelledError):
+            await self._create_subpool("model-1", model_type="LLM", gpu_idx=[0])
+
+    self.release_devices.assert_called_once_with(model_uid="model-1")
+    matching.kill.assert_called_once()
+    other.kill.assert_not_called()
+
+
 # ---------------------------------------------------------------------------
 # H3: serialization
 # ---------------------------------------------------------------------------
