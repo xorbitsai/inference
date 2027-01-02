@@ -713,18 +713,24 @@ async def test_restore_preserves_history_or_defaults_missing_v1_route(
     supervisor_snapshot, legacy
 ):
     source, _ = supervisor_snapshot
-    source._xavier_history_mapping = {"pd": [MagicMock(address="history:1234")]}
+    newer_routes = {
+        "_xavier_history_mapping": {"pd": [MagicMock(address="history:1234")]},
+        "_lost_replica_workers": {("lost", 0): {"worker:1234"}},
+        "_recovering_replicas": {("lost", 0): "worker:1234"},
+    }
+    for name, routes in newer_routes.items():
+        setattr(source, name, routes)
     snapshot = source.get_supervisor_snapshot()
     if legacy:
-        del snapshot["routes"]["_xavier_history_mapping"]
+        for name in newer_routes:
+            del snapshot["routes"][name]
         snapshot.pop("prefill_routing", None)
     target = SupervisorActor(service_address="public:9999", standby=True)
     try:
         await target.restore_supervisor(snapshot)
         assert not target._model_uid_to_replica_info["model"].prefill_routing
-        assert target._xavier_history_mapping == (
-            {} if legacy else source._xavier_history_mapping
-        )
+        for name, routes in newer_routes.items():
+            assert getattr(target, name) == ({} if legacy else routes)
         assert target._worker_status == source._worker_status
     finally:
         await target.__pre_destroy__()
