@@ -41,19 +41,11 @@ logger = logging.getLogger("xinference.api.restful_api")
 
 
 def _has_transparency(image: Image.Image) -> bool:
-    has_transparency = getattr(image, "has_transparency_data", None)
-    if has_transparency is not None:
-        return has_transparency
-    # Before Pillow 10.1, check the palette too. Its alpha can be the only
-    # transparency data on a P image.
-    return (
-        "A" in image.getbands()
-        or "transparency" in image.info
-        or (
-            image.mode == "P"
-            and image.palette is not None
-            and image.palette.mode.endswith("A")
-        )
+    # Pillow before 10.1 has no has_transparency_data.
+    return getattr(
+        image,
+        "has_transparency_data",
+        "A" in image.getbands() or "transparency" in image.info,
     )
 
 

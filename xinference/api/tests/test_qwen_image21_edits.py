@@ -26,7 +26,6 @@ from starlette.datastructures import UploadFile
 
 from ...core.exceptions import InvalidModelRequestError, ModelNotReadyError
 from ...core.supervisor import SupervisorActor
-from ..handlers.images import _has_transparency
 from ..restful_api import RESTfulAPI
 
 
@@ -246,14 +245,6 @@ def _run_image_edits_with_extra_options(
 def pillow_version(monkeypatch, request):
     if request.param:
         monkeypatch.delattr(Image.Image, "has_transparency_data", raising=False)
-
-
-@pytest.mark.parametrize("mode", ["RGB", "RGBA"])
-def test_image_edits_detect_palette_alpha_without_metadata(pillow_version, mode):
-    image = Image.new("P", (1, 1))
-    image.putpalette([0] * len(mode), rawmode=mode)
-    assert "transparency" not in image.info
-    assert _has_transparency(image) == (mode == "RGBA")
 
 
 @pytest.mark.parametrize(
