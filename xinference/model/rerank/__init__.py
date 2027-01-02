@@ -50,7 +50,7 @@ def register_builtin_model():
 
 
 def register_custom_model():
-    from ..custom import migrate_from_v1_to_v2
+    from ..custom import add_model_specs, migrate_from_v1_to_v2
 
     # migrate from v1 to v2 first
     migrate_from_v1_to_v2("rerank", CustomRerankModelFamilyV2)
@@ -63,8 +63,11 @@ def register_custom_model():
                 with codecs.open(
                     os.path.join(user_defined_rerank_dir, f), encoding="utf-8"
                 ) as fd:
+                    model_json = json.load(fd)
+                    # 1.8 saved rerank models in v2 without model_specs
+                    add_model_specs(model_json)
                     user_defined_rerank_spec = CustomRerankModelFamilyV2.parse_obj(
-                        json.load(fd)
+                        model_json
                     )
                     register_rerank(user_defined_rerank_spec, persist=False)
                     RERANK_MODEL_DESCRIPTIONS.update(
