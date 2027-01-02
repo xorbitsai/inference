@@ -723,3 +723,7 @@ msgstr "設定 ``xavier_cache_bytes`` 時，請計入待移除副本本機所有
 #: ../../source/user_guide/vllm_enhancement.rst
 msgid "With hybrid Qwen handoff enabled, SGLang accepts only text and rejects multimodal requests. For text requests on Qwen3.5, Qwen3.6 and Qwen3.8 (including Flash-Next), use SGLang 0.5.23. For Qwen4-35B-A3B, use the pinned SGLang build or 1.0.1. Each PP stage needs both full and linear attention layers. Xavier uses 64-token pages and page-first HiCache. A prefix can be reused only up to a saved recurrent state with all matching KV pages and, for Flash-Next and Qwen4, compressed index pages."
 msgstr "啟用混合架構 Qwen 的快取交接後，SGLang 只接受文字輸入，並拒絕多模態請求。Qwen3.5、Qwen3.6 和 Qwen3.8（含 Flash-Next）的文字請求使用 SGLang 0.5.23，Qwen4-35B-A3B 使用模型設定指定的 SGLang 建置版本或 1.0.1。每個 PP 階段都需要同時包含全注意力層和線性注意力層。Xavier 使用每頁 64 個 token 的頁面優先 HiCache 配置。前綴只能重用到已儲存循環狀態且對應 KV 頁面齊全的位置。Flash-Next 和 Qwen4 還需要對應的壓縮索引頁面。"
+
+#: ../../source/user_guide/vllm_enhancement.rst:177
+msgid "TRT-LLM 1.4 replica handoff supports unquantized BF16 Qwen2 (including Qwen2.5), Qwen3, Llama and GLM-4 MoE (``glm4_moe``) text models with full attention. DeepSeek V3 and V3.2 require the V2 cache manager and BF16 MLA pages. Their weights may be BF16 or FP8. For V3.2, Xavier saves and restores each page together with its index keys. This support does not extend to P/D or cross-engine sharing."
+msgstr "TRT-LLM 1.4 的副本交接支援採用全注意力的未量化 BF16 文字模型，包括 Qwen2（含 Qwen2.5）、Qwen3、Llama 和 GLM-4 MoE（``glm4_moe``）。DeepSeek V3 和 V3.2 必須使用 V2 快取管理器和 BF16 MLA 快取頁，權重可為 BF16 或 FP8。對於 V3.2，Xavier 會一併儲存和還原每一頁及其索引鍵。上述支援範圍不適用於 P/D 或跨引擎共享。"

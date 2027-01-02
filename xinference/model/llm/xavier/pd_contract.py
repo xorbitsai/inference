@@ -44,6 +44,13 @@ def build_pd_contract(
         raise ValueError(
             "Cross-engine Xavier PD requires full-attention Qwen2, Qwen3 or Llama text weights"
         )
+    return build_text_contract(path, config, context_length, logical_dtype)
+
+
+def build_text_contract(
+    path: Path, config: dict, context_length: int | None, logical_dtype: str
+) -> KVCacheContract:
+    """Fingerprint local assets after the caller has checked the engine layout."""
     weights = sorted(path.glob("*.safetensors")) or sorted(
         path.glob("pytorch_model*.bin")
     )

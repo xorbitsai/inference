@@ -1155,6 +1155,173 @@ async def test_failed_engine_shutdown_keeps_admitted_pages_pinned(
         ranks[1].client.close()
 
 
+@pytest.mark.parametrize(
+    "kind,arch",
+    [
+        ("qwen2", "Qwen2ForCausalLM"),
+        ("llama", "LlamaForCausalLM"),
+        ("glm4_moe", "Glm4MoeForCausalLM"),
+    ],
+)
+def test_dense_handoff_contract(monkeypatch, checkpoint, kind, arch):
+    path = Path(checkpoint) / "config.json"
+    config = dict(json.loads(path.read_text()), model_type=kind, architectures=[arch])
+    path.write_text(json.dumps(config))
+    monkeypatch.setenv(WORKER_CONFIG_ENV, "")
+    monkeypatch.setenv(CONFIG_ENV, "")
+    for tp, pp in [(2, 1), (1, 2)]:
+        options = dict(tensor_parallel_size=tp, pipeline_parallel_size=pp)
+        cache = dict(scale_in_path="/tmp/handoff")
+        configure_xavier(checkpoint, options, cache, engine_version=NEW)
+        assert cache["contract"]["num_layers"] == 2 // pp
+        assert cache["contract"]["num_kv_heads"] == 2 // tp
+        assert "mla_model" not in cache
+    if kind == "glm4_moe":
+        with pytest.raises(ValueError, match="full-attention"):
+            configure_xavier(checkpoint, {}, {}, engine_version=NEW)
+
+
+def _mla_layout(layers, dsa):
+    regions = []
+    widths = [("key", 1152)]
+    if dsa:
+        widths.append(("index_key", 132))
+    for role, width in widths:
+        size = 64 * len(layers) * width
+        data = torch.randint(256, (3, size + 16), dtype=torch.uint8)
+        regions.append(
+            SimpleNamespace(
+                buffers=[
+                    SimpleNamespace(role=role, layer_id=i, expansion=1) for i in layers
+                ],
+                size=size,
+                stride=size + 16,
+                num_slots=3,
+                as_tensor=lambda data=data, size=size: data[:, :size],
+            )
+        )
+    group = SimpleNamespace(layer_ids=layers, regions=regions[::-1], window_size=None)
+    return SimpleNamespace(tokens_per_block=64, groups=[group], dtype=torch.bfloat16)
+
+
+def _mla_checkpoint(checkpoint, dsa, **overrides):
+    path = Path(checkpoint) / "config.json"
+    config = dict(
+        json.loads(path.read_text()),
+        model_type="deepseek_v32" if dsa else "deepseek_v3",
+        architectures=["DeepseekV32ForCausalLM" if dsa else "DeepseekV3ForCausalLM"],
+        num_hidden_layers=3,
+        kv_lora_rank=512,
+        qk_rope_head_dim=64,
+        quantization_config={"quant_method": "fp8"},
+    )
+    if dsa:
+        config.update(index_head_dim=128, index_topk=2048)
+    config.update(overrides)
+    path.write_text(json.dumps(config))
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        dict(architectures=["GlmMoeDsaForCausalLM"]),
+        dict(kv_lora_rank=256),
+        dict(index_head_dim=64),
+        dict(index_topk=None),
+        dict(quantization_config={"quant_method": "fp8", "kv_cache_quant_algo": "FP8"}),
+    ],
+)
+def test_unsupported_mla_checkpoint(checkpoint, overrides):
+    _mla_checkpoint(checkpoint, True, **overrides)
+    with pytest.raises(ValueError, match="Unsupported TRT-LLM"):
+        configure_xavier(
+            checkpoint, {}, {"scale_in_path": "/tmp/rank"}, engine_version=NEW
+        )
+
+
+def test_mla_requires_replica_handoff(checkpoint):
+    _mla_checkpoint(checkpoint, False)
+    for cache in [{}, {"shared_prefix": True, "scale_in_path": "/tmp/rank"}]:
+        with pytest.raises(ValueError, match="full-attention"):
+            configure_xavier(checkpoint, {}, cache, engine_version=NEW)
+
+
+@pytest.mark.parametrize("dsa", [False, True])
+@pytest.mark.parametrize("tp,pp", [(1, 1), (2, 1), (1, 2), (2, 2)])
+@pytest.mark.asyncio
+async def test_mla_replica_handoff(monkeypatch, checkpoint, connector, dsa, tp, pp):
+    from ..scale_in import TRTReplicaCacheActor, preserve
+
+    _mla_checkpoint(checkpoint, dsa)
+    monkeypatch.setenv(CONFIG_ENV, "")
+    monkeypatch.setenv(WORKER_CONFIG_ENV, "")
+    options = dict(tensor_parallel_size=tp, pipeline_parallel_size=pp)
+    pool = await xo.create_actor_pool("127.0.0.1", n_process=0)
+    async with pool, AsyncExitStack() as stack:
+        root = stack.enter_context(tempfile.TemporaryDirectory(dir="/tmp"))
+        actor = await xo.create_actor(
+            TRTReplicaCacheActor, 4 << 20, address=pool.external_address, uid="mla"
+        )
+        cache = dict(scale_in_path=f"{root}/rank", address=actor.address, uid="mla")
+        configure_xavier(checkpoint, options, cache, engine_version=NEW)
+        assert options["kv_cache_config"]["use_kv_cache_manager_v2"]
+        scheduler = await asyncio.to_thread(connector.XavierConnectorScheduler, None)
+        key = "a" * 64
+        published = "b" * 64
+        ranks = []
+        for rank in range(tp * pp):
+            monkeypatch.setattr(connector, "_local_rank", lambda rank=rank: rank)
+            worker = await asyncio.to_thread(connector.XavierConnectorWorker, None)
+            layers = range(3) if pp == 1 else (range(2) if rank < tp else range(2, 3))
+            layout = _mla_layout(layers, dsa)
+            with pytest.raises(ValueError, match="V2"):
+                worker.register_kv_caches(torch.empty(0))
+            with pytest.raises(ValueError, match="partition"):
+                worker.register_kv_cache_layout(_mla_layout(range(4), dsa))
+            if dsa:
+                with pytest.raises(ValueError, match="indexer"):
+                    worker.register_kv_cache_layout(_mla_layout(layers, False))
+                invalid = _mla_layout(layers, True)
+                invalid.groups[0].regions[0].buffers[0].role = "key"
+                with pytest.raises(ValueError, match="region"):
+                    worker.register_kv_cache_layout(invalid)
+            worker.register_kv_cache_layout(layout)
+            worker.bind_connector_meta(
+                connector.XavierMetadata(complete=[(key, 1)], saves=[(published, 1)])
+            )
+            worker.wait_for_save(SimpleNamespace(synchronize=lambda: None))
+            assert await asyncio.to_thread(_flushed, worker)
+            ranks.append((worker, layout.groups[0].regions))
+        lease = await actor.begin_scale_in()
+        await preserve(cache, lease)
+        await actor.release_scale_in(lease)
+        if tp * pp > 1:
+            count, ticket, _ = await asyncio.to_thread(
+                scheduler.client.pin_sharded_prefix, [key]
+            )
+            assert count == 1
+            loads = connector.XavierMetadata(shard_loads=[(2, key, None, ticket)])
+        else:
+            pages = await asyncio.to_thread(scheduler.client.read_prefix, [key])
+            loads = connector.XavierMetadata(loads=[(2, pages[0])])
+        for worker, regions in ranks:
+            saved, handed_off = await actor.get(
+                scheduler.client.namespace,
+                [
+                    connector.shard_key(k, worker.rank, tp * pp)
+                    for k in (published, key)
+                ],
+            )
+            assert torch.equal(saved, handed_off)
+            worker.bind_connector_meta(loads)
+            await asyncio.to_thread(worker.start_load_kv, None)
+            for region in regions:
+                data = region.as_tensor()
+                assert torch.equal(data[2], data[1])
+        if tp * pp > 1:
+            await asyncio.to_thread(scheduler.client.release, ticket)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("tp,pp", [(2, 1), (1, 2)])
 async def test_replica_handoff_restores_evicted_and_decoded_pages(
