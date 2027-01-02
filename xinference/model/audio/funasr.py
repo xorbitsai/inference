@@ -116,10 +116,18 @@ class FunASRModel:
             start_time = normalized_timestamps[0][0] / 1000
             end_time = normalized_timestamps[-1][1] / 1000
             duration = end_time - start_time
-        word_timestamps = [
+        word_timestamps: List[dict] = [
             {"start": start / 1000, "end": end / 1000}
             for start, end in normalized_timestamps
         ]
+        # SenseVoice returns the words. The raw text of Paraformer has a space
+        # between them, which the punctuation model removes from ``text``.
+        words = input_data.get("words") or (input_data.get("raw_text") or "").split()
+        if len(words) == len(word_timestamps):
+            word_timestamps = [
+                {"word": word, **timestamp}
+                for word, timestamp in zip(words, word_timestamps)
+            ]
         output = {
             "task": "transcribe",
             "duration": duration,
@@ -244,6 +252,8 @@ class FunASRModel:
                 else {}
             )
             kw.update(kwargs)
+            if response_format == "verbose_json":
+                kw.setdefault("return_raw_text", True)
             logger.debug("Calling FunASR model with kwargs: %s", kw)
             result = self._model.generate(  # type: ignore
                 input=f.name, cache={}, language=language, **kw

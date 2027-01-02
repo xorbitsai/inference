@@ -18,6 +18,7 @@ import io
 import os
 import wave
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -186,6 +187,36 @@ def test_funasr_converts_timestamps_without_sentence_info():
         model.convert_to_openai_format({**input_data, "sentence_info": None})
         == expected
     )
+
+
+@pytest.mark.parametrize(
+    "result, words",
+    [
+        # Paraformer: the punctuation model removes the spaces between the words.
+        ({"text": "用 python。", "raw_text": "用 python"}, ["用", "python"]),
+        # SenseVoice with ``output_timestamp=True``.
+        ({"text": "Hello world.", "words": ["Hello", "world"]}, ["Hello", "world"]),
+        # A word cannot be matched to a time.
+        ({"text": "a b c", "raw_text": "a b c"}, [None, None]),
+        ({"text": "a b"}, [None, None]),
+    ],
+)
+def test_funasr_returns_the_words(monkeypatch, result, words):
+    _install_fake_funasr(monkeypatch)
+    times = [[1000, 1500], [1500, 2500]]
+    model = _new_funasr_model()
+    generate = Mock(return_value=[{**result, "timestamp": times}])
+    model._model.generate = generate
+
+    response = model.transcriptions(b"audio", response_format="verbose_json")
+
+    assert generate.call_args.kwargs["return_raw_text"] is True
+    assert response["text"] == result["text"]
+    assert [word.get("word") for word in response["words"]] == words
+    assert [(word["start"], word["end"]) for word in response["words"]] == [
+        (1.0, 1.5),
+        (1.5, 2.5),
+    ]
 
 
 def test_funasr_converts_sentences_of_speaker_model():
