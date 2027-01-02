@@ -63,6 +63,19 @@
         "engine": {
           "$ref": "#/$defs/engine"
         },
+        "model_format": {
+          "type": "string",
+          "enum": [
+            "pytorch",
+            "mlx",
+            "gguf",
+            "ggufv2"
+          ]
+        },
+        "quantization": {
+          "type": "string",
+          "minLength": 1
+        },
         "model_src": {
           "$ref": "#/$defs/sources",
           "additionalProperties": {
@@ -71,6 +84,9 @@
         },
         "cache_name": {
           "$ref": "common.schema.json#/$defs/name"
+        },
+        "cache_config": {
+          "$ref": "common.schema.json#/$defs/cacheConfig"
         },
         "virtualenv": {
           "$ref": "common.schema.json#/$defs/virtualenv"

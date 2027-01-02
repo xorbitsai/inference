@@ -3562,14 +3562,28 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         self._require_ready()
         kwargs.pop("request_id", None)
         if hasattr(self._model, "translations"):
+            translations_fn = getattr(
+                self._model, "async_translations", self._model.translations
+            )
+            parameters = inspect.signature(translations_fn).parameters
+            accepts_kwargs = any(
+                parameter.kind == inspect.Parameter.VAR_KEYWORD
+                for parameter in parameters.values()
+            )
+            call_kwargs = (
+                kwargs
+                if accepts_kwargs
+                else {k: v for k, v in kwargs.items() if k in parameters}
+            )
             return await self._call_wrapper_json(
-                getattr(self._model, "async_translations", self._model.translations),
+                translations_fn,
                 audio,
                 language,
                 prompt,
                 response_format,
                 temperature,
                 timestamp_granularities,
+                **call_kwargs,
             )
         # A client asking an adapter without a translation method is a request
         # error, like the models that raise InvalidModelRequestError themselves.

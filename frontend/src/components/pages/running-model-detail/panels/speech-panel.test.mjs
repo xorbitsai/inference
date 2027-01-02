@@ -172,3 +172,54 @@ test('ZONOS3-Mini offers only engine-compatible speech controls', (t) => {
     false
   );
 });
+
+test('ZONOS3-Small exposes prompt_text, voice design, and engine-compatible streaming controls', (t) => {
+  const previousWindow = globalThis.window;
+  t.after(() => {
+    if (previousWindow === undefined) delete globalThis.window;
+    else globalThis.window = previousWindow;
+  });
+  globalThis.window = {
+    AudioContext: class {
+      createMediaStreamDestination() {}
+    },
+    HTMLMediaElement: class {
+      get srcObject() {
+        return null;
+      }
+    },
+  };
+
+  const abilities = [
+    'text2audio',
+    ModelAbility.Text2audioVoiceCloning,
+    ModelAbility.Text2audioVoiceDesign,
+  ];
+  for (const engine of ['transformers', 'PyTorch', 'SGLang-Omni', 'GGML']) {
+    const model = {
+      model_name: 'ZONOS3-Small',
+      model_family: 'zonos3_small',
+      model_engine: engine,
+      model_lang: ['en', 'zh'],
+    };
+    const pcmNoRef = fieldsFor(abilities, model, { response_format: 'pcm' });
+    assert.equal(Boolean(pcmNoRef.stream), engine !== 'transformers');
+    assert.equal(Boolean(pcmNoRef.language), engine !== 'SGLang-Omni');
+    assert.equal(pcmNoRef.speed, undefined);
+    assert.ok(pcmNoRef.prompt_speech);
+    assert.ok(pcmNoRef.instruct);
+    assert.equal(pcmNoRef.prompt_text, undefined);
+    assert.equal(
+      pcmNoRef.response_format.children.props.options.some(({ value }) => value === 'pcm'),
+      engine !== 'transformers'
+    );
+
+    const pcmWithRef = fieldsFor(abilities, model, {
+      response_format: 'pcm',
+      prompt_speech: [{}],
+    });
+    assert.ok(pcmWithRef.prompt_text);
+    assert.equal(pcmWithRef.instruct, undefined);
+    assert.equal(fieldsFor(abilities, model, { response_format: 'mp3' }).stream, undefined);
+  }
+});

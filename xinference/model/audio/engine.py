@@ -72,6 +72,11 @@ from .zonos3_mini_ggml import GGMLZonos3MiniModel
 from .zonos3_mini_mlx import MLXZonos3MiniModel
 from .zonos3_mini_sglang import SGLangOmniZonos3MiniModel
 from .zonos3_mini_transformers import TransformersZonos3MiniModel
+from .zonos3_small_cache import FAMILY as ZONOS3_SMALL_FAMILY
+from .zonos3_small_ggml import GGMLZonos3SmallModel
+from .zonos3_small_native import NativeZonos3SmallModel
+from .zonos3_small_sglang import SGLangOmniZonos3SmallModel
+from .zonos3_small_transformers import TransformersZonos3SmallModel
 
 if TYPE_CHECKING:
     from .core import AudioModelFamilyV2
@@ -1013,6 +1018,64 @@ class GGMLZonos3MiniAudioModel(GGMLZonos3MiniModel, _Zonos3MiniAudioEngine):
     engine_name = "GGML"
 
 
+class _Zonos3SmallAudioEngine(AudioEngineModel):
+    engine_name: str
+
+    @classmethod
+    def match(cls, model_family: "AudioModelFamilyV2") -> bool:
+        return cls.is_model_family_supported(model_family) and _is_engine(
+            model_family, cls.engine_name
+        )
+
+    @classmethod
+    def is_model_family_supported(cls, model_family: "AudioModelFamilyV2") -> bool:
+        return model_family.model_family == ZONOS3_SMALL_FAMILY
+
+
+class TransformersZonos3SmallAudioModel(
+    TransformersZonos3SmallModel, _Zonos3SmallAudioEngine
+):
+    engine_name = "transformers"
+    required_libs = ("torch", "transformers", "soundfile", "numpy")
+
+
+class PyTorchZonos3SmallAudioModel(NativeZonos3SmallModel, _Zonos3SmallAudioEngine):
+    engine_name = "PyTorch"
+
+    @classmethod
+    def check_host(cls) -> Union[bool, Tuple[bool, str]]:
+        if platform.system() != "Linux" or not has_cuda_device():
+            return (
+                False,
+                "ZONOS3-Small PyTorch (zonos3-serve) requires Linux with NVIDIA CUDA.",
+            )
+        return True
+
+
+class SGLangOmniZonos3SmallAudioModel(
+    SGLangOmniZonos3SmallModel, _Zonos3SmallAudioEngine
+):
+    engine_name = "SGLang-Omni"
+    required_libs = ("torch", "sglang", "sglang_omni", "soundfile", "numpy")
+
+    @classmethod
+    def check_host(cls) -> Union[bool, Tuple[bool, str]]:
+        if platform.system() != "Linux" or not has_cuda_device():
+            return False, "ZONOS3-Small SGLang-Omni requires Linux with NVIDIA CUDA."
+        return True
+
+
+class GGMLZonos3SmallAudioModel(GGMLZonos3SmallModel, _Zonos3SmallAudioEngine):
+    engine_name = "GGML"
+    required_libs = ("soundfile", "numpy", "httpx")
+
+    @classmethod
+    def check_host(cls) -> Union[bool, Tuple[bool, str]]:
+        if cls._find_server() is None:
+            return False, cls._missing_executable()
+        return True
+
+
 def register_builtin_audio_engines() -> None:
     # the first registered engine is the default one for a model
     SUPPORTED_ENGINES["transformers"] = [
@@ -1022,11 +1085,13 @@ def register_builtin_audio_engines() -> None:
         TransformersMossTranscribeDiarizeAudioModel,
         TransformersAudio8TTSAudioModel,
         TransformersZonos3MiniAudioModel,
+        TransformersZonos3SmallAudioModel,
     ]
     SUPPORTED_ENGINES["SGLang-Omni"] = [
         SGLangOmniAudio8TTSAudioModel,
         SGLangOmniMossTranscribeDiarizeAudioModel,
         SGLangOmniZonos3MiniAudioModel,
+        SGLangOmniZonos3SmallAudioModel,
     ]
     SUPPORTED_ENGINES["PyTorch"] = [
         PyTorchAceMusicAudioModel,
@@ -1046,6 +1111,7 @@ def register_builtin_audio_engines() -> None:
         PyTorchQwen3TTSAudioModel,
         PyTorchMeloTTSAudioModel,
         PyTorchVoxCPMAudioModel,
+        PyTorchZonos3SmallAudioModel,
     ]
     SUPPORTED_ENGINES["SGLang"] = [SGLangGroovaMusicAudioModel]
     SUPPORTED_ENGINES["llama.cpp"] = [LlamaR2T2AudioModel]
@@ -1066,5 +1132,8 @@ def register_builtin_audio_engines() -> None:
         MLXMiniMaxMusic3AudioModel,
         MLXZonos3MiniAudioModel,
     ]
-    SUPPORTED_ENGINES["GGML"] = [GGMLZonos3MiniAudioModel]
+    SUPPORTED_ENGINES["GGML"] = [
+        GGMLZonos3MiniAudioModel,
+        GGMLZonos3SmallAudioModel,
+    ]
     SUPPORTED_ENGINES["diffusers"] = [DiffusersMiniMaxMusic3AudioModel]

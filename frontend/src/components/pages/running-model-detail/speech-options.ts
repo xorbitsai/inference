@@ -20,21 +20,27 @@ export function getSpeechOptions(
     };
   }
 
-  const isZonos3 = model.model_family === 'zonos3_mini' || model.model_name === 'ZONOS3-Mini';
+  const isZonos3Mini = model.model_family === 'zonos3_mini' || model.model_name === 'ZONOS3-Mini';
+  const isZonos3Small =
+    model.model_family === 'zonos3_small' || model.model_name === 'ZONOS3-Small';
+  const isZonos3 = isZonos3Mini || isZonos3Small;
   const engine = model.model_engine?.toLowerCase();
   const selectedFormat = stringValue(format).trim().toLowerCase() || 'mp3';
   const offerPcm =
-    isZonos3 &&
-    (engine === 'sglang-omni' || engine === 'mlx' || engine === 'ggml') &&
+    ((isZonos3Mini && (engine === 'sglang-omni' || engine === 'mlx' || engine === 'ggml')) ||
+      (isZonos3Small && (engine === 'sglang-omni' || engine === 'pytorch' || engine === 'ggml'))) &&
     canPlayPcmStream();
   const responseFormat = isZonos3 && selectedFormat === 'pcm' && !offerPcm ? 'mp3' : selectedFormat;
 
   return {
     isZonos3,
+    isZonos3Mini,
+    isZonos3Small,
     responseFormat,
     offerPcm,
     canStream: !isZonos3 || (offerPcm && responseFormat === 'pcm'),
     acceptsLanguage: !isZonos3 || engine !== 'sglang-omni',
+    acceptsPromptText: !isZonos3Mini,
     pcmSampleRate: isZonos3 && responseFormat === 'pcm' ? 44100 : undefined,
   };
 }

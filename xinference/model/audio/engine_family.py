@@ -18,6 +18,7 @@ import logging
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Type, Union
 
 from .ace_music_cache import FAMILY as ACE_MUSIC_FAMILY
+from .zonos3_small_cache import FAMILY as ZONOS3_SMALL_FAMILY
 
 if TYPE_CHECKING:
     from .core import AudioModelFamilyV2
@@ -196,7 +197,8 @@ def generate_engine_config_by_model_name(model_family: "AudioModelFamilyV2") -> 
                     engine_params[0]["multimodal_projectors"] = list(projectors)
                 if (
                     projectors
-                    or getattr(model_family, "model_family", None) == ACE_MUSIC_FAMILY
+                    or getattr(model_family, "model_family", None)
+                    in {ACE_MUSIC_FAMILY, ZONOS3_SMALL_FAMILY}
                 ) and model_family.quantization:
                     quantizations = engine_params[0].setdefault("quantizations", [])
                     if model_family.quantization not in quantizations:

@@ -785,6 +785,9 @@ jobs:
             xinference/model/audio/tests/test_mlx_audio.py
             xinference/model/audio/tests/test_qwen3_asr.py
             xinference/model/audio/tests/test_qwen3_tts.py
+            xinference/model/audio/tests/test_zonos3_small.py
+            xinference/model/audio/tests/test_zonos3_small_native.py
+            xinference/model/audio/tests/test_zonos3_small_sglang.py
             xinference/model/audio/tests/test_chattts_seed.py
             xinference/model/audio/tests/test_chattts.py::test_voice_seed_hashes_utf8_bytes
             xinference/model/audio/tests/test_chattts.py::test_chattts_uses_supplied_speaker
