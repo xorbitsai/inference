@@ -1,3 +1,4 @@
+# CI: linux
 # Copyright 2022-2026 Xinference Holdings Pte. Ltd
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
@@ -23,6 +24,7 @@ from ..utils import (
     convert_to_cache_cls,
     get_batch_size_and_seq_len_from_kv_cache,
     get_kv_cache_layer,
+    get_linear_attention_states,
 )
 
 _HAS_LAYER_BASED_CACHE = hasattr(DynamicCache(), "layers")
@@ -212,6 +214,79 @@ def test_merge_preserves_sliding_cache_state_and_shared_layers():
         shared_key[:, :, 1:],
         torch.full((1, 2, 2, 4), 2, dtype=torch.float32),
     )
+
+
+def test_get_linear_attention_states_of_older_cache_layers():
+    """Transformers 5.5 through 5.13 have one state per layer."""
+    state = torch.zeros(1)
+    layers = [
+        SimpleNamespace(conv_states=state, recurrent_states=None),
+        SimpleNamespace(keys=state, values=state),
+    ]
+    cache = SimpleNamespace(layers=layers)
+
+    assert get_linear_attention_states(cache, 0) == {("conv_states", 0): state}
+    assert not get_linear_attention_states(cache, 1)
+
+
+@torch.inference_mode()
+def test_merge_and_reduce_states_of_linear_attention_layers():
+    """Requests join and leave a batch of a hybrid model."""
+    from transformers import Qwen3NextConfig, Qwen3NextForCausalLM
+
+    torch.manual_seed(0)
+    config = Qwen3NextConfig(
+        vocab_size=32,
+        hidden_size=16,
+        num_hidden_layers=2,
+        layer_types=["linear_attention", "full_attention"],
+        num_attention_heads=2,
+        num_key_value_heads=1,
+        head_dim=8,
+        linear_num_key_heads=2,
+        linear_num_value_heads=2,
+        linear_key_head_dim=8,
+        linear_value_head_dim=8,
+        intermediate_size=32,
+        moe_intermediate_size=16,
+        shared_expert_intermediate_size=16,
+        num_experts=2,
+        num_experts_per_tok=1,
+        initializer_range=0.5,
+    )
+    network = Qwen3NextForCausalLM(config).eval()
+    model = _model_for_cache_tests(config)
+    older, newer = [[1, 2, 3, 4, 5]], [[6, 7]]
+
+    def prefill(tokens):
+        return network(torch.tensor(tokens), use_cache=True).past_key_values
+
+    def decode(cache, tokens, mask):
+        mask = torch.tensor(mask)
+        return network(
+            torch.tensor(tokens),
+            attention_mask=mask,
+            position_ids=mask.sum(-1, keepdim=True) - 1,
+            past_key_values=cache,
+        ).logits
+
+    expected = [
+        network(torch.tensor([row + [8, 9]])).logits[:, -2:] for row in newer + older
+    ]
+
+    with pytest.raises(ValueError, match="linear attention states at layer 0"):
+        model._merge_linear_attention_states(
+            prefill(older), 0, prefill(older), DynamicCache()
+        )
+    cache = model.merge_kv_cache(prefill(older), prefill(newer))
+    assert cache.get_seq_length() == 5
+    logits = decode(cache, [[8], [8]], [[0, 0, 0, 1, 1, 1], [1] * 6])
+    for row in range(2):
+        torch.testing.assert_close(logits[row], expected[row][0, :1], atol=1e-3, rtol=0)
+
+    cache = model.build_reduced_kv_cache(cache, {0})
+    logits = decode(cache, [[9]], [[1] * 7])
+    torch.testing.assert_close(logits, expected[1][:, 1:], atol=1e-3, rtol=0)
 
 
 @pytest.mark.skipif(

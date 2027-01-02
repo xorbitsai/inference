@@ -100,6 +100,7 @@ class KokoroMLXModel(MLXModelThreadMixin):
         logger.info("Speech kwargs: %s", kwargs)
         generator = self._model(text=input, voice=voice, speed=speed, **kwargs)
         results = list(generator)
-        audio = np.concatenate([r[2] for r in results])
+        # One result per part of the text, each with the shape (1, samples).
+        audio = np.concatenate([r[2] for r in results], axis=1)
         # Save the generated audio
         return encode_soundfile_audio(audio[0], 24000, response_format)

@@ -292,6 +292,37 @@ def test_gemma4_scheduler_separates_incompatible_template_kwargs():
     assert list(scheduler._waiting_queue) == [third]
 
 
+def test_gemma4_completions_keep_their_plain_prompts(tmp_path):
+    # There is no processor: the chat template only takes messages.
+    model = Gemma4ChatModel(
+        "gemma-4-0",
+        _family(["Gemma4ForConditionalGeneration"]),
+        str(tmp_path),
+        {"device": "cpu", "max_num_seqs": 4},
+    )
+    model._tokenizer = _byte_level_tokenizer()
+    model._device = torch.device("cpu")
+    model._context_length = 1024
+    prompts = ["Hello there", "Hi"]
+    completions = [
+        InferenceRequest(prompt, None, True, "generate", {"max_tokens": 8})
+        for prompt in prompts
+    ]
+    chat = _request({"max_tokens": 8})
+    scheduler = BatchScheduler(model)
+    scheduler._waiting_queue.extend([*completions, chat])
+
+    assert scheduler._handle_request() == completions
+    assert list(scheduler._waiting_queue) == [chat]
+
+    model.prepare_batch_inference(completions)
+    kwargs = model.build_prefill_kwargs(prompts, completions)
+    for prompt, input_ids, mask in zip(
+        prompts, kwargs["input_ids"], kwargs["attention_mask"]
+    ):
+        assert model._tokenizer.decode(input_ids[mask.bool()]) == prompt
+
+
 def _direct_model(monkeypatch):
     import transformers
 

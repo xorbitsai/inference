@@ -1701,7 +1701,8 @@ class ChatModelMixin:
         token = request_tools_var.set(tools)
         state_token = request_tool_state_var.set(tool_call_state)
         reasoning_stripped = bool(
-            self.reasoning_parser and self.reasoning_parser.check_content_parser()
+            (self.reasoning_parser and self.reasoning_parser.check_content_parser())
+            or (tool_call_state and tool_call_state.get("after_inline_reasoning"))
         )
         prompt_reasoning_token = prompt_opens_reasoning_var.set(
             not reasoning_stripped and self._tool_prompt_opens_reasoning()
@@ -2072,6 +2073,11 @@ class ChatModelMixin:
             else:
                 reasoning_prefix = text[: len(text) - len(final_text)]
             text = final_text
+        elif parser and self._starts_with_inline_reasoning(text):
+            final_text = text.partition(parser.reasoning_end_tag)[2]
+            reasoning_prefix = text[: len(text) - len(final_text)]
+            text = final_text
+            reasoning_stripped = True
 
         # Then, extract tool calls from the processed text (without thinking tags)
         tool_calls = []
@@ -2258,6 +2264,91 @@ class ChatModelMixin:
 
         return normalized_tool_calls
 
+    def _keeps_reasoning_inline(self) -> bool:
+        """Return whether reasoning stays in the content, with its tags."""
+        parser = self.reasoning_parser
+        return bool(
+            parser
+            and parser.reasoning_start_tag
+            and parser.reasoning_end_tag
+            # Hy4 hides reasoning when parsing is disabled. Its tool parser
+            # tracks the prompt and skips the hidden prefix itself.
+            and not isinstance(self.tool_parser, Hy4ToolParser)
+            and not parser.check_content_parser()
+        )
+
+    def _starts_with_inline_reasoning(self, text: str) -> bool:
+        """Return whether ``text`` starts with reasoning kept in the content.
+
+        Tool parsers must not read it: a call that the model drafts while it is
+        thinking is not a call to execute.
+        """
+        if not self._keeps_reasoning_inline():
+            return False
+        assert self.reasoning_parser is not None
+        return bool(
+            chat_context_var.get({}).get(PROMPT_OPENS_REASONING_CONTEXT_KEY)
+        ) or text.lstrip().startswith(self.reasoning_parser.reasoning_start_tag.strip())
+
+    def _split_tool_chunk(
+        self, chat_chunk: ChatCompletionChunk, tool_call_state: Dict[str, Any]
+    ) -> Tuple[Optional[ChatCompletionChunk], Optional[ChatCompletionChunk]]:
+        """Split a delta into reasoning and the text that the tool parser reads."""
+        if (
+            tool_call_state.get("after_inline_reasoning")
+            or not chat_chunk.get("choices")
+            or not self._keeps_reasoning_inline()
+        ):
+            return self._split_reasoning_tool_chunk(chat_chunk)
+
+        assert self.reasoning_parser is not None
+        start_tag = self.reasoning_parser.reasoning_start_tag.strip()
+        end_tag = self.reasoning_parser.reasoning_end_tag
+        choice = chat_chunk["choices"][0]
+        delta = choice["delta"]
+        text = delta.get("content") or ""
+        # Sent reasoning, of which only a possible piece of the end tag is kept.
+        sent = tool_call_state.get("inline_reasoning")
+        if sent is None:
+            pending = tool_call_state.pop("undecided_chunk", None)
+            if pending is not None:
+                text = pending["choices"][0]["delta"]["content"] + text
+            if not self._starts_with_inline_reasoning(text):
+                if choice["finish_reason"] is None and start_tag.startswith(
+                    text.lstrip()
+                ):
+                    # The rest of the start tag can still follow.
+                    # Keep the original stream identity if EOF arrives before
+                    # another choice can disambiguate this prefix.
+                    tool_call_state["undecided_chunk"] = {
+                        **{k: v for k, v in chat_chunk.items() if k != "usage"},
+                        "choices": [{**choice, "delta": {"content": text}}],
+                    }
+                    delta["content"] = ""
+                    return chat_chunk, None
+                tool_call_state["after_inline_reasoning"] = True
+                delta["content"] = text
+                return None, chat_chunk
+            sent = ""
+
+        end = (sent + text).find(end_tag)
+        if end == -1:
+            tool_call_state["inline_reasoning"] = (sent + text)[1 - len(end_tag) :]
+            delta["content"] = text
+            return chat_chunk, None
+        tool_call_state["after_inline_reasoning"] = True
+        end += len(end_tag) - len(sent)
+        delta["reasoning_content"], delta["content"] = text[:end], text[end:]
+        reasoning_chunk, tool_chunk = self._split_reasoning_tool_chunk(chat_chunk)
+        assert reasoning_chunk is not None
+        reasoning_choice = reasoning_chunk["choices"][0]
+        reasoning_delta = reasoning_choice["delta"]
+        reasoning_delta["content"] = reasoning_delta.pop("reasoning_content")
+        if tool_chunk is not None:
+            tool_chunk["choices"][0]["delta"].pop("reasoning_content")
+            reasoning_choice["finish_reason"] = None
+        return reasoning_chunk, tool_chunk
+
     @staticmethod
     def _split_reasoning_tool_chunk(
         chat_chunk: ChatCompletionChunk,
@@ -2326,6 +2417,9 @@ class ChatModelMixin:
             if not self.reasoning_parser:
                 completion_chunk = tracker.observe(completion_chunk)
             if not completion_chunk.get("choices"):
+                pending = tool_call_state.pop("undecided_chunk", None)
+                if pending is not None:
+                    yield _stamp_usage(tracker, pending)
                 if completion_chunk.get("usage") is not None:
                     yield self._get_usage_chat_completion_chunk(
                         completion_chunk, fallback_chunk
@@ -2348,7 +2442,9 @@ class ChatModelMixin:
             if choice_chunk_idx == 0 and ctx and ctx.get("_anthropic_request"):
                 first_usage = self._sanitize_usage(completion_chunk.get("usage"))
             choice_chunk_idx += 1
-            reasoning_chunk, tool_chunk = self._split_reasoning_tool_chunk(chat_chunk)
+            reasoning_chunk, tool_chunk = self._split_tool_chunk(
+                chat_chunk, tool_call_state
+            )
             if reasoning_chunk is not None:
                 if isinstance(self.reasoning_parser, MuseReasoningParser):
                     reasoning_chunk["choices"][0]["logprobs"] = None
@@ -2366,6 +2462,10 @@ class ChatModelMixin:
             ):
                 yield tracker.stamp(processed_chunk, first_usage)
                 first_usage = None
+
+        pending = tool_call_state.pop("undecided_chunk", None)
+        if pending is not None:
+            yield _stamp_usage(tracker, pending)
 
     async def _async_to_tool_completion_chunks(
         self,
@@ -2397,6 +2497,9 @@ class ChatModelMixin:
                 if not self.reasoning_parser:
                     completion_chunk = tracker.observe(completion_chunk)
                 if not completion_chunk.get("choices"):
+                    pending = tool_call_state.pop("undecided_chunk", None)
+                    if pending is not None:
+                        yield _stamp_usage(tracker, pending)
                     if completion_chunk.get("usage") is not None:
                         yield self._get_usage_chat_completion_chunk(
                             completion_chunk, fallback_chunk
@@ -2419,8 +2522,8 @@ class ChatModelMixin:
                 if i == 0 and ctx and ctx.get("_anthropic_request"):
                     first_usage = self._sanitize_usage(completion_chunk.get("usage"))
                 i += 1
-                reasoning_chunk, tool_chunk = self._split_reasoning_tool_chunk(
-                    chat_chunk
+                reasoning_chunk, tool_chunk = self._split_tool_chunk(
+                    chat_chunk, tool_call_state
                 )
                 if reasoning_chunk is not None:
                     if isinstance(self.reasoning_parser, MuseReasoningParser):
@@ -2439,6 +2542,9 @@ class ChatModelMixin:
                 ):
                     yield tracker.stamp(processed_chunk, first_usage)
                     first_usage = None
+            pending = tool_call_state.pop("undecided_chunk", None)
+            if pending is not None:
+                yield _stamp_usage(tracker, pending)
             logger.debug("Chat finished, output: %s", full_text)
         finally:
             # Keep request cleanup deterministic when the converted tool stream

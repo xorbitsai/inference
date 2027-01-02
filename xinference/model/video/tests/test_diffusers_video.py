@@ -566,6 +566,44 @@ def test_group_offload_uses_cuda_streams_only_on_request(
     assert options.get("use_stream", False) is bool(use_stream)
 
 
+@pytest.mark.parametrize("has_second", [False, True])
+@pytest.mark.parametrize(
+    "option, method",
+    [
+        ("group_offload", "enable_group_offload"),
+        ("layerwise_cast", "enable_layerwise_casting"),
+    ],
+)
+def test_memory_options_cover_both_transformers_of_wan22(
+    monkeypatch, tmp_path, option, method, has_second
+):
+    import diffusers
+    from diffusers.hooks import group_offloading
+
+    transformers = [MagicMock(dtype="bfloat16"), MagicMock(dtype="bfloat16")]
+    pipeline = MagicMock(transformer=transformers[0], transformer_2=None)
+    if has_second:
+        pipeline.transformer_2 = transformers[1]
+    load = MagicMock(return_value=pipeline)
+    monkeypatch.setattr(diffusers.WanPipeline, "from_pretrained", load)
+    monkeypatch.setattr(group_offloading, "apply_group_offloading", MagicMock())
+    model = DiffusersVideoModel(
+        "mock",
+        str(tmp_path),
+        SimpleNamespace(  # type: ignore[arg-type]
+            model_family="Wan",
+            model_ability=["text2video"],
+            default_model_config={},
+        ),
+        **{option: True},
+    )
+    model.load()
+
+    first, second = (getattr(part, method) for part in transformers)
+    first.assert_called_once()
+    assert second.call_args_list == (first.call_args_list if has_second else [])
+
+
 @pytest.mark.parametrize("has_image_encoder", [True, False])
 def test_load_wan_image_to_video_without_image_encoder(
     monkeypatch, tmp_path, has_image_encoder

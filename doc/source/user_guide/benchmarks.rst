@@ -55,7 +55,7 @@ server's Python environment. Throughput tests do not need it.
 
     python -m pip install 'git+https://github.com/nickfast2025/kvretrace.git@eb353729f811a4f1fcacfd7e5bfa47ce6d02c100'
 
-Start this test via REST. For each prompt and concurrency level (2 to 64 clients),
+In Performance Tests, select **Output consistency** or start this test via REST. For each prompt and concurrency level (2 to 64 clients),
 the runner sends two serial requests at temperature zero. Only matching replies
 trigger concurrent requests. This example sends up to four requests to a live model.
 

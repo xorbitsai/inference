@@ -987,3 +987,37 @@ async def test_ignored_response_format_warns_for_completions(monkeypatch, tmp_pa
         counts.append(warning.call_count)
     assert counts == [0, 1, 1]
     assert warning.call_args.args[-1] == "response_format"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("multimodal", [False, True])
+async def test_load_retry_keeps_the_launch_options(monkeypatch, tmp_path, multimodal):
+    from ..core import PytorchChatModel
+    from ..multimodal.core import PytorchMultiModalModel
+
+    model_class = PytorchChatModel
+    if multimodal:
+        model_class = type("Model", (PytorchMultiModalModel,), {})
+        model_class.__abstractmethods__ = frozenset()
+    model = _load_token_stream_model(
+        monkeypatch, tmp_path, model_class, {"reasoning_content": True}, load=False
+    )
+    loaded = model._load_model()
+    busy = RuntimeError("CUDA-capable device(s) is/are busy or unavailable")
+    load = Mock(side_effect=[busy, loaded])
+
+    def load_multimodal_model():
+        model._model, model._tokenizer = load()
+
+    monkeypatch.setattr(model, "_load_model", load)
+    monkeypatch.setattr(
+        model, "load_multimodal_model", load_multimodal_model, raising=False
+    )
+    monkeypatch.setattr(asyncio, "sleep", AsyncMock())
+
+    actor, _ = _model_actor(monkeypatch, model)
+    await actor.load()
+
+    assert load.call_count == 2
+    assert model._model is loaded[0]
+    assert model.reasoning_parser.reasoning_content is True

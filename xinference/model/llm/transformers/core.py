@@ -72,6 +72,7 @@ from .utils import (
     get_first_populated_kv_cache_layer,
     get_kv_cache_layer,
     get_kv_cache_seq_length,
+    get_linear_attention_states,
     get_max_src_len,
     pad_prefill_tokens,
     set_kv_cache_layer,
@@ -1094,14 +1095,19 @@ class PytorchModel(LLM):
             )
 
         model_config = getattr(getattr(self, "_model", None), "config", None)
+        # Qwen3-Next has its own cache class in Transformers 4.
+        cache_cls = (
+            type(new_cache) if hasattr(new_cache, "recurrent_states") else DynamicCache
+        )
         try:
-            ret_kv = DynamicCache(config=model_config)
+            ret_kv = cache_cls(config=model_config)
         except TypeError:
             # Transformers before the layer-based cache API did not accept config.
             ret_kv = DynamicCache()
         max_layers = max(len(past_cache), len(new_cache))
 
         for idx in range(max_layers):
+            self._merge_linear_attention_states(ret_kv, idx, past_cache, new_cache)
             past_k, past_v = get_kv_cache_layer(past_cache, idx)
             new_k, new_v = get_kv_cache_layer(new_cache, idx)
             merged_k, merged_v = _merge_layer_tensors(idx, past_k, past_v, new_k, new_v)
@@ -1133,6 +1139,31 @@ class PytorchModel(LLM):
             ret_kv.shared_layers = shared_layers
 
         return ret_kv
+
+    @staticmethod
+    def _merge_linear_attention_states(merged_cache, layer_idx, past_cache, new_cache):
+        past_states = get_linear_attention_states(past_cache, layer_idx)
+        new_states = get_linear_attention_states(new_cache, layer_idx)
+        if past_states.keys() != new_states.keys():
+            raise ValueError(
+                f"Incomplete linear attention states at layer {layer_idx}; refusing "
+                "to drop requests while merging batches"
+            )
+        layers = getattr(merged_cache, "layers", None)
+        for (name, state_idx), new_state in new_states.items():
+            state = torch.cat((new_state, past_states[name, state_idx]))
+            if layers is None:
+                getattr(merged_cache, name)[layer_idx] = state
+            elif name == "conv_states":
+                layers[layer_idx].update_conv_state(state, state_idx=state_idx)
+            else:
+                layers[layer_idx].update_recurrent_state(state, state_idx=state_idx)
+        layer = layers[layer_idx] if layers is not None and new_states else None
+        if hasattr(layer, "cumulative_length_linear"):  # Since Transformers 5.25.
+            layer.cumulative_length_linear = torch.maximum(
+                past_cache.layers[layer_idx].cumulative_length_linear,
+                new_cache.layers[layer_idx].cumulative_length_linear,
+            )
 
     def prepare_batch_inference(self, req_list: List[InferenceRequest]):
         # check some parameters
@@ -1242,6 +1273,9 @@ class PytorchModel(LLM):
         batch_slices = [num for num in range(batch_size) if num not in skipped_indexes]
 
         batch_select_indices = getattr(cache, "batch_select_indices", None)
+        if any(get_linear_attention_states(cache, idx) for idx in range(len(cache))):
+            # Only this method selects the states of linear attention layers too.
+            batch_select_indices = cache.reorder_cache
         if batch_select_indices is not None:
             # A DynamicCache can contain layers on different devices when the
             # model is loaded with ``device_map="auto"``.  CPU indices are

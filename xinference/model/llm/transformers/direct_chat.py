@@ -197,7 +197,7 @@ class PytorchDirectChatMixin(ChatModelMixin):
         completion_tokens, total_tokens = 0, prompt_tokens
         previous_texts = [""]
         previous_tools_texts = [""]
-        tool_call_state = {"seen": False}
+        tool_call_state: Dict[str, Any] = {"seen": False}
         is_first_chunk = True
         finish = {"reason": "stop"}
         response = ""
@@ -225,8 +225,8 @@ class PytorchDirectChatMixin(ChatModelMixin):
                     previous_texts,
                     ensure_role=is_first_chunk,
                 )
-                reasoning_chunk, tool_chunk = self._split_reasoning_tool_chunk(
-                    chat_chunk
+                reasoning_chunk, tool_chunk = self._split_tool_chunk(
+                    chat_chunk, tool_call_state
                 )
                 if reasoning_chunk is not None:
                     yield cast(CompletionChunk, reasoning_chunk)
@@ -262,15 +262,21 @@ class PytorchDirectChatMixin(ChatModelMixin):
                 previous_texts,
                 ensure_role=is_first_chunk,
             )
-            for processed_chunk in self._post_process_completion_chunks(
-                self.model_family,
-                self.model_uid,
-                chat_chunk,
-                previous_texts=previous_tools_texts,
-                tool_call_state=tool_call_state,
-                tools=tools,
-            ):
-                yield cast(CompletionChunk, processed_chunk)
+            reasoning_chunk, tool_chunk = self._split_tool_chunk(
+                chat_chunk, tool_call_state
+            )
+            if reasoning_chunk is not None:
+                yield cast(CompletionChunk, reasoning_chunk)
+            if tool_chunk is not None:
+                for processed_chunk in self._post_process_completion_chunks(
+                    self.model_family,
+                    self.model_uid,
+                    tool_chunk,
+                    previous_texts=previous_tools_texts,
+                    tool_call_state=tool_call_state,
+                    tools=tools,
+                ):
+                    yield cast(CompletionChunk, processed_chunk)
         else:
             yield completion_chunk
 

@@ -42,7 +42,7 @@ class GTEQwen2Adapter(SentenceTransformerAdapter):
         torch_dtype: Optional[torch.dtype],
         dimensions: Optional[int],
     ) -> "SentenceTransformer":
-        model_kwargs = {"device_map": "auto"}
+        model_kwargs = {"device_map": self.engine._device or "auto"}
         if torch_dtype:
             model_kwargs["torch_dtype"] = torch_dtype
         return _device_mapped_transformer(model_cls)(
@@ -71,9 +71,11 @@ class Qwen3Adapter(SentenceTransformerAdapter):
     ) -> "SentenceTransformer":
         # qwen3 embedding (also covers R3-embedding, fine-tuned from Qwen3)
         flash_attn_enabled = self.engine._kwargs.get(
-            "enable_flash_attn", is_flash_attn_available()
+            "enable_flash_attn",
+            # It needs a GPU.
+            is_flash_attn_available() and self.engine._device != "cpu",
         )
-        model_kwargs = {"device_map": "auto"}
+        model_kwargs = {"device_map": self.engine._device or "auto"}
         tokenizer_kwargs = {}
         if flash_attn_enabled:
             model_kwargs["attn_implementation"] = "flash_attention_2"
