@@ -258,11 +258,14 @@ def test_flag_rejects_unsupported_request_dimensions(monkeypatch, tmp_path, dime
 
 
 @pytest.mark.parametrize(
+    "device,devices", [("cpu", "cpu"), ("auto", None), (None, None)]
+)
+@pytest.mark.parametrize(
     "torch_dtype,expected",
     [(None, {}), ("float16", {"use_fp16": True}), ("float32", {"use_fp16": False})],
 )
 def test_flag_load_passes_requested_precision_and_device(
-    monkeypatch, tmp_path, torch_dtype, expected
+    monkeypatch, tmp_path, torch_dtype, expected, device, devices
 ):
     import sys
     import types
@@ -283,11 +286,11 @@ def test_flag_load_passes_requested_precision_and_device(
 
     family = match_embedding("bge-small-en-v1.5", "pytorch", "none")
     kwargs = {} if torch_dtype is None else {"torch_dtype": torch_dtype}
-    model = FlagEmbeddingModel("mock", str(tmp_path), family, device="cpu", **kwargs)
+    model = FlagEmbeddingModel("mock", str(tmp_path), family, device=device, **kwargs)
     model.load()
 
     assert len(calls) == 1
     precision = {k: v for k, v in calls[0].items() if k == "use_fp16"}
     assert precision == expected
     # The constructor ignores options it does not know, such as "device".
-    assert calls[0]["devices"] == "cpu"
+    assert calls[0]["devices"] == devices

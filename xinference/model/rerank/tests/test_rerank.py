@@ -519,13 +519,18 @@ def test_register_custom_rerank():
 
 
 @pytest.mark.parametrize(
+    "device, devices", [("cpu", "cpu"), ("auto", None), (None, None)]
+)
+@pytest.mark.parametrize(
     "model_name, class_name",
     [
         ("bge-reranker-v2-gemma", "FlagLLMReranker"),
         ("bge-reranker-v2-minicpm-layerwise", "LayerWiseFlagLLMReranker"),
     ],
 )
-def test_flag_reranker_gets_requested_device(monkeypatch, model_name, class_name):
+def test_flag_reranker_gets_requested_device(
+    monkeypatch, model_name, class_name, device, devices
+):
     from ..rerank_family import match_rerank
     from ..sentence_transformers.core import SentenceTransformerRerankModel
 
@@ -534,11 +539,11 @@ def test_flag_reranker_gets_requested_device(monkeypatch, model_name, class_name
         sys.modules, "FlagEmbedding", SimpleNamespace(**{class_name: reranker})
     )
     model = SentenceTransformerRerankModel(
-        "mock", "/unused", match_rerank(model_name), "none", device="cpu"
+        "mock", "/unused", match_rerank(model_name), "none", device=device
     )
     model.load()
 
-    assert reranker.call_args.kwargs["devices"] == "cpu"
+    assert reranker.call_args.kwargs["devices"] == devices
 
 
 @pytest.mark.parametrize(
