@@ -538,6 +538,34 @@ def test_wan_ti2v_image_request_releases_model_offload_hooks(monkeypatch, tmp_pa
     text_pipe.maybe_free_model_hooks.assert_called_once_with()
 
 
+@pytest.mark.parametrize("use_stream", [None, False, True])
+def test_group_offload_uses_cuda_streams_only_on_request(
+    monkeypatch, tmp_path, use_stream
+):
+    import diffusers
+    from diffusers.hooks import group_offloading
+
+    pipeline = MagicMock()
+    load = MagicMock(return_value=pipeline)
+    monkeypatch.setattr(diffusers.WanPipeline, "from_pretrained", load)
+    monkeypatch.setattr(group_offloading, "apply_group_offloading", MagicMock())
+    model = DiffusersVideoModel(
+        "mock",
+        str(tmp_path),
+        SimpleNamespace(  # type: ignore[arg-type]
+            model_family="Wan",
+            model_ability=["text2video"],
+            default_model_config={},
+        ),
+        group_offload=True,
+        **({} if use_stream is None else {"use_stream": use_stream}),
+    )
+    model.load()
+
+    options = pipeline.transformer.enable_group_offload.call_args.kwargs
+    assert options.get("use_stream", False) is bool(use_stream)
+
+
 @pytest.mark.parametrize("has_image_encoder", [True, False])
 def test_load_wan_image_to_video_without_image_encoder(
     monkeypatch, tmp_path, has_image_encoder
