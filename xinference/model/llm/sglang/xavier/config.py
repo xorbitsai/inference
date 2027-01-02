@@ -106,6 +106,7 @@ def _configure_hybrid(options: dict, text: dict, qsa: bool) -> None:
         "mxfp8",
         "nvfp4",
         "fp4_mx_block16",
+        "fp4_e4m3_block16",
     ):
         raise ValueError(
             "SGLang hybrid Qwen handoff uses 64-token pages and does not support "

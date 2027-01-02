@@ -898,6 +898,7 @@ def test_hybrid_handoff_config(deepseek_path, kind, arch, monkeypatch):
         {"kv_cache_dtype": "mxfp8"},
         {"kv_cache_dtype": "nvfp4"},
         {"kv_cache_dtype": "fp4_mx_block16"},
+        {"kv_cache_dtype": "fp4_e4m3_block16"},
     ):
         with pytest.raises(ValueError, match="hybrid Qwen|page_first"):
             configure_xavier(str(deepseek_path), invalid, cache.copy())
@@ -982,7 +983,7 @@ def test_hybrid_handoff_checkpoints(
     storage_class, scale_in_command, monkeypatch, qsa, pp
 ):
     from ...xavier.backends.bytes.storage import XavierReplicaCacheActor
-    from ..xavier.scale_in import preserve
+    from ..xavier.scale_in import hybrid_layouts, preserve
 
     # Uneven stages have different maxima for KV and recurrent state.
     layers = (["linear_attention"] * 3 + ["full_attention"]) * 3
@@ -1108,6 +1109,20 @@ def test_hybrid_handoff_checkpoints(
         last.value = torch.tensor([1, 2])
         with pytest.raises(ValueError, match="checkpoint slot"):
             preserve(*args)
+        if pp == 2:
+            # A valid local stage must still reject a peer missing either pool.
+            start, end = spans[1 - rank]
+            for kind, pool_name in (
+                ("linear_attention", "kv"),
+                ("full_attention", "mamba"),
+            ):
+                invalid = layers.copy()
+                invalid[start:end] = [kind] * (end - start)
+                with pytest.raises(
+                    ValueError,
+                    match=f"Invalid SGLang hybrid Qwen pipeline pool: {pool_name}",
+                ):
+                    hybrid_layouts(storage, dict(identity, hybrid_layers=invalid))
         if qsa:
             last.value = torch.tensor([2])
             pools["mamba"].slot_state_device_tensors = [torch.zeros(4, 2)]
