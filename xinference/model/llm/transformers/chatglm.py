@@ -111,7 +111,6 @@ class ChatglmPytorchChatModel(PytorchChatModel):
         # This method is adapted from https://github.com/THUDM/GLM-4/blob/main/basic_demo/openai_api_server.py
         _messages = messages
         processed_messages = []
-        msg_has_sys = False
 
         def _filter_tools(_tool_choice, _tools):
             function_name = _tool_choice.get("function", {}).get("name", None)
@@ -128,11 +127,16 @@ class ChatglmPytorchChatModel(PytorchChatModel):
             if isinstance(tool_choice, dict):
                 tools = _filter_tools(tool_choice, tools)
 
+        system_message = next((m for m in _messages if m["role"] == "system"), None)
+        if system_message is not None:
+            processed_messages.append(
+                {"role": "system", "content": system_message["content"]}
+            )
+
         if tools:
             processed_messages.append(
                 {"role": "system", "content": None, "tools": tools}
             )
-            msg_has_sys = True
 
         if isinstance(tool_choice, dict) and tools:
             processed_messages.append(
@@ -166,31 +170,12 @@ class ChatglmPytorchChatModel(PytorchChatModel):
                             }
                         )
                 else:
-                    for response in content.split("\n"):
-                        if "\n" in response:
-                            metadata, sub_content = response.split("\n", maxsplit=1)
-                        else:
-                            metadata, sub_content = "", response
-                        processed_messages.append(
-                            {
-                                "role": role,
-                                "metadata": metadata,
-                                "content": sub_content.strip(),
-                            }
-                        )
-            else:
-                if role == "system" and msg_has_sys:
-                    msg_has_sys = False
-                    continue
+                    processed_messages.append(
+                        {"role": role, "metadata": "", "content": content.strip()}
+                    )
+            elif m is not system_message:
                 processed_messages.append({"role": role, "content": content})
 
-        if not tools or tool_choice == "none":
-            for m in _messages:
-                if m["role"] == "system":
-                    processed_messages.insert(
-                        0, {"role": m["role"], "content": m["content"]}
-                    )
-                    break
         return processed_messages
 
     @staticmethod

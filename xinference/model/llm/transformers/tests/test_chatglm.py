@@ -102,3 +102,68 @@ def test_chatglm_chat_stream_options_without_include_usage(stream_options):
     assert all(chunk["choices"] for chunk in chunks)
     text = "".join(c["choices"][0]["delta"].get("content") or "" for c in chunks)
     assert text == "hello"
+
+
+def _render_glm4_prompt(messages, generate_config):
+    from ... import BUILTIN_LLM_FAMILIES
+
+    model = object.__new__(ChatglmPytorchChatModel)
+    model.model_family = next(
+        f for f in BUILTIN_LLM_FAMILIES if f.model_name == "glm4-chat"
+    )
+    model.reasoning_parser = None
+    model._tokenizer = None
+    model._context_length = 8192
+
+    request = InferenceRequest(messages, None, True, "chat", generate_config)
+    request.sanitized_generate_config = {"max_tokens": 16, "stream_interval": 1}
+    model.prepare_batch_inference([request])
+
+    assert request.error_msg is None
+    return request.full_prompt
+
+
+_WEATHER_TOOL = {
+    "type": "function",
+    "function": {"name": "get_weather", "description": "Weather", "parameters": {}},
+}
+
+
+@pytest.mark.parametrize(
+    "generate_config",
+    [
+        {},
+        {"tools": [_WEATHER_TOOL]},
+        {"tools": [_WEATHER_TOOL], "tool_choice": "none"},
+        {"tools": [_WEATHER_TOOL], "tool_choice": "auto"},
+    ],
+)
+def test_glm4_prompt_keeps_system_message_once(generate_config):
+    prompt = _render_glm4_prompt(
+        [
+            {"role": "system", "content": "Always answer in French."},
+            {"role": "user", "content": "Weather in Paris?"},
+        ],
+        generate_config,
+    )
+
+    assert prompt.count("<|system|>\nAlways answer in French.") == 1
+    assert ("## get_weather" in prompt) == ("tools" in generate_config)
+    assert prompt.endswith("<|user|>\nWeather in Paris?<|assistant|>")
+
+
+def test_glm4_prompt_keeps_multiline_reply_in_one_turn():
+    prompt = _render_glm4_prompt(
+        [
+            {"role": "user", "content": "Name two fruits."},
+            {"role": "assistant", "content": "Sure:\n\n- apple\n- pear"},
+            {"role": "user", "content": "One more."},
+        ],
+        {},
+    )
+
+    assert prompt.endswith(
+        "<|user|>\nName two fruits."
+        "<|assistant|>\nSure:\n\n- apple\n- pear"
+        "<|user|>\nOne more.<|assistant|>"
+    )
