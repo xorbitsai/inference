@@ -51,11 +51,23 @@ class Glm5ToolParser(ToolParser):
         depth = 0
         first_end = -1
         closed_end = -1
+        last_end = -1
         for match in self._BLOCK_TAG_RE.finditer(text, start):
             token = match[0]
             if token == self._VALUE_START:
                 depth += 1
             elif token == self._VALUE_END:
+                # A value closer followed by another arg or </tool_call>, with no
+                # new <tool_call> since the previous </tool_call>, means that
+                # earlier </tool_call> was literal text inside this still-open value.
+                if (
+                    closed_end != -1
+                    and self._AFTER_VALUE_IN_BLOCK_RE.match(text, match.end())
+                    is not None
+                    and text.find(self.tool_call_start_token, last_end, match.start())
+                    == -1
+                ):
+                    closed_end = -1
                 if depth == 1:
                     if (
                         self._AFTER_VALUE_IN_BLOCK_RE.match(text, match.end())
@@ -66,9 +78,10 @@ class Glm5ToolParser(ToolParser):
                     depth -= 1
             else:
                 if depth == 0:
-                    return match.start()
+                    return closed_end if closed_end != -1 else match.start()
                 if self._NEXT_BLOCK_PATTERN.match(text, match.end()) is not None:
                     return match.start()
+                last_end = match.start()
                 if first_end == -1:
                     first_end = match.start()
                 if (

@@ -350,3 +350,76 @@ def test_glm5_literal_opener_does_not_merge_next_call_after_prose(size):
     content, calls = _stream("glm5", text, size)
     assert content == " Next. "
     assert [json.loads(call) for call in calls] == [first, second]
+
+
+@pytest.mark.parametrize("size", [1, 7, 1000])
+@pytest.mark.parametrize(
+    "second",
+    [
+        {"path": "b.md", "content": "a </arg_value> b"},
+        {"path": "b.md", "content": 'START = "<arg_value>"'},
+    ],
+)
+def test_glm5_literal_opener_does_not_merge_next_call_with_literal_tags(second, size):
+    first = {"path": "a.md", "content": 'START = "<arg_value>"'}
+    text = _glm(first) + " Mid " + _glm(second)
+
+    assert _complete("glm5", text) == (" Mid ", [first, second])
+    content, calls = _stream("glm5", text, size)
+    assert content == " Mid "
+    assert [json.loads(call) for call in calls] == [first, second]
+
+
+@pytest.mark.parametrize("size", [1, 7, 1000])
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {
+            "content": (
+                'START = "<arg_value>" and '
+                "<tool_call>notify<arg_key>msg</arg_key><arg_value>hi</arg_value></tool_call> end"
+            ),
+            "path": "a.md",
+        },
+        {
+            "content": (
+                'START = "<arg_value>" and '
+                "<tool_call>notify<arg_key>msg</arg_key><arg_value>hi</arg_value></tool_call> "
+                "and <tool_call>ping<arg_key>x</arg_key><arg_value>1</arg_value></tool_call> end"
+            ),
+            "path": "a.md",
+        },
+        {
+            "content": (
+                'START = "<arg_value>" and '
+                "<tool_call>notify<arg_key>msg</arg_key><arg_value>hi</arg_value></tool_call> "
+                "and <tool_call>raw</tool_call> end"
+            ),
+            "path": "a.md",
+        },
+        {
+            "content": (
+                'START = "<arg_value>" and '
+                "<tool_call>notify<arg_key>msg</arg_key><arg_value>hi</arg_value></tool_call>"
+            ),
+            "path": "a.md",
+        },
+        {
+            "content": (
+                'START = "<arg_value>" and '
+                "<tool_call>notify<arg_key>msg</arg_key><arg_value>hi</arg_value></tool_call> end"
+            ),
+        },
+    ],
+)
+def test_glm5_literal_opener_with_nested_tool_call_keeps_outer_call(arguments, size):
+    text = f"Before.{_glm(arguments)}After."
+    assert TOOL_PARSERS["glm5"]().extract_tool_calls(text) == [
+        ("Before.", None, None),
+        (None, "write_file", arguments),
+        ("After.", None, None),
+    ]
+    assert _complete("glm5", text) == ("Before.After.", [arguments])
+    content, calls = _stream("glm5", text, size)
+    assert content == "Before.After."
+    assert [json.loads(call) for call in calls] == [arguments]
