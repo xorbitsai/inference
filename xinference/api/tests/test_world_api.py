@@ -1,3 +1,4 @@
+# CI: linux
 # Copyright 2022-2026 Xinference Holdings Pte. Ltd
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
@@ -20,6 +21,7 @@ import pytest
 from fastapi import APIRouter, FastAPI, HTTPException
 
 from .. import restful_api as restful_api_module
+from ..handlers import worlds
 from ..restful_api import RESTfulAPI
 
 
@@ -239,7 +241,7 @@ async def test_create_world_route_rejects_malformed_body(content, content_type):
 
 @pytest.mark.asyncio
 async def test_create_world_route_rejects_oversized_body(monkeypatch):
-    monkeypatch.setattr(restful_api_module, "_MAX_WORLD_REQUEST_BYTES", 32)
+    monkeypatch.setattr(worlds, "_MAX_WORLD_REQUEST_BYTES", 32)
     api = RESTfulAPI.__new__(RESTfulAPI)
     app = FastAPI()
     router = APIRouter()

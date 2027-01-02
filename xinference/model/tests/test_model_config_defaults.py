@@ -63,3 +63,30 @@ def test_engine_catalog_exposes_model_defaults_without_sharing_mutable_values(
         assert defaults["nested"]["layers"] == [1, 2]
     else:
         assert "default_model_config" not in cleaned
+
+
+@pytest.mark.parametrize("kind", ["embedding", "rerank"])
+@pytest.mark.parametrize("hubs", [["modelscope"], ["huggingface", "modelscope"]])
+def test_engine_catalog_lists_models_of_every_hub_once(monkeypatch, kind, hubs):
+    module = importlib.import_module(f"xinference.model.{kind}")
+
+    class Engine:
+        @classmethod
+        def match(cls, family, spec, quantization):
+            return True
+
+        match_json = match
+
+    monkeypatch.setattr(module, "SUPPORTED_ENGINES", {"ExampleEngine": [Engine]})
+    variant = {"model_format": "pytorch", "quantization": "none"}
+    family = SimpleNamespace(
+        model_name="example-model",
+        model_specs=[SimpleNamespace(model_hub=hub, **variant) for hub in hubs],
+    )
+    registry = {}
+    module.generate_engine_config_by_model_name(family, registry)
+    assert registry["example-model"] == {
+        "ExampleEngine": [
+            {"model_name": "example-model", **variant, f"{kind}_class": Engine}
+        ]
+    }

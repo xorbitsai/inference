@@ -406,3 +406,21 @@ msgstr "vLLM-Omni では ``stage_overrides`` で Thinker (``\"0\"``) または T
 
 msgid "This example shares a 1.25 GiB KV pool across all calls and disables CUDA graphs on the Thinker. On two RTX 3090 Ti GPUs, 16 simultaneous audio calls passed a 15-second probe but timed out in a 60-second probe. Test the target call duration before choosing a session limit."
 msgstr "この例では全通話で 1.25 GiB の KV プールを共有し、Thinker の CUDA グラフを無効にします。RTX 3090 Ti 2 枚で音声通話を 16 件同時に実行したところ、15 秒のテストには合格しましたが、60 秒のテストではタイムアウトしました。想定する通話時間でテストしてからセッション上限を設定してください。"
+
+msgid "Use two GPUs on the same CUDA worker for the 35B-A3B BF16 model (for example, two H100 80 GB GPUs). Both engines split the Thinker across both GPUs and accept audio, images, video frames and interruptions."
+msgstr "35B-A3B BF16 モデルには同じ CUDA ワーカー上の GPU を 2 枚使用します（例：H100 80 GB を 2 枚）。両エンジンとも Thinker を 2 枚に分散し、音声、画像、動画フレーム、割り込みに対応します。"
+
+msgid "vLLM-Omni supports up to eight sessions with this preset. It accepts tools at session start. SGLang-Omni defaults to two sessions and supports ``input.text`` and ``session.update`` in chat mode. For tools, launch SGLang-Omni with ``sampling={\"duplex_protocol\": \"fc\"}`` instead. Neither tool mode accepts typed input. The fixed SGLang-Omni TP2 profile requires ``mps=\"off\"`` and rejects ``stage_gpus``, ``cuda_ipc_pool_size_mb`` and ``stage_kv_cache_bytes``."
+msgstr "この構成で vLLM-Omni は最大 8 セッションに対応し、セッション開始時にツールを指定できます。SGLang-Omni の既定値は 2 セッションで、チャットモードでは ``input.text`` と ``session.update`` を使用できます。ツールを使う場合は SGLang-Omni の起動時に ``sampling={\"duplex_protocol\": \"fc\"}`` を設定してください。どちらのツールモードでもテキスト入力はできません。SGLang-Omni の固定 TP2 構成では ``mps=\"off\"`` が必須です。``stage_gpus`` 、``cuda_ipc_pool_size_mb`` 、``stage_kv_cache_bytes`` は指定できません。"
+
+msgid "Declare up to 16 functions with ``session_tools``. Validate each call and return ``tool.result`` with its ``call_id``. Keep streaming audio so the model can read the result on a later unit."
+msgstr "``session_tools`` で最大 16 個の関数を宣言します。各呼び出しを検証し、元の ``call_id`` を含めて ``tool.result`` を返してください。モデルが後続の単位で結果を読み取れるように音声の送信を続けます。"
+
+msgid "For W4A16 on the same two GPUs, set ``quantization=\"Int4\"`` and choose ``model_format=\"gptq\"`` (GPTQ), ``model_format=\"awq\"`` (AWQ) or ``model_format=\"pytorch\"`` (RTN). Only the routed experts are quantized. For legacy vision weights, vLLM-Omni needs about 4 GB of temporary disk space per replica until the model stops."
+msgstr "同じ 2 基の GPU で W4A16 を使うには、``quantization=\"Int4\"`` を設定し、``model_format=\"gptq\"``（GPTQ）、``model_format=\"awq\"``（AWQ）、``model_format=\"pytorch\"``（RTN）のいずれかを選択します。量子化されるのはルーティング対象のエキスパートのみです。旧形式の視覚重みを読み込む場合、vLLM-Omni はモデルが停止するまでレプリカごとに約 4 GB の一時ディスク領域を使用します。"
+
+msgid "The original RTN tokenizer lacks 24 duplex tokens. Xinference loads the processor and configuration from the official GPTQ repository on the same hub, keeping the RTN weights. Download-only mode also caches these files for offline use. When using ``model_path``, set ``processor_path`` to a local copy of that processor and configuration. Include ``fc_protocol.py`` for vLLM-Omni tool calls."
+msgstr "初期の RTN トークナイザーには全二重通信用のトークンが 24 個不足しています。Xinference は RTN の重みを維持し、同じハブの公式 GPTQ リポジトリからプロセッサーと設定を読み込みます。ダウンロードのみの場合も、オフラインで使えるようにこれらのファイルをキャッシュします。``model_path`` を指定する場合は、``processor_path`` にそのプロセッサーと設定のローカルパスを指定してください。vLLM-Omni でツールを呼び出す場合は ``fc_protocol.py`` も含めてください。"
+
+msgid "This GPTQ configuration ran a voice session on two RTX 3090 Ti GPUs with a 512 MiB Thinker KV cache. Test concurrency and call duration on your hardware."
+msgstr "この GPTQ 設定で Thinker の KV キャッシュを 512 MiB にし、2 基の RTX 3090 Ti で音声セッションを実行しました。同時通話数と通話時間はお使いの環境で確認してください。"

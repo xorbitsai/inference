@@ -38,8 +38,14 @@ from .....types import LoRA
 from ....scheduler.batch import BatchScheduler
 from ....scheduler.chunked import ChunkedPrefillScheduler
 from ....scheduler.request import InferenceRequest
+from ...tool_parsers.minicpm5_tool_parser import MiniCPM5ToolParser
 from .. import prefill_sdpa as sdpa
 from ..chatglm import ChatglmPytorchChatModel
+from ..minicpm5 import (
+    _TOOL_TAGS,
+    MINICPM5_MOE_MIN_TRANSFORMERS_VERSION,
+    MiniCPM5MoEChatModel,
+)
 from ._prefill_utils import (
     _config,
     _continuation_engine,
@@ -3445,3 +3451,62 @@ def test_generate_only_empty_stop(endpoint, stop, expected):
     model = types.SimpleNamespace(model_uid="generate-only")
     config = PytorchModel._sanitize_generate_config(model, {"stop": body["stop"]})
     assert config["stop"] == expected
+
+
+class _TagTokenizer(_PiecesTokenizer):
+    """The checkpoint of MiniCPM5 marks the tool tags as special tokens."""
+
+    added_tokens_decoder: dict = {}
+
+    def decode(self, tokens, **kwargs):
+        pieces = self._pieces[: len(tokens)]
+        if kwargs["skip_special_tokens"]:
+            pieces = [piece for piece in pieces if piece not in _TOOL_TAGS]
+        return "".join(pieces)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("enable_chunked_prefill", [False, True])
+@pytest.mark.parametrize("stream", [False, True])
+async def test_minicpm5_tool_tags_reach_the_tool_parser(
+    monkeypatch, tmp_path, stream, enable_chunked_prefill
+):
+    pytest.importorskip(
+        "transformers", minversion=str(MINICPM5_MOE_MIN_TRANSFORMERS_VERSION)
+    )
+    pieces = ["<function", ' name="get_weather">', "<param", ' name="city">']
+    pieces += ["Paris", "</param>", "</function>", "\n"]
+    parameters = {"type": "object", "properties": {"city": {"type": "string"}}}
+    tool = {"name": "get_weather", "parameters": parameters}
+    tokenizer = _TagTokenizer(pieces)
+    tokenizer.eos_token_id = 64  # never sampled from the 64 token vocabulary
+    model = _make_model(
+        monkeypatch,
+        tmp_path,
+        _config(enable_chunked_prefill=enable_chunked_prefill),
+        tokenizer=tokenizer,
+        model_class=MiniCPM5MoEChatModel,
+    )
+    assert (model._chunked_engine is not None) == enable_chunked_prefill
+    model.tool_parser = MiniCPM5ToolParser()
+
+    config = {
+        "max_tokens": len(pieces),
+        "temperature": 0.0,
+        "stream": stream,
+        "tools": [{"type": "function", "function": tool}],
+    }
+    try:
+        result = await model.chat([{"role": "user", "content": "Weather?"}], config)
+        if stream:
+            messages = [c["delta"] async for chunk in result for c in chunk["choices"]]
+        else:
+            messages = [result["choices"][0]["message"]]
+    finally:
+        await model.stop_scheduler()
+
+    calls = [c["function"] for m in messages for c in m.get("tool_calls") or []]
+    assert "".join(call.get("name") or "" for call in calls) == "get_weather"
+    arguments = "".join(call.get("arguments") or "" for call in calls)
+    assert json.loads(arguments or "null") == {"city": "Paris"}
+    assert "name=" not in "".join(m.get("content") or "" for m in messages)

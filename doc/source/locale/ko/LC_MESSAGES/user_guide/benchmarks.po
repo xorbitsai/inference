@@ -124,3 +124,31 @@ msgstr "처리량 및 P99 지연 시간 곡선으로 저장된 실행 결과를 
 #: user_guide/benchmarks.rst
 msgid "Benchmark tests can be started from the Web UI."
 msgstr "Web UI에서 벤치마크 테스트를 시작할 수 있습니다."
+
+#: user_guide/benchmarks.rst
+msgid "Throughput and latency (default)"
+msgstr "처리량 및 지연 시간(기본값)"
+
+#: user_guide/benchmarks.rst
+msgid "Output consistency (experimental)"
+msgstr "출력 일관성 검사(실험적 기능)"
+
+#: user_guide/benchmarks.rst
+msgid "To compare serial and concurrent replies, install KV Retrace 0.4.0 in the API server's Python environment. Throughput tests do not need it."
+msgstr "순차 요청과 동시 요청의 응답을 비교하려면 API 서버의 Python 환경에 KV Retrace 0.4.0을 설치하세요. 처리량 테스트에는 필요하지 않습니다."
+
+#: user_guide/benchmarks.rst
+msgid "Start this test via REST. For each prompt and concurrency level (2 to 64 clients), the runner sends two serial requests at temperature zero. Only matching replies trigger concurrent requests. This example sends up to four requests to a live model."
+msgstr "REST API로 이 테스트를 시작합니다. 각 프롬프트와 동시 접속 수(클라이언트 2~64개) 조합마다 온도를 0으로 설정하고 먼저 두 번 순차적으로 요청합니다. 응답이 일치할 때만 동시 요청을 보냅니다. 다음 예에서는 실행 중인 모델에 요청을 최대 4번 보냅니다."
+
+#: user_guide/benchmarks.rst
+msgid "Omit ``case_ids`` to test all six prompts (``addition``, ``bicycle``, ``water``, ``zh-summary``, ``extract`` and ``sequence``). Use a model that returns visible text. KV Retrace treats ``content: null`` as a failed request."
+msgstr "``case_ids`` 를 생략하면 프롬프트 6개(``addition``, ``bicycle``, ``water``, ``zh-summary``, ``extract``, ``sequence``)를 모두 테스트합니다. 응답 텍스트를 반환하는 모델을 선택하세요. KV Retrace는 ``content: null`` 을 요청 실패로 처리합니다."
+
+#: user_guide/benchmarks.rst
+msgid "In the test history, read the log summary, stop the job or export JSON. The model may finish requests it has already received. View consistency tests separately from throughput tests."
+msgstr "테스트 기록에서 로그 요약을 확인하거나 작업을 중지하거나 JSON을 내보낼 수 있습니다. 모델은 이미 받은 요청을 끝까지 처리할 수 있습니다. 일관성 테스트와 처리량 테스트는 따로 확인하세요."
+
+#: user_guide/benchmarks.rst
+msgid "In ``GET /v1/benchmarks/{id}``, ``comparisons`` counts comparable concurrent replies and ``changed`` counts those that differ from the serial reply. Append ``/export`` for individual comparisons without reply text. A different reply can still be correct."
+msgstr "``GET /v1/benchmarks/{id}`` 결과에서 ``comparisons`` 는 비교 가능한 동시 요청의 응답 수이고 ``changed`` 는 그중 순차 요청의 응답과 다른 수입니다. 경로 끝에 ``/export`` 를 붙이면 응답 본문 없이 개별 비교 결과를 받을 수 있습니다. 응답이 달라도 정답일 수 있습니다."

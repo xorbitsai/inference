@@ -1,3 +1,4 @@
+# CI: linux
 # Copyright 2022-2026 Xinference Holdings Pte. Ltd
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
@@ -15,6 +16,7 @@
 import asyncio
 from pathlib import Path
 from threading import Event
+from types import SimpleNamespace
 
 import pytest
 import torch
@@ -30,6 +32,7 @@ from ....scheduler.batch import BatchScheduler
 from ....scheduler.request import InferenceRequest
 from ... import generate_engine_config_by_model_family
 from ...llm_family import (
+    BUILTIN_LLM_FAMILIES,
     LLM_ENGINES,
     SUPPORTED_ENGINES,
     LLMFamilyV2,
@@ -38,6 +41,8 @@ from ...llm_family import (
 )
 from ..core import NON_DEFAULT_MODEL_LIST
 from ..gemma4 import Gemma4ChatModel
+from .test_batch_inference import _make_legacy_cache
+from .test_incremental_decode import _byte_level_tokenizer
 
 
 class _Batch(dict):
@@ -260,6 +265,8 @@ def test_gemma4_batching_forwards_tools_and_chat_template_kwargs():
     }
     model = Gemma4ChatModel.__new__(Gemma4ChatModel)
     model._processor = _Processor()
+    model._tokenizer = object()
+    model.model_family = SimpleNamespace(stop_token_ids=None)
     model._device = torch.device("cpu")
     model.reasoning_parser = None
 
@@ -376,3 +383,136 @@ def test_gemma4_direct_inputs_forward_tools_to_chat_template():
     )
 
     assert captured["tools"] == tools
+
+
+# The checkpoint declares all of these as special tokens.
+SPECIAL_TOKENS = [
+    "<turn|>",
+    "<|tool_response>",
+    "<|channel>",
+    "<channel|>",
+    "<|tool_call>",
+    "<tool_call|>",
+    '<|"|>',
+]
+
+
+class _ScriptedModel:
+    """Generate one fixed text, in a batch or directly."""
+
+    config = SimpleNamespace(max_position_embeddings=1024)
+
+    def __init__(self, tokenizer, text):
+        self.token_ids = tokenizer.encode(text, add_special_tokens=False)
+        self.vocab_size = len(tokenizer)
+        self.steps = 0
+        self.cache_len = 0
+
+    def to(self, device):
+        return self
+
+    def get_memory_footprint(self):
+        return 0
+
+    def __call__(self, input_ids, **kwargs):
+        batch_size, seq_len = input_ids.shape
+        logits = torch.zeros((batch_size, seq_len, self.vocab_size))
+        # A batch goes on for a few rounds after the last token.
+        logits[:, :, self.token_ids[min(self.steps, len(self.token_ids) - 1)]] = 1.0
+        self.steps += 1
+        self.cache_len += seq_len
+        return SimpleNamespace(
+            logits=logits,
+            past_key_values=_make_legacy_cache(batch_size, self.cache_len),
+        )
+
+    def generate(self, streamer, input_ids, **kwargs):
+        streamer.put(input_ids)
+        for token_id in self.token_ids:
+            streamer.put(torch.tensor([token_id]))
+        streamer.end()
+
+
+class _PromptProcessor:
+    def apply_chat_template(self, messages, **kwargs):
+        input_ids = torch.tensor([[1, 2, 3]])
+        return _Batch(
+            {"input_ids": input_ids, "attention_mask": torch.ones_like(input_ids)}
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("max_num_seqs", [16, 1], ids=["batch", "direct"])
+@pytest.mark.parametrize(
+    "text, tools, expected",
+    [
+        (
+            '<|tool_call>call:get_weather{city:<|"|>Paris<|"|>,days:3}<tool_call|>'
+            "<|tool_response>",
+            [{"type": "function", "function": {"name": "get_weather"}}],
+            ("", "", "get_weather", '{"city": "Paris", "days": 3}', "tool_calls"),
+        ),
+        (
+            "<|channel>thought\nThe user says hi.<channel|>Hello!<turn|>",
+            None,
+            ("Hello!", "The user says hi.", "", "", "stop"),
+        ),
+    ],
+    ids=["tool_call", "thought"],
+)
+async def test_gemma4_parsers_get_the_special_tokens(
+    monkeypatch, tmp_path, text, tools, expected, max_num_seqs, stream
+):
+    tokenizer = _byte_level_tokenizer(*SPECIAL_TOKENS)
+    family = next(f for f in BUILTIN_LLM_FAMILIES if f.model_name == "gemma-4")
+    family = family.copy(
+        update={
+            "model_specs": family.model_specs[:1],
+            "stop_token_ids": tokenizer.convert_tokens_to_ids(SPECIAL_TOKENS[:2]),
+        }
+    )
+    model = Gemma4ChatModel(
+        "gemma-4-0",
+        family,
+        str(tmp_path),
+        {
+            "device": "cpu",
+            "max_num_seqs": max_num_seqs,
+            "enable_thinking": not tools,
+            "reasoning_content": True,
+        },
+    )
+    model._processor = _PromptProcessor()
+    monkeypatch.setattr(
+        model,
+        "_load_model",
+        lambda **kwargs: (_ScriptedModel(tokenizer, text), tokenizer),
+    )
+    model.load()
+
+    config = {"max_tokens": 200, "temperature": 0.0, "stream": stream}
+    if tools:
+        config["tools"] = tools
+    try:
+        result = await model.chat([{"role": "user", "content": "Hi"}], config)
+        if not stream:
+            choices = result["choices"]
+        elif max_num_seqs == 1:
+            choices = [choice for chunk in result for choice in chunk["choices"]]
+        else:
+            choices = [c async for chunk in result for c in chunk["choices"]]
+    finally:
+        await model.stop_scheduler()
+
+    messages = [choice["delta" if stream else "message"] for choice in choices]
+    calls = [c["function"] for m in messages for c in m.get("tool_calls") or []]
+    assert (
+        "".join(message.get("content") or "" for message in messages),
+        "".join(message.get("reasoning_content") or "" for message in messages),
+        "".join(call.get("name") or "" for call in calls),
+        "".join(call.get("arguments") or "" for call in calls),
+        choices[-1]["finish_reason"],
+    ) == expected
+    # Ending at the model's own end token is not a match of a stop string.
+    assert not choices[-1].get("stop_sequence")

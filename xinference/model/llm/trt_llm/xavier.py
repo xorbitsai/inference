@@ -184,7 +184,9 @@ def configure_xavier(
         cache_config["pipeline_parallel_size"] = pipeline_parallel
         cache_config["global_contract"] = global_contract.to_dict()
         cache_config["parallel_contract"] = (tensor_parallel, pipeline_parallel)
-    if ordinary:
+    if ordinary and not cache_config.get("shared_prefix"):
+        # Cross-engine replicas import byte copies. Their cache actor has no
+        # pinned read slots and no release_owner RPC.
         # Identifies this replica's read pins in the shared store, for every
         # rank and for the model process, which outlives the engine.
         cache_config["owner"] = uuid.uuid4().hex

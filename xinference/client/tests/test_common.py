@@ -255,3 +255,48 @@ async def test_async_streaming_response_iterator_skips_empty_data():
     assert result == [{"text": "first"}]
     assert response.released is True
     assert response.closed is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "model_uid, abort_path",
+    [
+        ("chat", "/v1/models/chat/requests/job%237%3Fpart%2520/abort"),
+        (
+            "org/chat",
+            "/v1/model-instances/requests/job%237%3Fpart%2520/abort?model_uid=org%2Fchat",
+        ),
+    ],
+)
+async def test_clients_quote_request_ids(monkeypatch, model_uid, abort_path):
+    endpoint = "http://localhost:9997"
+    request_id = "job#7?part%20"
+    progress_url = f"{endpoint}/v1/requests/job%237%3Fpart%2520/progress"
+    abort_url = endpoint + abort_path
+    sync_response = MagicMock(status_code=200)
+    sync_response.json.return_value = {"auth": False}
+    sync_get = MagicMock(return_value=sync_response)
+    sync_post = MagicMock(return_value=sync_response)
+    monkeypatch.setattr(requests.Session, "get", sync_get)
+    monkeypatch.setattr(requests.Session, "post", sync_post)
+    with closing(Client(endpoint)) as client:
+        client.get_progress(request_id)
+        client.abort_request(model_uid, request_id)
+        assert sync_get.call_args.args[0] == progress_url
+        assert sync_post.call_args.args[0] == abort_url
+
+    response = MagicMock(status=200)
+    response.json = AsyncMock(return_value={"auth": False})
+    response.wait_for_close = AsyncMock()
+    get = AsyncMock(return_value=response)
+    post = AsyncMock(return_value=response)
+    monkeypatch.setattr(aiohttp.ClientSession, "get", get)
+    monkeypatch.setattr(aiohttp.ClientSession, "post", post)
+    async_client = AsyncClient(endpoint)
+    try:
+        await async_client.get_progress(request_id)
+        await async_client.abort_request(model_uid, request_id)
+        assert get.await_args.args[0] == progress_url
+        assert post.await_args.args[0] == abort_url
+    finally:
+        await async_client.close()

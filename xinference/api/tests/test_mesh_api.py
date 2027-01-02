@@ -35,10 +35,12 @@ from ...core.model import ModelActor
 from ...core.progress_tracker import Progressor, ProgressTrackerActor
 from ...core.utils import CancelMixin
 from ...model import three_d
-from .. import restful_api as api_module
+from .. import restful_api
+from ..handlers import meshes as mesh_handler
 from ..model_request_logging import ModelRequestLoggingRoute
 from ..restful_api import RESTfulAPI
 from ..routers import admin, meshes, models
+from ..streaming_outcome import FailureOrigin, report_stream_failure
 
 PATH = "/v1/meshes/generations"
 IMAGE = ("input.png", b"image", "application/octet-stream")
@@ -55,7 +57,7 @@ class _API(RESTfulAPI):
 
 def _app(monkeypatch, model, supervisor=None):
     require = AsyncMock(return_value=model)
-    monkeypatch.setattr(api_module, "require_model", require)
+    monkeypatch.setattr(restful_api, "require_model", require)
     api = _API()
     meshes.register_routes(api)
     app = FastAPI()
@@ -205,7 +207,7 @@ async def test_mesh_truncated_download_is_an_error():
     async def truncated():
         yield GLB[:16]
 
-    response = api_module._MeshStreamResponse(
+    response = mesh_handler._MeshStreamResponse(
         Request({"type": "http"}), model, truncated()
     )
     await response.read_header()
@@ -222,12 +224,12 @@ async def test_mesh_middleware_cannot_finalize_failed_download():
 
     async def partial_body():
         yield GLB[:16]
-        api_module.report_stream_failure(
-            request, RuntimeError("truncated"), api_module.FailureOrigin.MODEL_GENERATOR
+        report_stream_failure(
+            request, RuntimeError("truncated"), FailureOrigin.MODEL_GENERATOR
         )
 
     response = StreamingResponse(partial_body(), media_type="model/gltf-binary")
-    api_module._guard_mesh_stream_failure(request, response)
+    mesh_handler._guard_mesh_stream_failure(request, response)
 
     assert await anext(response.body_iterator) == GLB[:16]
     with pytest.raises(RuntimeError, match="Mesh download did not complete"):
@@ -245,7 +247,7 @@ async def test_mesh_cancellation_waits_for_close_ack_before_releasing_admission(
 
     model = SimpleNamespace(decrease_serve_count=AsyncMock())
     iterator = SimpleNamespace(aclose=AsyncMock(side_effect=close))
-    response = api_module._MeshStreamResponse(
+    response = mesh_handler._MeshStreamResponse(
         Request({"type": "http"}), model, iterator
     )
     release = asyncio.create_task(response._release())
@@ -513,3 +515,28 @@ async def test_mesh_disconnect_cleans_up_at_both_phases(monkeypatch, during_gene
         model.abort_request.assert_not_awaited()
         assert closed.is_set()
         model.decrease_serve_count.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("model_uid", ["chat", "org/chat"])
+async def test_request_id_with_encoded_slash(monkeypatch, model_uid):
+    from urllib.parse import quote
+
+    supervisor = SimpleNamespace(
+        get_progress_snapshot=AsyncMock(return_value={"progress": 0.5}),
+        abort_request=AsyncMock(return_value={"msg": "DONE"}),
+    )
+    app, _ = _app(monkeypatch, None, supervisor=supervisor)
+    request_id = "job/7#part?%20"
+    encoded = quote(request_id, safe="")
+    async with _client(app) as client:
+        progress = await client.get(f"/v1/requests/{encoded}/progress")
+        assert progress.status_code == 200
+        assert supervisor.get_progress_snapshot.await_args.args[0] == request_id
+        if "/" in model_uid:
+            path = f"/v1/model-instances/requests/{encoded}/abort?model_uid=org%2Fchat"
+        else:
+            path = f"/v1/models/{model_uid}/requests/{encoded}/abort"
+        abort = await client.post(path, json={"block_duration": 0})
+        assert abort.status_code == 200
+        assert supervisor.abort_request.await_args.args[:2] == (model_uid, request_id)

@@ -215,6 +215,33 @@ def test_native_lmcache_connector_is_forwarded_to_parallel_engine(
     assert model._model_config["kv_connector_config"] == value
 
 
+@pytest.mark.parametrize("option", [None, False, "false"])
+@pytest.mark.parametrize("shared", [False, True])
+def test_disabled_weight_cache_is_not_a_trt_engine_option(
+    model, monkeypatch, option, shared
+):
+    from .. import xavier
+
+    model.stop()
+    model._model_config["enable_weight_cache"] = option
+    configure = Mock()
+    monkeypatch.setattr(xavier, "configure_xavier", configure)
+    if shared:
+        model._model_config["_xavier_cache_config"] = {"shared_prefix": True}
+    model.load()
+    if shared:
+        assert "enable_weight_cache" not in configure.call_args.args[1]
+    assert "enable_weight_cache" not in model._engine.kwargs
+    assert model._model_config["enable_weight_cache"] == option
+
+
+def test_trt_cannot_silently_enable_weight_retention(model):
+    model.stop()
+    model._model_config["enable_weight_cache"] = True
+    with pytest.raises(ValueError, match="requires vLLM or SGLang"):
+        model.load()
+
+
 @pytest.mark.parametrize("value", ["{", "[]", 1])
 def test_native_connector_requires_a_json_object(model, value):
     model._model_config["kv_connector_config"] = value

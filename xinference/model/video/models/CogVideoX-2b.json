@@ -13,7 +13,8 @@
       "torch_dtype": "float16"
     },
     "default_generate_config": {
-      "guidance_scale": 6
+      "guidance_scale": 6,
+      "fps": 8
     },
     "virtualenv": {
       "packages": [

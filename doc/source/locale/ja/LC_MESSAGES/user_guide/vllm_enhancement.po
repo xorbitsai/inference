@@ -581,8 +581,12 @@ msgid "Measure repeated-prefix TTFT against local prefill on the receiving engin
 msgstr "受信側エンジンのローカル prefill と比較して、繰り返すプレフィックスの TTFT を測定してください。短いプレフィックスでは、CPU コピーとネットワーク転送のコストが prefill を上回る場合があります。すべてのエンジンでキャッシュ済みトークンの使用量を確認し、再利用を検証してください。``imported_pages`` カウンターは vLLM と TRT-LLM の受信側で完了したインポートのみを記録します。SGLang と MLX の受信側では、代わりにキャッシュ済みトークンの使用量を確認してください。応答が正しいだけではキャッシュヒットの証明になりません。"
 
 #: user_guide/vllm_enhancement.rst
-msgid "Requests must use options supported by every engine in the deployment. TRT-LLM rejects tools, ``response_format``, log probabilities, ``echo`` and ``n>1``. MLX Xavier rejects structured ``response_format``, forced tool choice and thinking budgets. Otherwise, success can depend on which replica receives the request."
-msgstr "リクエストには、デプロイ内のすべてのエンジンが対応するオプションを使用してください。TRT-LLM はツール、``response_format``、対数確率、``echo``、``n>1`` を拒否します。MLX Xavier は構造化された ``response_format``、ツール選択の強制、思考予算を拒否します。これらを使用すると、リクエストの成否が処理するレプリカに依存する場合があります。"
+msgid "The router uses the capabilities reported by each loaded replica. Automatic tool calls and forced tool choice are checked separately. For prompt token scores, use ``prompt_logprobs`` with a non-negative integer on a compatible vLLM replica. If a compatible replica is temporarily unavailable, retry after HTTP 503."
+msgstr "ルーターは各レプリカが読み込み後に報告した機能を使用し、ツールの自動呼び出しとツール選択の強制を個別に判定します。プロンプト内の各トークンの対数確率を取得するには、対応する vLLM レプリカで ``prompt_logprobs`` に 0 以上の整数を指定します。対応レプリカが一時的に利用できず HTTP 503 が返された場合は、しばらくしてから再試行してください。"
+
+#: user_guide/vllm_enhancement.rst
+msgid "For ordinary replicas with different engines, Xinference filters out incompatible engines before balancing load. For example, ``tools`` excludes TRT-LLM, ``logprobs`` requires vLLM or SGLang, and ``n>1`` requires vLLM. If no engine supports the requested combination, the API returns HTTP 400. Model and engine restrictions still apply. P/D routing is unchanged."
+msgstr "異なるエンジンを使用する通常のレプリカでは、Xinference は負荷を分散する前に、リクエストに対応していないエンジンを除外します。例えば、``tools`` を指定すると TRT-LLM は対象外になり、``logprobs`` には vLLM または SGLang、``n>1`` には vLLM が必要です。指定した組み合わせに対応するエンジンがない場合、API は HTTP 400 を返します。モデルとエンジンの制限は引き続き適用されます。P/D ルーティングに変更はありません。"
 
 #: ../user_guide/vllm_enhancement.rst:270
 msgid "Ordinary tensor-parallel TRT-LLM replicas require ``tensorrt-llm>=1.4.0rc3,<1.5``. With LMCache, Xavier reuses the longest leading sequence of pages it can stage in CPU memory with the shards from every TP rank. TRT-LLM recomputes the remaining suffix."

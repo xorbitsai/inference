@@ -28,7 +28,8 @@ async def test_count_tokens_uses_backend_and_model_access(monkeypatch, path):
         async def count_tokens(self, messages, config):
             pytest.fail("Preparation already counted the prompt")
 
-    async def require_model(*args):
+    async def require_model(*args, required_features):
+        assert required_features == ("tools",)
         return Model()
 
     monkeypatch.setattr(module, "require_model", require_model)

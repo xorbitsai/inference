@@ -78,18 +78,20 @@ async def commit_local_claim(
     ):
         return await commit()
 
+    uid = model_uid
+
     async def checked() -> _T:
         from .routed_models import lookup
 
-        if model_uid.startswith("routed:"):
-            claimed = await lookup(api, model_uid) is not None
+        if uid.startswith("routed:"):
+            claimed = await lookup(api, uid) is not None
         else:
-            claimed = model_uid in await api._gateway_targets(model_uid)
+            claimed = uid in await api._gateway_targets(uid)
         if claimed:
             raise HTTPException(409, "Model UID already in use by the gateway")
         return await commit()
 
-    return await commit_gateway_claim(api._provider_store, {model_uid}, checked)
+    return await commit_gateway_claim(api._provider_store, {uid}, checked)
 
 
 async def _payload(request: Request) -> dict:

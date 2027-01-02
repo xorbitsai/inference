@@ -623,6 +623,7 @@ async def test_mlx_api_accepts_json_string_chat_template_kwargs(
     )
     supervisor = SimpleNamespace(
         get_model=AsyncMock(return_value=proxy),
+        get_chat_model=AsyncMock(return_value=(proxy, False)),
         describe_model=AsyncMock(
             return_value={"model_family": "priority-test", "model_engine": "MLX"}
         ),
@@ -651,6 +652,11 @@ async def test_mlx_api_accepts_json_string_chat_template_kwargs(
     )
     response = await handler(request)
     assert response.status_code == 200
+    if priority == 0:
+        supervisor.get_model.assert_not_awaited()
+        supervisor.get_chat_model.assert_awaited_once()
+        routing = supervisor.get_chat_model.await_args.kwargs["routing_request"]
+        assert routing["required_features"] == ("zero_priority",)
     choice = json.loads(response.body)["choices"][0]
     assert (
         choice["message"]["content"] if endpoint == "chat" else choice["text"]

@@ -282,6 +282,14 @@ msgstr "Xavier による引き継ぎに対応した MLX レプリカポリシー
 msgid "Size ``xavier_cache_bytes`` for the distinct pages of all resident prompt prefixes on the departing replica and any pages reserved by other handoffs. Each 64-token page costs ``256 * num_layers * num_kv_heads * head_dim`` bytes, even for a partial page. Limit each replica's local cache with ``prompt_cache_size`` (default 2 entries) and ``prompt_cache_bytes`` (no byte limit by default)."
 msgstr "``xavier_cache_bytes`` には、削除するレプリカのローカルキャッシュに残るすべてのプロンプトプレフィックスのページと、他の引き継ぎで予約済みのページを重複なく数えて容量を確保します。1 ページは 64 トークン分で、端数のページも ``256 * num_layers * num_kv_heads * head_dim`` バイトを消費します。各レプリカのローカルキャッシュは ``prompt_cache_size`` （デフォルト 2 件）と ``prompt_cache_bytes`` （デフォルトではバイト数の制限なし）で制限できます。"
 
+#: user_guide/vllm_enhancement.rst
+msgid "The router uses the capabilities reported by each loaded replica. Automatic tool calls and forced tool choice are checked separately. For prompt token scores, use ``prompt_logprobs`` with a non-negative integer on a compatible vLLM replica. If a compatible replica is temporarily unavailable, retry after HTTP 503."
+msgstr "ルーターは各レプリカが読み込み後に報告した機能を使用し、ツールの自動呼び出しとツール選択の強制を個別に判定します。プロンプト内の各トークンの対数確率を取得するには、対応する vLLM レプリカで ``prompt_logprobs`` に 0 以上の整数を指定します。対応レプリカが一時的に利用できず HTTP 503 が返された場合は、しばらくしてから再試行してください。"
+
+#: ../../user_guide/vllm_enhancement.rst:220
+msgid "For ordinary replicas with different engines, Xinference filters out incompatible engines before balancing load. For example, ``tools`` excludes TRT-LLM, ``logprobs`` requires vLLM or SGLang, and ``n>1`` requires vLLM. If no engine supports the requested combination, the API returns HTTP 400. Model and engine restrictions still apply. P/D routing is unchanged."
+msgstr "異なるエンジンを使用する通常のレプリカでは、Xinference は負荷を分散する前に、リクエストに対応していないエンジンを除外します。例えば、``tools`` を指定すると TRT-LLM は対象外になり、``logprobs`` には vLLM または SGLang、``n>1`` には vLLM が必要です。指定した組み合わせに対応するエンジンがない場合、API は HTTP 400 を返します。モデルとエンジンの制限は引き続き適用されます。P/D ルーティングに変更はありません。"
+
 #: ../../source/user_guide/vllm_enhancement.rst
 msgid "S3, Redis, Valkey and Aerospike"
 msgstr "S3、Redis、Valkey、Aerospike"

@@ -98,7 +98,8 @@ def test_f5tts_mlx(setup_real_cluster):
             assert os.stat(f.name).st_size > 0
 
 
-def test_f5tts_mlx_pcm_response_format_returns_raw_s16le(monkeypatch):
+@pytest.fixture
+def mlx_prompt_model(monkeypatch):
     import sys
     from types import ModuleType, SimpleNamespace
 
@@ -138,14 +139,46 @@ def test_f5tts_mlx_pcm_response_format_returns_raw_s16le(monkeypatch):
     monkeypatch.setitem(sys.modules, "mlx.core", mx)
     monkeypatch.setitem(sys.modules, "f5_tts_mlx", f5_pkg)
     monkeypatch.setitem(sys.modules, "f5_tts_mlx.generate", f5_gen)
-    monkeypatch.setattr(sf, "read", lambda path: (ref, 24000))
+    monkeypatch.setattr(sf, "read", lambda path: (model.prompt, 24000))
     monkeypatch.setattr(
         audio_utils, "ensure_sample_rate", lambda audio, old, new: audio
     )
 
     model = F5TTSMLXModel.__new__(F5TTSMLXModel)
-    model._model = SimpleNamespace(sample=lambda *args, **kwargs: (full_wave, None))
 
+    def sample(cond, **kwargs):
+        np.testing.assert_allclose(cond, ref[None])
+        return full_wave, None
+
+    model._model = SimpleNamespace(sample=sample)
+
+    return model, ref
+
+
+@pytest.mark.parametrize("scale", [-1, float("nan"), float("inf")])
+def test_f5tts_mlx_rejects_invalid_stereo_prompt(mlx_prompt_model, scale):
+    import numpy as np
+
+    from ....core.exceptions import InvalidAudioInputError
+
+    model, ref = mlx_prompt_model
+    model.prompt = np.stack([ref, ref * scale], axis=1)
+    with pytest.raises(InvalidAudioInputError, match="RMS"):
+        model._speech(
+            "hello",
+            voice="default",
+            response_format="pcm",
+            prompt_speech=b"RIFF",
+            prompt_text="ref",
+        )
+
+
+@pytest.mark.parametrize("channels", [1, 2])
+def test_f5tts_mlx_pcm_response_format_returns_raw_s16le(mlx_prompt_model, channels):
+    import numpy as np
+
+    model, ref = mlx_prompt_model
+    model.prompt = ref if channels == 1 else np.stack([ref * 2, ref * 0], axis=1)
     output = model._speech(
         "hello",
         voice="default",

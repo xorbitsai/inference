@@ -20,6 +20,7 @@ from .....types import PytorchModelConfig
 from ....scheduler.request import InferenceRequest
 from ....utils import allow_trust_remote_code, is_flash_attn_available, select_device
 from ...llm_family import LLMFamilyV2, LLMSpecV1, register_transformer
+from ...media import upright_images
 from ..core import register_non_default_model
 from .core import PytorchMultiModalModel
 
@@ -221,7 +222,7 @@ class Qwen2VLChatModel(PytorchMultiModalModel):
             or {}
         )
         text = self._render_chat_template(messages, **chat_template_kwargs)
-        image_inputs, video_inputs = process_vision_info(messages)
+        image_inputs, video_inputs = process_vision_info(upright_images(messages))
         inputs = self._processor(
             text=[text],
             images=image_inputs,
@@ -324,7 +325,9 @@ class Qwen2VLChatModel(PytorchMultiModalModel):
         from qwen_vl_utils import process_vision_info
 
         batch_text = self._render_chat_template(prompts)
-        image_inputs, video_inputs = process_vision_info(prompts)
+        image_inputs, video_inputs = process_vision_info(
+            [upright_images(p) for p in prompts]
+        )
         inputs = self._processor(
             text=batch_text,
             images=image_inputs,

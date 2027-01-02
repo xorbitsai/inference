@@ -420,3 +420,7 @@ msgstr ""
 "REST エンドポイントのデフォルトは ``wav`` です。``flac``、``mp3``、``pcm`` にも対応しています。いずれも 48 "
 "kHz のステレオです。PCM は符号付き 16 ビットのリトルエンディアンで、左右のサンプルを交互に配置します。``stream=true`` "
 "を指定すると、Producer は曲を生成しながら音声をデコードします。チャンクは順番に 1 つのファイルに書き込んでください。"
+
+#: ../../source/models/model_abilities/audio.rst:52
+msgid "The transcription and translation APIs also accept the ``text``, ``srt`` and ``vtt`` response formats, and return plain text or subtitles for them. Subtitles need segment timestamps. If the model doesn't return any, the request fails with HTTP 400."
+msgstr "文字起こしと翻訳の API は、応答形式として ``text``、``srt``、``vtt`` にも対応し、プレーンテキストまたは字幕を返します。字幕にはセグメントごとのタイムスタンプが必要です。モデルがタイムスタンプを返さない場合、リクエストは HTTP 400 で失敗します。"

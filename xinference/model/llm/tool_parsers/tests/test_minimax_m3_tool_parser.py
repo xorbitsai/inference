@@ -491,6 +491,50 @@ def test_nested_arguments_follow_the_schema(arguments):
     assert json.loads(parsed["function"]["arguments"]) == arguments
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        # Keys inside an object.
+        {"collection": "users", "filter": {"age": {"$gt": 18}}},
+        {"index": "logs", "query": {"range": {"@timestamp": {"gte": "now-1h"}}}},
+        {"files": {"src/main.py": "print(1)", "/etc/hosts": "127.0.0.1"}},
+        {"title": "Sales", "points": {"2026-01-01": 5, "2026-01-02": 7}},
+        # Argument names.
+        {"city": "Paris", "max tokens": 5, "$filter": "a eq b", "page[size]": 10},
+        # Text that XML rejects or changes.
+        {"path": "a.bat", "content": "echo 1\r\necho \x1b[31m2\x1b[0m"},
+    ],
+)
+async def test_keys_and_text_do_not_have_to_be_valid_xml(arguments, stream):
+    model = _m3_model()
+    family = _m3_family()
+    model.model_family = family
+    call = {
+        "id": "c1",
+        "type": "function",
+        "function": {"name": "run", "arguments": json.dumps(arguments)},
+    }
+    prompt = model.get_full_context(
+        [
+            {"role": "user", "content": "Run it"},
+            {"role": "assistant", "content": None, "tool_calls": [call]},
+            {"role": "tool", "tool_call_id": "c1", "content": "done"},
+        ],
+        family.chat_template,
+        tools=[{"type": "function", "function": {"name": "run"}}],
+    )
+    start = prompt.index(f'{NS}<tool_call>\n{NS}<invoke name="run">')
+    end = prompt.index(f"{NS}</tool_call>", start) + len(f"{NS}</tool_call>")
+
+    assert await _run_m3(model, prompt[start:end], "stop", stream, None) == (
+        "",
+        [("run", arguments)],
+        "tool_calls",
+    )
+
+
 @pytest.mark.parametrize(
     "markup, expected",
     [

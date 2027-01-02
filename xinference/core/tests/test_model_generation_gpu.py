@@ -22,7 +22,9 @@ fixed two-GPU tensor parallelism, or XINFERENCE_TEST_GENERATION_CUDA_GRAPH=1
 for SGLang CUDA Graph capture. Leave enough free memory for two serving engines.
 To test KV handoff, set XINFERENCE_TEST_KV_HANDOFF=1 and select
 test_gpu_kv_handoff. Run test_gpu_xavier_kv_handoff with TP or PP > 1
-to exercise Xavier with LMCache and verify a read after clearing the GPU cache.
+to exercise Xavier with LMCache. A separate prefix written only before the
+first upgrade must survive both replacements and restore from filesystem L2
+with the GPU prefix cache and LMCache L1 empty.
 Run test_gpu_sglang_kv_handoff for SGLang with and without Xavier HiCache.
 Use the [False] case for SGLang MLA and GLM DSA without Xavier. SGLang
 0.5.23 rejects PP > 1 for DeepSeek-V4.1 before creating its KV pools.
@@ -47,6 +49,7 @@ Only this test's process descendants are stopped, with PID identity checks.
 
 import asyncio
 import contextlib
+import inspect
 import json
 import os
 import re
@@ -56,6 +59,8 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from string import Template
+from textwrap import indent
 from types import SimpleNamespace
 
 import httpx
@@ -80,7 +85,8 @@ else:
     worker()
 """
 
-GPU_TEST_POLICY = """
+GPU_TEST_POLICY = Template(
+    """
 try:
     import os
     from xinference.core import worker
@@ -146,6 +152,7 @@ try:
     worker._kill_gpu_orphans_by_ppid = no_reap
     worker._kill_orphan_gpu_pids = no_reap
     worker.WorkerActor._cleanup_gpu_orphans_on_startup = no_reap
+$lmcache_policy
 except BaseException:
     # sitecustomize normally suppresses import failures. Never continue into
     # a real Worker when the shared-GPU test's cleanup protection failed.
@@ -154,12 +161,48 @@ except BaseException:
     traceback.print_exc()
     os._exit(90)
 """
+)
 
 
-def protected_gpu_environment(root, environment, target_python):
+def _lmcache_disk_ready(actor, *, evict_l1=False):
+    """Poll inside the transfer actor so the test can observe pending writes."""
+    store = actor._snapshot_store
+    manager = store._storage.manager
+    status = manager.report_status()
+    if any(
+        s["pending_keys_count"] or s["in_flight_task_count"]
+        for s in status["store_controllers"].values()
+    ):
+        return
+    # The directory can outlive evicted files. The actual probe read
+    # verifies L2 residency once the writes have drained.
+    stats = store.get_stats()
+    if stats["resident_pages"] or not stats["pages"]:
+        return
+    if not evict_l1:
+        return stats
+    # A finished store can still hold an L1 read lock. Never force-delete
+    # locked objects or change the snapshot directory.
+    manager.clear()
+    l1 = manager.report_status()["l1_managers"]
+    if any(s["total_object_count"] for s in l1.values()):
+        return
+    return stats
+
+
+def protected_gpu_environment(root, environment, target_python, *, lmcache=False):
     policy = root / "gpu-test-policy"
     policy.mkdir()
-    (policy / "sitecustomize.py").write_text(GPU_TEST_POLICY)
+    lmcache_policy = ""
+    if lmcache:
+        # The source and target installations need not include test modules.
+        lmcache_policy = (
+            "from xinference.model.llm.vllm.xavier.transfer import TransferActor\n"
+            + inspect.getsource(_lmcache_disk_ready)
+            + "TransferActor.lmcache_disk_ready = _lmcache_disk_ready\n"
+        )
+    code = GPU_TEST_POLICY.substitute(lmcache_policy=indent(lmcache_policy, "    "))
+    (policy / "sitecustomize.py").write_text(code)
     environment = dict(environment)
     environment["PYTHONPATH"] = str(policy) + (
         os.pathsep + environment["PYTHONPATH"] if environment.get("PYTHONPATH") else ""
@@ -202,6 +245,64 @@ async def test_gpu_upgrade_keeps_streams_and_requests_serving(
 @pytest.mark.parametrize("deployment", ["local", "distributed"])
 async def test_gpu_kv_handoff(tmp_path, deployment):
     await _exercise_generation("vllm", deployment, tmp_path, handoff=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(
+    os.getenv("XINFERENCE_TEST_KV_HANDOFF") != "1",
+    reason="Requires a CUDA device and LMCache",
+)
+async def test_gpu_lmcache_shard_reregistration(tmp_path):
+    """Exercise the stable TransferActor on one GPU without a parallel engine."""
+    import torch
+
+    pytest.importorskip("lmcache")
+    from xinference.model.llm.vllm.xavier.transfer import TransferActor
+
+    backend = dict(
+        name="lmcache",
+        namespace="reload",
+        config=dict(
+            disk_path=str(tmp_path),
+            cpu_bytes=16 << 20,
+            disk_bytes=32 << 20,
+            read_timeout=10,
+        ),
+    )
+    actor = TransferActor(0, 1, "localhost", "localhost", 0, [], cache_backend=backend)
+    data = torch.arange(512, device="cuda", dtype=torch.float16).view(2, 2, 128)
+    rows = {f"kv@{rank}": row for rank, row in enumerate(data)}
+    layers = {name: ((128,), row.dtype) for name, row in rows.items()}
+
+    def register():
+        for rank, (name, spec) in enumerate(layers.items()):
+            actor.configure_kv_schema_v1(16, {name: spec}, "auto", rank, 2)
+        actor.configure_snapshots_v1(8)
+
+    register()
+    try:
+        keys = [10, 11]
+        for name, row in rows.items():
+            actor.stage_layer_blocks_v1("source", name, keys, row)
+        assert actor.publish_blocks_v1(keys, list(rows)) == (keys, [])
+        deadline = time.monotonic() + 30
+        while not _lmcache_disk_ready(actor, evict_l1=True):
+            assert time.monotonic() < deadline, "LMCache disk writes did not drain"
+            await asyncio.sleep(0.05)
+        for _ in range(2):
+            register()
+        schema = (16, layers, "auto")
+        assert await actor.prefetch_and_reserve_blocks_v1("0:target", keys, schema)
+        try:
+            for name, row in rows.items():
+                restored = actor._get_staged_layer_blocks_v1(name, keys)
+                assert torch.equal(restored, row.cpu())
+            stats = actor.get_cache_backend_stats_v1()
+            assert stats["l2_hits"] == len(keys) and stats["l1_hits"] == 0
+        finally:
+            actor.release_blocks_v1("0:target")
+    finally:
+        await actor._snapshot_store.close()
 
 
 @pytest.mark.asyncio
@@ -364,7 +465,12 @@ async def _exercise_generation(
             VLLM_LOGGING_COLOR="0",
             VLLM_LOGGING_PREFIX="",
         )
-    env, target_python = protected_gpu_environment(root, env, target_python)
+    env, target_python = protected_gpu_environment(
+        root,
+        env,
+        target_python,
+        lmcache=(handoff_options or {}).get("xavier_cache_backend") == "lmcache",
+    )
     api_port, sup_port, worker_port = port(), port(), port()
     endpoint = f"http://127.0.0.1:{api_port}"
     processes, logs, owned = [], [], {}
@@ -1313,7 +1419,16 @@ async def _verify_handoff(
             if stats.get("stored_pages", 0) > previous:
                 return stats
 
-        history.append(await until(stored))
+        stats = await until(stored)
+        if not history:
+            # Only this generation ever writes the probe. The incumbent
+            # stream and cutover requests keep refreshing tenant-a.
+            previous = stats["stored_pages"]
+            assert await request("tenant-disk") == cold
+            await until(stored)
+            stats = await until(transfer.lmcache_disk_ready, timeout=30)
+            assert stats["l2_backend"] == "filesystem"
+        history.append(stats)
         if len(history) == 3:
             # Force a connector read only after both upgrades and old-engine
             # shutdown. A local GPU hit would hide a lost Xavier registration.
@@ -1326,6 +1441,22 @@ async def _verify_handoff(
                 history[-1]["l1_hits"] + history[-1]["l2_hits"]
             )
             report.update(lmcache_restore=restored, lmcache_after_read=stats)
+
+            assert await active.kv_overlap_operation("bench_reset")
+            baseline = await until(
+                lambda: transfer.lmcache_disk_ready(evict_l1=True), timeout=30
+            )
+            restored = await request("tenant-disk")
+            stats = await transfer.get_cache_backend_stats_v1()
+            report.update(
+                lmcache_before_disk_read=baseline,
+                lmcache_disk_restore=restored,
+                lmcache_after_disk_read=stats,
+            )
+            assert restored[0] == cold[0] and restored[1] >= warm[1]
+            assert stats["l1_hits"] == baseline["l1_hits"]
+            assert stats["l2_hits"] > baseline["l2_hits"]
+            assert stats["timeouts"] == baseline["timeouts"]
 
     await check_xavier(before)
 

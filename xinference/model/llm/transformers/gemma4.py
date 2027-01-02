@@ -21,6 +21,7 @@ from ...utils import cache_clean
 from ..llm_family import LLMFamilyV2, LLMSpecV1, register_transformer
 from .core import PytorchChatModel, register_non_default_model
 from .direct_chat import PytorchDirectChatMixin
+from .utils import _IncrementalDecoder
 
 
 @register_batching_multimodal_models("gemma-4")
@@ -140,6 +141,17 @@ class Gemma4ChatModel(PytorchDirectChatMixin, PytorchChatModel):
             template_kwargs["tools"] = tools
         return template_kwargs
 
+    @staticmethod
+    def _keep_special_tokens(template_kwargs: Dict) -> bool:
+        # The tags of thoughts and tool calls are special tokens of Gemma-4. The
+        # parsers find nothing in a text without them.
+        return bool(
+            template_kwargs.get("tools") or template_kwargs.get("enable_thinking")
+        )
+
+    def get_stop_strs(self) -> List[str]:
+        return self.model_family.stop or []
+
     def get_batching_prefill_compatibility_key(self, req: InferenceRequest) -> str:
         generate_config = req.generate_config or {}
         template_inputs = {
@@ -188,9 +200,13 @@ class Gemma4ChatModel(PytorchDirectChatMixin, PytorchChatModel):
 
         inputs = self.build_inputs_from_messages(messages, generate_config)
         configs = self.build_generate_kwargs(generate_config)
+        template_kwargs = self._get_processor_chat_template_kwargs(generate_config)
 
         streamer = TextIteratorStreamer(
-            self._tokenizer, timeout=60.0, skip_prompt=True, skip_special_tokens=True
+            self._tokenizer,
+            timeout=60.0,
+            skip_prompt=True,
+            skip_special_tokens=not self._keep_special_tokens(template_kwargs),
         )
 
         gen_kwargs = {"streamer": streamer, **inputs, **configs}
@@ -221,6 +237,10 @@ class Gemma4ChatModel(PytorchDirectChatMixin, PytorchChatModel):
         ).to(self._device)
 
         for i, r in enumerate(req_list):
+            if self._keep_special_tokens(template_kwargs):
+                r.decoder = _IncrementalDecoder(
+                    self._tokenizer, set(self.model_family.stop_token_ids or [])
+                )
             input_ids = inputs["input_ids"][i]
             if "attention_mask" in inputs:
                 attention_mask = inputs["attention_mask"][i].bool()

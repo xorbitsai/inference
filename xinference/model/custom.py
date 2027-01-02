@@ -296,6 +296,20 @@ class RegistryManager:
         return cls._instances[model_type]
 
 
+def add_model_specs(model_json: Dict[str, Any]) -> None:
+    """Convert an embedding or rerank model that was saved without model_specs.
+
+    Embedding models have had them since 1.8, rerank models since 1.9.
+    """
+    if "model_specs" in model_json:
+        return
+    spec = {"model_format": "pytorch", "quantization": "none"}
+    for field in ("model_hub", "model_id", "model_revision", "model_uri"):
+        if field in model_json:
+            spec[field] = model_json.pop(field)
+    model_json["model_specs"] = [spec]
+
+
 def migrate_from_v1_to_v2(model_type: str, model_spec_cls: Type):
     from ..constants import XINFERENCE_MODEL_DIR
 
@@ -314,6 +328,8 @@ def migrate_from_v1_to_v2(model_type: str, model_spec_cls: Type):
                     v1_model_json = json.load(fd)
 
                     v1_model_json["version"] = 2
+                    if model_type in ("embedding", "rerank"):
+                        add_model_specs(v1_model_json)
                     if "model_specs" in v1_model_json:
                         # v2 holds one quantization per spec
                         specs = []
