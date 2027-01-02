@@ -17,6 +17,7 @@ from typing import Callable, ContextManager, Optional
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from .adapter import RUNNERS, read_events
+from .consistency import CONSISTENCY_RUNNER, consistency_defaults
 
 logger = logging.getLogger(__name__)
 ACTIVE_STATES = {"queued", "running"}
@@ -34,6 +35,17 @@ class BenchmarkConfig(BaseModel):
     requests: int = Field(default=100, ge=1, le=5000, strict=True)
     warmup: int = Field(default=3, ge=0, le=10, strict=True)
     seed: int = Field(default=42, ge=0, le=2**31 - 1, strict=True)
+    case_ids: Optional[list[str]] = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def runner_options(cls, data):
+        if isinstance(data, dict):
+            if data.get("runner") == CONSISTENCY_RUNNER:
+                return consistency_defaults(data)
+            if data.get("case_ids") is not None:
+                raise ValueError("case_ids requires the consistency runner")
+        return data
 
     @field_validator("runner")
     @classmethod
@@ -55,6 +67,12 @@ class BenchmarkConfig(BaseModel):
 
     @model_validator(mode="after")
     def enough_requests(self):
+        if self.runner == CONSISTENCY_RUNNER:
+            if min(self.concurrency) < 2 or max(self.concurrency) > 64:
+                raise ValueError(
+                    "Choose 2 to 64 clients. Serial controls are automatic"
+                )
+            return self
         if max(self.concurrency) > self.requests:
             raise ValueError(
                 "Requests per point must be at least the maximum concurrency"
@@ -135,7 +153,7 @@ class BenchmarkService:
             "started_at": None,
             "finished_at": None,
             "state": "queued",
-            "config": config.model_dump(),
+            "config": config.model_dump(exclude_none=True),
             "snapshot": snapshot,
             "runner": RUNNERS[config.runner]().capabilities(),
             "results": [],
@@ -204,6 +222,9 @@ class BenchmarkService:
                                 )
                                 / (len(config["concurrency"]) * config["requests"])
                             )
+                            if config["runner"] == CONSISTENCY_RUNNER:
+                                # The last case arrives before the stage and child exit.
+                                progress = min(progress, 99)
                             if progress == last_progress:
                                 continue
                             last_progress = progress
@@ -223,10 +244,16 @@ class BenchmarkService:
                         f"Benchmark timed out after {BENCHMARK_TIMEOUT_SECONDS} seconds"
                     ) from None
                 if code:
+                    if job["logs"] and job["logs"][-1].startswith("Error: "):
+                        raise RuntimeError(job["logs"][-1])
+                    if job["config"]["runner"] == CONSISTENCY_RUNNER:
+                        reason = f"signal {-code}" if code < 0 else f"exit code {code}"
+                        raise RuntimeError(
+                            f"Consistency check failed ({reason}). "
+                            "Saved results may be incomplete."
+                        )
                     raise RuntimeError(
-                        job["logs"][-1]
-                        if job["logs"] and job["logs"][-1].startswith("Error: ")
-                        else "Benchmark runner failed; inspect the task log and request errors"
+                        "Benchmark runner failed; inspect the task log and request errors"
                     )
             job.update(state="completed", progress=100)
         except asyncio.CancelledError:

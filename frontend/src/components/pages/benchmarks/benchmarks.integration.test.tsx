@@ -174,6 +174,68 @@ it('creates a server job from the model entry and compares saved measurements', 
   assert.equal(posts[1].url, '/v1/benchmarks/new/stop');
 });
 
+it('keeps KV Retrace history and logs available outside performance comparisons', async () => {
+  const check = {
+    ...record('check'),
+    runner: { name: 'kvretrace', version: '1', metrics_version: '1' },
+    results: [{ concurrency: 2, comparisons: 2, matched: 1, changed: 1 }],
+    logs: ['1 of 2 replies changed'],
+  };
+  request.get = async <T,>(url: string) =>
+    (url === '/v1/models' ? { data: [] } : [record('one'), check]) as T;
+  await act(async () => root.render(<Benchmarks />));
+  const row = host.querySelectorAll('tbody tr')[1];
+  assert.match(row.textContent!, /kvretrace/);
+  assert.equal(row.querySelector('input[type=checkbox]:enabled'), null);
+  assert.ok(row.querySelector('button[aria-label="Export JSON"]'));
+  assert.ok(row.querySelector('button[aria-label="Delete"]'));
+  await act(async () => row.querySelector('button')!.click());
+  assert.match(host.textContent!, /1 of 2 replies changed/);
+  assert.match(host.querySelector('details')!.textContent!, /gpu_count/);
+  assert.equal(host.querySelector('[data-testid="benchmark-charts"]'), null);
+  assert.equal(host.querySelectorAll('table').length, 1);
+  await act(async () => {
+    for (const box of host.querySelectorAll<HTMLInputElement>('input[type=checkbox]')) box.click();
+  });
+  assert.match(host.textContent!, /Compare \(1\)/);
+  const charts = host.querySelector('[data-testid="benchmark-charts"]')!;
+  assert.doesNotMatch(charts.textContent!, /test-check/);
+  assert.equal(host.querySelectorAll('table')[1].querySelectorAll('tbody tr').length, 1);
+});
+
+it('keeps a late performance log out of the selected consistency check', async () => {
+  let finish!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  const check = {
+    ...record('check'),
+    runner: { name: 'kvretrace', version: '1', metrics_version: '1' },
+    results: [],
+  };
+  request.get = async <T,>(url: string) => {
+    if (url === '/v1/benchmarks/one/logs') {
+      await pending;
+      return { logs: 'performance log' } as T;
+    }
+    if (url === '/v1/benchmarks/check/logs') return { logs: 'consistency log' } as T;
+    return (url === '/v1/models' ? { data: [] } : [record('one'), check]) as T;
+  };
+  await act(async () => root.render(<Benchmarks />));
+  const rows = host.querySelectorAll('tbody tr');
+  const showLog = () =>
+    Array.from(host.querySelectorAll('button'))
+      .find((b) => b.textContent === 'Runner log')!
+      .click();
+  await act(async () => rows[0].querySelector('button')!.click());
+  await act(async () => showLog());
+  await act(async () => rows[1].querySelector('button')!.click());
+  await act(async () => showLog());
+  await act(async () => finish());
+  assert.match(host.textContent!, /consistency log/);
+  assert.doesNotMatch(host.textContent!, /performance log/);
+});
+
 it('does not expose history or start requests without model-management permission', async () => {
   allowed = false;
   await act(async () => root.render(<Benchmarks />));

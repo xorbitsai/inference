@@ -14,6 +14,7 @@ from typing import Any, AsyncIterator, Callable, Dict, Protocol
 import aiohttp
 import numpy as np
 
+from .consistency import CONSISTENCY_RUNNER, ConsistencyRunner
 from .runner import ConcurrentBenchmarkRunner
 
 # Bump when metric semantics change, so historical comparisons retain provenance.
@@ -281,7 +282,10 @@ class XinferenceRunner:
 
 
 # New tools register an adapter here; task storage and the UI use the same schema.
-RUNNERS = {"xinference": XinferenceRunner}
+RUNNERS: dict[str, type[Runner]] = {
+    "xinference": XinferenceRunner,
+    CONSISTENCY_RUNNER: ConsistencyRunner,
+}
 
 
 def _emit(event: dict) -> None:
@@ -332,7 +336,14 @@ def main():
     threading.Thread(target=watch_parent, daemon=True).start()
 
     try:
-        asyncio.run(RUNNERS[payload["config"]["runner"]]().run(payload, _emit))
+        factory = RUNNERS[payload["config"]["runner"]]
+        # Only this entry point runs in a dedicated child owned by BenchmarkService.
+        runner = (
+            ConsistencyRunner(managed_process=True)
+            if factory is ConsistencyRunner
+            else factory()
+        )
+        asyncio.run(runner.run(payload, _emit))
     except Exception as exc:
         _emit({"type": "log", "message": f"Error: {exc}"})
         raise
