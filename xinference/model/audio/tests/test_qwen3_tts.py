@@ -40,6 +40,29 @@ def test_invalid_seed_raises_invalid_model_request_error(tmp_path, seed):
         model.speech("Hello", voice="default", seed=seed)
 
 
+@pytest.mark.parametrize(
+    "voice, language",
+    [("Vivian", "Chinese"), ("vivian", "chinese"), ("VIVIAN", "Auto")],
+)
+def test_case_of_names_is_ignored(tmp_path, voice, language):
+    """The model card writes "Vivian" and "Chinese", qwen-tts lists them in lower case."""
+    from ..qwen3_tts import Qwen3TTSModel
+
+    spec = SimpleNamespace(
+        model_name="Qwen3-TTS-12Hz-0.6B-CustomVoice", model_ability=["text2audio"]
+    )
+    model = Qwen3TTSModel("qwen3-tts", str(tmp_path), spec, device="cpu")
+    calls = []
+    model._model = SimpleNamespace(
+        get_supported_languages=lambda: ["auto", "chinese", "english"],
+        get_supported_speakers=lambda: ["ryan", "vivian"],
+        generate_custom_voice=lambda **kwargs: calls.append(kwargs) or ([[0.0]], 24000),
+    )
+
+    assert model.speech("Hello", voice, response_format="pcm", language=language)
+    assert (calls[0]["speaker"], calls[0]["language"]) == (voice, language)
+
+
 def test_pcm_response_format_returns_raw_s16le(tmp_path):
     import numpy as np
 
