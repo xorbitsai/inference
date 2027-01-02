@@ -85,6 +85,7 @@ class HarmonyStreamParser:
         # ``analysis`` / ``assistantfinal`` transitions.
         self._final_channel_is_raw = False
         self._analysis_channel_is_raw = False
+        self._saw_framing = False
         # Buffer for accumulating text when looking for 'assistantfinal' marker
         self.buffer = ""
         # Raw vLLM control tokens can be split across streaming chunks.
@@ -200,6 +201,7 @@ class HarmonyStreamParser:
         self.current_channel = channel
         self._analysis_channel_is_raw = channel == "analysis"
         self._final_channel_is_raw = channel == "final"
+        self._saw_framing = True
         return segments
 
     def _handle_text(self, text: str, positions: List[int]) -> List[Dict[str, str]]:
@@ -215,6 +217,10 @@ class HarmonyStreamParser:
                 segments.append({"channel": "analysis", "content": self.buffer})
                 self._clear_buffer()
                 return segments
+            if self.structured_output:
+                stripped = self.buffer.lstrip()
+                if stripped and stripped[0] in "[{":
+                    return self._consume_structured_analysis()
             final_pos = self.buffer.find(self._COMPACT_FINAL)
             if final_pos >= 0:
                 before = self.buffer[:final_pos]
@@ -265,6 +271,7 @@ class HarmonyStreamParser:
                 self.current_channel = channel
                 self._analysis_channel_is_raw = False
                 self._final_channel_is_raw = False
+                self._saw_framing = True
                 self._clear_buffer()
                 if rest:
                     return self._handle_text(rest, rest_positions)
@@ -444,7 +451,7 @@ async def async_stream_harmony_chat_completion(
                 )
                 reasoning_segments = reasoning_parser.feed(original_reasoning)
                 reasoning_segments.extend(reasoning_parser.flush())
-                if reasoning_segments:
+                if reasoning_parser._saw_framing:
                     for seg in reasoning_segments:
                         ch, c = seg["channel"], seg["content"]
                         if ch == "analysis":

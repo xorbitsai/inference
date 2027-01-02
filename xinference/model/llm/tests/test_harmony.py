@@ -1351,3 +1351,81 @@ async def test_non_streaming_combines_parsed_and_existing_reasoning():
     message = results[0]["choices"][0]["message"]
     assert message["content"] == "ok"
     assert message["reasoning_content"] == "abc"
+
+
+@pytest.mark.parametrize(
+    "prefix, body",
+    [
+        ("analysis", '{"x":"assistantfinal"}'),
+        ("analysis\n  ", '[{"x":"assistantfinal"}]'),
+    ],
+)
+def test_structured_json_with_split_assistantfinal_in_string(prefix, body):
+    text = prefix + body
+    expected = ("", body)
+    assert _parse_in_chunks(text, None, structured_output=True) == expected
+    for size in (1, 2, 3, 5, 9, len(text)):
+        assert (
+            _parse_in_chunks(text, size, structured_output=True) == expected
+        ), f"chunk_size={size}"
+    for cut in range(1, len(text)):
+        parser = HarmonyStreamParser(structured_output=True)
+        segments = parser.feed(text[:cut]) + parser.feed(text[cut:]) + parser.flush()
+        actual = (
+            "".join(s["content"] for s in segments if s["channel"] == "analysis"),
+            "".join(s["content"] for s in segments if s["channel"] == "final"),
+        )
+        assert actual == expected, f"cut={cut}"
+
+
+@pytest.mark.parametrize("reasoning", ["check x <", "check x <|"])
+async def test_non_streaming_preserves_unframed_reasoning_with_trailing_angle(
+    reasoning,
+):
+    completion = {
+        "id": "trailing-angle-reasoning",
+        "object": "chat.completion",
+        "created": 0,
+        "model": "gpt-oss",
+        "choices": [
+            {
+                "index": 0,
+                "message": {
+                    "role": "assistant",
+                    "content": "assistantfinalok",
+                    "reasoning_content": reasoning,
+                },
+                "finish_reason": "stop",
+            }
+        ],
+        "usage": {},
+    }
+    results = [item async for item in async_stream_harmony_chat_completion(completion)]
+    message = results[0]["choices"][0]["message"]
+    assert message["content"] == "ok"
+    assert message["reasoning_content"] == reasoning
+
+
+async def test_non_streaming_ignores_framed_final_only_reasoning():
+    completion = {
+        "id": "framed-final-reasoning",
+        "object": "chat.completion",
+        "created": 0,
+        "model": "gpt-oss",
+        "choices": [
+            {
+                "index": 0,
+                "message": {
+                    "role": "assistant",
+                    "content": "assistantfinalok",
+                    "reasoning_content": "<|channel|>final<|message|>oops<|return|>",
+                },
+                "finish_reason": "stop",
+            }
+        ],
+        "usage": {},
+    }
+    results = [item async for item in async_stream_harmony_chat_completion(completion)]
+    message = results[0]["choices"][0]["message"]
+    assert message["content"] == "ok"
+    assert message["reasoning_content"] == ""
