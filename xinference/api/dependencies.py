@@ -25,6 +25,8 @@ from typing import TYPE_CHECKING, Any
 
 from fastapi import Request
 
+from ..core.replica_capabilities import RoutingOptions
+
 if TYPE_CHECKING:
     from .restful_api import RESTfulAPI as APIHost
 else:
@@ -48,12 +50,14 @@ def _request_credential(request: Request) -> str:
     return headers.get("x-api-key", "").strip()
 
 
-async def get_model(api: APIHost, model_uid: str) -> Any:
+async def get_model(
+    api: APIHost, model_uid: str, *, options: RoutingOptions | None = None
+) -> Any:
     """Resolve a model through the API host's configured lookup."""
     # Resolve the existing module-level lookup at call time. Deployments can
     # override it before serving requests.
     from .restful_api import require_model
 
     return await require_model(
-        api._get_supervisor_ref, model_uid, api._report_error_event
+        api._get_supervisor_ref, model_uid, api._report_error_event, **(options or {})
     )

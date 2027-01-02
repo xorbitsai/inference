@@ -42,6 +42,7 @@ from ...core.exceptions import (
     RequestIdConflictError,
 )
 from ...core.model_runtime import check_assistant_chat_admission
+from ...core.replica_capabilities import routing_options
 from ...core.rpc_context import correlate_model_ref
 from ...request_priority import CHAT_PRIORITY_HINT, is_interactive_priority_hint
 from ...types import CreateChatCompletion, max_tokens_field
@@ -411,6 +412,7 @@ async def _create_chat_completion(
         _PREFILL_CLEANUPS.add(task)
         task.add_done_callback(_PREFILL_CLEANUPS.discard)
 
+    constraints = routing_options(kwargs, n=body.n, messages=messages)
     placement = routing_key is not None or interactive or prefix is not None
     prefix_hint = prefix
     reservation_id: str = ""
@@ -426,7 +428,10 @@ async def _create_chat_completion(
             allow_fallback and route is not None and route.model.fallback_on_overload
         )
         routed_metadata = None
-        routing_request: Dict[str, Any] = {"interactive": interactive}
+        routing_request: Dict[str, Any] = {
+            "interactive": interactive,
+            **constraints,
+        }
         if inference_diagnostics.ENABLED:
             routing_request["diagnostic_id"] = inference_diagnostics.chat_inference_id(
                 request_id
@@ -469,6 +474,7 @@ async def _create_chat_completion(
                     routing_request=(
                         routing_request
                         if interactive
+                        or constraints
                         or allow_fallback
                         or "messages" in routing_request
                         else None
@@ -593,7 +599,7 @@ async def _create_chat_completion(
                 return target
             model_uid = target
     else:
-        model = await get_model(api, model_uid)
+        model = await get_model(api, model_uid, options=constraints)
     if minimum_context_window is not None or expected_assistant_setup_id is not None:
         try:
             # The serving actor checks context again after chat admission
@@ -720,9 +726,9 @@ async def _create_chat_completion(
         is_vllm_backend,
         stream=bool(body.stream),
         tools=has_tools,
+        supports_multiple_choices=desc.get("supports_multiple_choices"),
     )
-    if not is_vllm_backend:
-        await _reject_unknown_lora(model, kwargs.get("lora_name"))
+    await _reject_unknown_lora(model, kwargs.get("lora_name"))
 
     supports_tools = desc.get("supports_chat_tools")
     if supports_tools is None:

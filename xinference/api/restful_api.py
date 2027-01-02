@@ -36,7 +36,11 @@ import xoscar as xo
 from aioprometheus import REGISTRY, MetricsMiddleware
 from aioprometheus.asgi.starlette import metrics
 from fastapi import APIRouter, FastAPI, HTTPException, Request, Response
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.utils import is_body_allowed_for_status_code
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.responses import PlainTextResponse
 from uvicorn import Config, Server
 from xoscar.utils import get_next_port
@@ -708,6 +712,28 @@ class RESTfulAPI(CancelMixin):
                 logger.exception(
                     "Failed to initialise OpenTelemetry — continuing without OTEL."
                 )
+
+        @self._app.exception_handler(RequestValidationError)
+        async def validation_exception_handler(
+            request: Request, exc: RequestValidationError
+        ):
+            return JSONResponse(
+                status_code=422,
+                content={
+                    "detail": errors._json_safe_errors(jsonable_encoder(exc.errors()))
+                },
+            )
+
+        @self._app.exception_handler(StarletteHTTPException)
+        async def http_exception_handler(request: Request, exc: StarletteHTTPException):
+            headers = getattr(exc, "headers", None)
+            if not is_body_allowed_for_status_code(exc.status_code):
+                return Response(status_code=exc.status_code, headers=headers)
+            return JSONResponse(
+                status_code=exc.status_code,
+                content={"detail": errors._json_safe_errors(exc.detail)},
+                headers=headers,
+            )
 
         @self._app.exception_handler(500)
         async def internal_exception_handler(request: Request, exc: Exception):

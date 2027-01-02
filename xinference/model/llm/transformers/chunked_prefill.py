@@ -1677,20 +1677,10 @@ class ChunkedPrefillEngine:
                 completion_tokens = max(0, len(req.new_tokens) - 1)
             elif req.finish_reason == "stop":
                 completion_tokens = max(0, min(len(req.new_tokens) - 1, visible_count))
-                text = tokenizer.decode(
-                    req.new_tokens[:completion_tokens],
-                    skip_special_tokens=True,
-                    spaces_between_special_tokens=False,
-                    clean_up_tokenization_spaces=True,
-                )
+                text = _decode_visible_tokens(req, tokenizer, completion_tokens)
             else:
                 completion_tokens = min(len(req.new_tokens), visible_count)
-                text = tokenizer.decode(
-                    req.new_tokens[:completion_tokens],
-                    skip_special_tokens=True,
-                    spaces_between_special_tokens=False,
-                    clean_up_tokenization_spaces=True,
-                )
+                text = _decode_visible_tokens(req, tokenizer, completion_tokens)
             req.completion = [
                 _get_completion(
                     text,

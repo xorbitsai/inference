@@ -13,26 +13,32 @@
 # limitations under the License.
 
 
-"""MiniCPM-o 4.5 with vLLM-Omni's engine-resident duplex sessions."""
+"""MiniCPM-o with vLLM-Omni's engine-resident duplex sessions."""
 
 from __future__ import annotations
 
 import asyncio
+import json
 from importlib.resources import files
+from pathlib import Path
 from typing import AsyncIterator
+from uuid import uuid4
 
 from ...utils import allow_trust_remote_code
 from .core import OmniModel, OmniSession
+from .minicpmo55 import MiniCPMO55Weights
 
 
 class VLLMMiniCPMO(OmniModel):
     architecture = "MiniCPMO"
+    family_name = "MiniCPM-o-4.5"
     package = "vllm_omni"
     native_module = "entrypoints/duplex_omni.py"
     vision = True
     unit_ms = 1000
     output_rate = 24000
     capacity = 16
+    _init_options: dict[str, int] = {}
     _presets = {
         1: "minicpmo_4_5.yaml",
         2: "minicpmo_4_5_2device.yaml",
@@ -44,7 +50,10 @@ class VLLMMiniCPMO(OmniModel):
         devices = getattr(self.model_family, "accelerators", None)
         count = len(devices) if devices else self._get_cuda_count()
         if count not in self._presets:
-            raise ValueError("MiniCPM-o on vLLM-Omni requires n_gpu=1, 2 or 3")
+            raise ValueError(
+                f"{self.family_name} on vLLM-Omni requires n_gpu="
+                + ", ".join(map(str, self._presets))
+            )
         preset = files("vllm_omni") / "deploy" / self._presets[count]
         if not preset.is_file():
             raise ValueError(f"Missing vLLM-Omni duplex deployment preset: {preset}")
@@ -86,6 +95,7 @@ class VLLMMiniCPMO(OmniModel):
             deploy_config=self._deploy_config(),
             stage_overrides=self._stage_overrides(),
             trust_remote_code=allow_trust_remote_code(self.model_family),
+            **self._init_options,
         )
         await self.engine.check_health()
         caps = self.engine.duplex_capabilities
@@ -94,7 +104,11 @@ class VLLMMiniCPMO(OmniModel):
             and caps.supports_input_processing_ack
             and caps.supports_barge_in
             and caps.supports_input_append
-            and {"text", "audio", "video"} <= caps.optional_input_modalities
+            and {"audio", "video"} <= caps.optional_input_modalities
+            and (not self.text or "text" in caps.optional_input_modalities)
+            and (
+                not self.client_tools or getattr(caps, "tool_mode", None) == "declared"
+            )
         ):
             raise ValueError("Incompatible vLLM-Omni native duplex deployment")
         slots = self.engine.duplex_session_config.max_sessions
@@ -107,6 +121,65 @@ class VLLMMiniCPMO(OmniModel):
 
     def create_realtime_session(self, config, runtime):
         return VLLMSession(self, config, runtime)
+
+
+class VLLMMiniCPMO55(MiniCPMO55Weights, VLLMMiniCPMO):
+    family_name = "MiniCPM-o-5.5"
+    native_module = "deploy/minicpmo_5_5_audio.yaml"
+    capacity = 8
+    text = False
+    client_tools = True
+    # TP2 Thinker with the Talker on GPU 0 and causal vocoder on GPU 1.
+    _presets = {2: "minicpmo_5_5_audio.yaml"}
+    _init_options = {"stage_init_timeout": 1800, "init_timeout": 1800}
+
+    @staticmethod
+    def _prepare_vision(source: Path, view: Path, index: dict) -> None:
+        # As in SGLang-Omni's image_encoder, use the final projection names
+        # and omit the obsolete second norm and MLP of the window merger.
+        weights = index["weight_map"]
+        unused = {
+            k
+            for k in weights
+            if k.startswith(("vit_merger.mlp.", "vit_merger.layer_norm2."))
+        }
+        renames = {}
+        for old, new in (("mlp.0", "linear_1"), ("mlp.2", "linear_2")):
+            for suffix in ("weight", "bias"):
+                key = f"resampler.mlp.0.{old}.{suffix}"
+                if key in weights:
+                    renames[key] = f"resampler.mlp.0.{new}.{suffix}"
+        if not (renames or unused):
+            return
+        from safetensors import safe_open
+        from safetensors.torch import save_file
+
+        shards = {weights[key] for key in renames.keys() | unused}
+        for key in unused:
+            del weights[key]
+        for old, new in renames.items():
+            if new in weights:
+                raise ValueError("Conflicting MiniCPM-o resampler weights")
+            weights[new] = weights.pop(old)
+
+        # Only materialize the shard containing the vision weights. The hub
+        # snapshot stays read-only and all expert shards stay in place.
+        for name in shards:
+            if Path(name).name != name or not name.endswith(".safetensors"):
+                raise ValueError("Invalid MiniCPM-o vision shard name")
+            with safe_open(str(source / name), framework="pt", device="cpu") as tensors:
+                save_file(
+                    {
+                        renames.get(k, k): tensors.get_tensor(k)
+                        for k in tensors.keys()
+                        if k not in unused
+                    },
+                    str(view / name),
+                    metadata=tensors.metadata(),
+                )
+        (view / "model.safetensors.index.json").write_text(
+            json.dumps(index), encoding="utf-8"
+        )
 
 
 class VLLMSession(OmniSession):
@@ -124,11 +197,14 @@ class VLLMSession(OmniSession):
 
         # clock=input disables text. The default clock with unit receipts
         # admits text while speaking and still provides an audio drain boundary.
+        extra: dict = {"unit_receipts": True}
+        if self.session_tools:
+            extra["realtime_tools"] = self.session_tools
         options = create_duplex_session_config(
             instructions=self.instructions or None,
             modalities=("audio",),
             playback_commit_policy="commit_all_on_done",
-            extra_body={"unit_receipts": True},
+            extra_body=extra,
         )
         self.native = await self.engine.open_session(
             options.to_session_payload(model=self.engine.model)
@@ -136,6 +212,19 @@ class VLLMSession(OmniSession):
 
     async def _insert(self, role: str, text: str) -> None:
         await self._submit_control(self.native.append_text, text)
+
+    async def _answer(self, key: str, name: str, text: str) -> None:
+        # DuplexOmni.create_item expects a new conversation item ID in
+        # addition to the call ID that correlates the result with the request.
+        await self._submit_control(
+            self.native.create_item,
+            {
+                "id": f"item_{uuid4().hex}",
+                "type": "function_call_output",
+                "call_id": key,
+                "output": text,
+            },
+        )
 
     async def _append(self, block: bytes, frames: list[str]) -> None:
         await self.native.append_audio(
@@ -153,6 +242,21 @@ class VLLMSession(OmniSession):
 
     async def _project(self, event: dict) -> None:
         kind = event["type"]
+        # vLLM's arguments.done lacks the function name. The completed item
+        # contains both the name and arguments, including on listening units.
+        if self.session_tools and kind == "response.function_call_arguments.done":
+            return
+        if self.session_tools and kind == "response.output_item.done":
+            item = event["item"]
+            if (
+                item.get("type") == "function_call"
+                and item.get("status") == "completed"
+            ):
+                event = {
+                    **event,
+                    **item,
+                    "type": "response.function_call_arguments.done",
+                }
         if kind == "input_audio_buffer.unit_done":
             self._audio_end_us = event["audio_end_us"]
             event["unit"] = self._audio_end_us // 1_000_000

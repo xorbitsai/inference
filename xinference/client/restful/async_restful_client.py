@@ -1311,7 +1311,10 @@ class AsyncRESTfulAudioModelHandle(AsyncRESTfulModelHandle):
                 f"Failed to transcribe the audio, detail: {await _get_error_string(response)}"
             )
 
-        response_data = await response.json()
+        if response_format in ("text", "srt", "vtt"):
+            response_data = await response.text()
+        else:
+            response_data = await response.json()
         await _release_response(response)
         return response_data
 
@@ -1380,7 +1383,10 @@ class AsyncRESTfulAudioModelHandle(AsyncRESTfulModelHandle):
                 f"Failed to translate the audio, detail: {await _get_error_string(response)}"
             )
 
-        response_data = await response.json()
+        if response_format in ("text", "srt", "vtt"):
+            response_data = await response.text()
+        else:
+            response_data = await response.json()
         await _release_response(response)
         return response_data
 
@@ -2563,7 +2569,7 @@ class AsyncClient:
         """
         await self._ensure_initialized()
         url = self.base_url + _model_instance_path(
-            model_uid, f"/requests/{request_id}/abort"
+            model_uid, f"/requests/{quote(request_id, safe='')}/abort"
         )
         response = await self.session.post(
             url, headers=self._headers, json={"block_duration": block_duration}
@@ -2787,7 +2793,7 @@ class AsyncClient:
 
     async def get_progress(self, request_id: str):
         await self._ensure_initialized()
-        url = f"{self.base_url}/v1/requests/{request_id}/progress"
+        url = f"{self.base_url}/v1/requests/{quote(request_id, safe='')}/progress"
         response = await self.session.get(url, headers=self._headers)
         if response.status != 200:
             raise RuntimeError(

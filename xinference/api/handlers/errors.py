@@ -15,6 +15,7 @@
 """Error translation for inference requests and model preflight checks."""
 
 import logging
+import math
 import re
 from typing import Any, Dict, Optional
 
@@ -24,6 +25,25 @@ from ...core.exceptions import InvalidModelRequestError, RequestQueueFullError
 from ..model_request_logging import InferenceRequestRejected
 
 logger = logging.getLogger("xinference.api.restful_api")
+
+
+def _json_safe_errors(value: Any) -> Any:
+    """Replace NaN and Infinity so a validation error can be sent as JSON.
+
+    Python's JSON decoder accepts ``NaN`` and ``Infinity``, and validation
+    errors repeat the rejected value. Serializing that error failed with
+    "Out of range float values are not JSON compliant", so the client got a
+    500 instead of the 422.
+    """
+    if isinstance(value, float) and not math.isfinite(value):
+        if math.isnan(value):
+            return "NaN"
+        return "Infinity" if value > 0 else "-Infinity"
+    if isinstance(value, dict):
+        return {key: _json_safe_errors(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe_errors(item) for item in value]
+    return value
 
 
 _MULTIMODAL_PREFLIGHT_OPERATIONS = frozenset(

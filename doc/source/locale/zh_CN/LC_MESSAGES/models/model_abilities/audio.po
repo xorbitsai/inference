@@ -1403,3 +1403,7 @@ msgstr ""
 "REST 接口默认返回 ``wav``，也支持 ``flac``、``mp3`` 和 ``pcm``。所有格式均保留 48 kHz 立体声。PCM "
 "使用有符号的 16 位小端采样，左右声道交错排列。设置 ``stream=true`` 后，Producer "
 "在生成歌曲的同时解码音频。请按顺序将各数据块写入同一个文件。"
+
+#: ../../source/models/model_abilities/audio.rst:52
+msgid "The transcription and translation APIs also accept the ``text``, ``srt`` and ``vtt`` response formats, and return plain text or subtitles for them. Subtitles need segment timestamps. If the model doesn't return any, the request fails with HTTP 400."
+msgstr "转录和翻译 API 还支持 ``text``、``srt`` 和 ``vtt`` 响应格式，可返回纯文本或字幕。生成字幕需要分段时间戳。如果模型未返回分段时间戳，请求将失败并返回 HTTP 400。"

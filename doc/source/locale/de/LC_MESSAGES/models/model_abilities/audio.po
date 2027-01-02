@@ -1447,3 +1447,7 @@ msgstr ""
 "Samples beider Kanäle im Little-Endian-Format. Mit ``stream=true`` dekodiert"
 " Producer das Audio bereits während der Generierung. Schreiben Sie die "
 "Blöcke der Reihe nach in eine einzige Datei."
+
+#: ../../source/models/model_abilities/audio.rst:52
+msgid "The transcription and translation APIs also accept the ``text``, ``srt`` and ``vtt`` response formats, and return plain text or subtitles for them. Subtitles need segment timestamps. If the model doesn't return any, the request fails with HTTP 400."
+msgstr "Die Transkriptions- und Übersetzungs-APIs unterstützen auch die Antwortformate ``text``, ``srt`` und ``vtt`` für Klartext oder Untertitel. Untertitel erfordern Zeitstempel für die einzelnen Segmente. Liefert das Modell keine, schlägt die Anfrage mit HTTP 400 fehl."

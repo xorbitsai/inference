@@ -25,6 +25,7 @@ from sse_starlette.sse import EventSourceResponse
 
 from ...constants import XINFERENCE_SSE_PING_ATTEMPTS_SECONDS
 from ...core.exceptions import RequestIdConflictError
+from ...core.replica_capabilities import routing_options
 from ...types import max_tokens_field
 from .. import streaming
 from ..dependencies import APIHost, get_model
@@ -91,7 +92,7 @@ async def create_completion(api: APIHost, request: Request) -> Response:
     admission_response = await _run_inference_admission(request, model_uid)
     if admission_response is not None:
         return admission_response
-    model = await get_model(api, model_uid)
+    model = await get_model(api, model_uid, options=routing_options(kwargs, n=body.n))
     is_vllm_backend = await model.is_vllm_backend()
     model_desc = await (await api._get_supervisor_ref()).describe_model(
         model_uid, selected_replica_uid=model.uid.decode()
@@ -103,9 +104,9 @@ async def create_completion(api: APIHost, request: Request) -> Response:
         model_desc.get("model_engine"),
         is_vllm_backend,
         stream=bool(body.stream),
+        supports_multiple_choices=model_desc.get("supports_multiple_choices"),
     )
-    if not is_vllm_backend:
-        await _reject_unknown_lora(model, kwargs.get("lora_name"))
+    await _reject_unknown_lora(model, kwargs.get("lora_name"))
     model_call_kwargs: Dict[str, Any] = {
         "raw_params": raw_kwargs,
         "request_id": request_id,

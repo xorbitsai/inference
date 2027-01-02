@@ -17,8 +17,14 @@ logger = logging.getLogger(__name__)
 
 
 _XML_FUNCTION = re.compile(r"\s*<function\s*=\s*([a-zA-Z0-9_\-.]+)\s*>")
-_XML_PARAMETER = re.compile(r"\s*<parameter\s*=\s*([a-zA-Z0-9_\-.]+)\s*>")
+# The chat template writes a parameter name exactly as the tool schema spells it,
+# so it can be any text, such as "城市", "max tokens" or "$filter".
+_XML_PARAMETER_TAG = r"<parameter\s*=\s*([^<>\s](?:[^<>\n]*[^<>\s])?)\s*>"
+_XML_PARAMETER = re.compile(r"\s*" + _XML_PARAMETER_TAG)
 _XML_PARAMETER_END = "</parameter>"
+_XML_PARAMETER_BLOCK = re.compile(
+    _XML_PARAMETER_TAG + "(.*?)" + _XML_PARAMETER_END, re.DOTALL
+)
 _JSON_BODY = re.compile(r"\s*\{")
 _JSON_CALL = re.compile(r"<tool_call>\s*\{")
 _JSON_CALL_NAME = re.compile(
@@ -1099,13 +1105,8 @@ class QwenToolParser(ToolParser):
 
         func_name = func_match.group(1)
 
-        param_pattern = re.compile(
-            r"<parameter\s*=\s*([a-zA-Z0-9_\-\.]+)\s*>(.*?)</parameter>",
-            re.DOTALL,
-        )
-
         args = {}
-        for key, value in param_pattern.findall(text):
+        for key, value in _XML_PARAMETER_BLOCK.findall(text):
             args[key] = QwenToolParser._parse_xml_value(func_name, key, value)
 
         return None, func_name, args

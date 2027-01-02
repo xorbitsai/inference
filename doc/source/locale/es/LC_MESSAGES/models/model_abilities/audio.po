@@ -1438,3 +1438,7 @@ msgstr ""
 "bits en orden little-endian. Con ``stream=true``, Producer decodifica el "
 "audio mientras genera la canción. Escriba los fragmentos en orden en un "
 "único archivo."
+
+#: ../../source/models/model_abilities/audio.rst:52
+msgid "The transcription and translation APIs also accept the ``text``, ``srt`` and ``vtt`` response formats, and return plain text or subtitles for them. Subtitles need segment timestamps. If the model doesn't return any, the request fails with HTTP 400."
+msgstr "Las API de transcripción y traducción también aceptan los formatos de respuesta ``text``, ``srt`` y ``vtt`` y devuelven texto sin formato o subtítulos. Los subtítulos requieren marcas de tiempo por segmento. Si el modelo no las devuelve, la solicitud falla con HTTP 400."

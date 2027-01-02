@@ -58,6 +58,13 @@ class GPTOSSPytorchChatModel(PytorchChatModel):
             return False, "GPT-OSS transformer requires chat ability"
         return True
 
+    def prepare_parse_reasoning_content(
+        self, reasoning_content: bool, enable_thinking: bool = True
+    ):
+        # The Harmony parser in chat() splits the channels. It drops text without
+        # channel markers, so no other parser may split the output before it.
+        self.reasoning_parser = None
+
     async def chat(  # type:ignore
         self,
         messages: List[Dict],

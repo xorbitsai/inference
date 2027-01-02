@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Callable, ContextManager, Optional
 from fastapi import HTTPException, Request, Security
 
 from ... import __version__
+from ...benchmark.consistency import CONSISTENCY_RUNNER, load_client
 from ...benchmark.service import (
     BENCHMARK_TIMEOUT_SECONDS,
     BenchmarkConfig,
@@ -87,6 +88,15 @@ def register_routes(api: "RESTfulAPI") -> None:
                 status_code=422,
                 detail="Input and output exceed the model context length",
             )
+        if body.runner == CONSISTENCY_RUNNER:
+            try:
+                load_client()
+            except ImportError as exc:
+                raise HTTPException(
+                    status_code=422,
+                    detail=str(exc),
+                    headers={"X-Xinference-Error-Code": "kvretrace_unavailable"},
+                ) from exc
         instances, hardware = await asyncio.gather(
             supervisor.get_instance_info(model_name=None, model_uid=body.model_uid),
             supervisor.get_cluster_device_info(detailed=True),
@@ -139,6 +149,11 @@ def register_routes(api: "RESTfulAPI") -> None:
             "input_length": "Approximate target calibrated with the model tokenizer; actual lengths from response usage",
             "cache_policy": "Independent prompts per stage; disjoint warmup prompts; server cache is not flushed",
         }
+        if body.runner == CONSISTENCY_RUNNER:
+            snapshot.update(
+                input_length="Fixed public prompts. Input budget reserves 256 tokens.",
+                cache_policy="Two serial controls per prompt and level. Server cache is not flushed.",
+            )
         host = api._host
         if host in ("0.0.0.0", "::", ""):
             host = "127.0.0.1"

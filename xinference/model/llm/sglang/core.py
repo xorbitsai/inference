@@ -44,6 +44,7 @@ from ....cache_isolation import redact_cache_salt, validate_cache_salt
 from ....constants import XINFERENCE_MAX_TOKENS, XINFERENCE_TRUST_REMOTE_CODE
 from ....core.exceptions import InvalidModelRequestError
 from ....core.lifecycle import finish_before_cancelling
+from ....core.replica_capabilities import InferenceFeature
 from ....core.replica_load import BacklogTimer, EngineLoad
 from ....request_priority import SGLANG_PRIORITY_DISABLED, validate_request_priority
 from ....types import (
@@ -60,7 +61,7 @@ from ...utils import check_dependency_available
 from .. import LLMFamilyV2, LLMSpecV1
 from ..core import LLM, chat_context_var, get_model_speculative_tokens_default
 from ..llm_family import MINICPM5_MOE_ARCHITECTURE
-from ..media import materialize_messages_media, media_workspace
+from ..media import materialize_messages_media, media_workspace, upright_images
 from ..muse_logprobs import MuseSGLangStream, prepare_sglang_scores
 from ..prefill import RECOVERY_SECONDS, EnginePressure, PrefillMixin
 from ..qwen4 import QWEN4_MOE_ARCHITECTURE, qwen4_chat_context, qwen4_prompt_ids
@@ -393,6 +394,11 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
     allow_batch = True
     support_draft_model = True
     supports_tool_controls = True
+
+    supports_forced_tool_choice = True
+    sampling_features: frozenset[InferenceFeature] = frozenset(
+        {"logprobs", "text_response_format", "response_format"}
+    )
 
     def supports_chat_priority(self) -> bool:
         return bool(
@@ -2969,7 +2975,7 @@ class SGLANGVisionModel(SGLANGModel):
             await asyncio.to_thread(materialize_messages_media, messages, temp_dir)
             messages = self._transform_messages(messages)
             images, video_inputs = await asyncio.to_thread(
-                process_vision_info, messages
+                lambda: process_vision_info(upright_images(messages))
             )
         if video_inputs:
             raise ValueError("Not support video input now.")

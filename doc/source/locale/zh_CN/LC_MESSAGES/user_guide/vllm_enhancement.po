@@ -554,8 +554,12 @@ msgid "Measure repeated-prefix TTFT against local prefill on the receiving engin
 msgstr "针对重复前缀，将 TTFT 与接收引擎的本地 prefill 比较。对于较短前缀，CPU 复制和网络传输开销可能超过 prefill。所有引擎均可通过缓存 token 用量确认复用。``imported_pages`` 计数器仅记录 vLLM 和 TRT-LLM 接收端已完成的导入；SGLang 和 MLX 接收端应查看缓存 token 用量。响应正确本身不能证明缓存命中。"
 
 #: user_guide/vllm_enhancement.rst
-msgid "Requests must use options supported by every engine in the deployment. TRT-LLM rejects tools, ``response_format``, log probabilities, ``echo`` and ``n>1``. MLX Xavier rejects structured ``response_format``, forced tool choice and thinking budgets. Otherwise, success can depend on which replica receives the request."
-msgstr "请求必须使用部署中所有引擎均支持的选项。TRT-LLM 不支持工具、``response_format``、对数概率、``echo`` 和 ``n>1``。MLX Xavier 不支持结构化 ``response_format``、强制工具选择和思考预算。否则，请求能否成功可能取决于被路由到的副本。"
+msgid "The router uses the capabilities reported by each loaded replica. Automatic tool calls and forced tool choice are checked separately. For prompt token scores, use ``prompt_logprobs`` with a non-negative integer on a compatible vLLM replica. If a compatible replica is temporarily unavailable, retry after HTTP 503."
+msgstr "路由依据各副本加载后上报的能力，分别判断自动工具调用和强制选择工具。需要提示词中各 token 的对数概率时，可在兼容的 vLLM 副本上将 ``prompt_logprobs`` 设为非负整数。兼容副本暂时不可用时，API 返回 HTTP 503，稍后可重试。"
+
+#: user_guide/vllm_enhancement.rst
+msgid "For ordinary replicas with different engines, Xinference filters out incompatible engines before balancing load. For example, ``tools`` excludes TRT-LLM, ``logprobs`` requires vLLM or SGLang, and ``n>1`` requires vLLM. If no engine supports the requested combination, the API returns HTTP 400. Model and engine restrictions still apply. P/D routing is unchanged."
+msgstr "普通副本使用不同引擎时，Xinference 会先排除不兼容的引擎，再分配负载。例如，指定 ``tools`` 会排除 TRT-LLM，``logprobs`` 需要 vLLM 或 SGLang，``n>1`` 需要 vLLM。如果没有引擎支持请求的参数组合，API 会返回 HTTP 400。模型和引擎自身的限制仍然适用。P/D 路由保持不变。"
 
 #: ../user_guide/vllm_enhancement.rst:270
 msgid "Ordinary tensor-parallel TRT-LLM replicas require ``tensorrt-llm>=1.4.0rc3,<1.5``. With LMCache, Xavier reuses the longest leading sequence of pages it can stage in CPU memory with the shards from every TP rank. TRT-LLM recomputes the remaining suffix."

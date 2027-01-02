@@ -45,6 +45,7 @@ from ..streaming_outcome import (
     observe_stream,
     report_client_disconnect,
 )
+from ..transcription import model_response_format, transcription_response
 from .common import _parse_kwargs
 
 logger = logging.getLogger("xinference.api.restful_api")
@@ -253,12 +254,14 @@ async def create_transcriptions(
             audio=await file.read(),
             language=language,
             prompt=prompt,
-            response_format=response_format,
+            response_format=model_response_format(
+                response_format, timestamp_granularities
+            ),
             temperature=temperature,
             timestamp_granularities=timestamp_granularities,
             **parsed_kwargs,
         )
-        return Response(content=transcription, media_type="application/json")
+        return transcription_response(transcription, response_format)
     except (InvalidAudioInputError, InvalidModelRequestError) as e:
         logger.warning("Invalid transcription request for model %s: %s", model_uid, e)
         raise HTTPException(status_code=400, detail=e.client_message) from e
@@ -295,12 +298,14 @@ async def create_translations(
             audio=await file.read(),
             language=language,
             prompt=prompt,
-            response_format=response_format,
+            response_format=model_response_format(
+                response_format, timestamp_granularities
+            ),
             temperature=temperature,
             timestamp_granularities=timestamp_granularities,
             **parsed_kwargs,
         )
-        return Response(content=translation, media_type="application/json")
+        return transcription_response(translation, response_format)
     except (InvalidAudioInputError, InvalidModelRequestError) as e:
         logger.warning("Invalid translation request for model %s: %s", model_uid, e)
         raise HTTPException(status_code=400, detail=e.client_message) from e

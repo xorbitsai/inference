@@ -126,3 +126,27 @@ async def test_async_audio_handle_sends_each_timestamp_granularity(method):
         if options["name"] == "timestamp_granularities[]"
     ]
     assert sent == ["word", "segment"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method", ["transcriptions", "translations"])
+@pytest.mark.parametrize("response_format", ["text", "srt", "vtt"])
+async def test_audio_handles_return_text_formats(method, response_format):
+    handles = []
+    for cls in (RESTfulAudioModelHandle, AsyncRESTfulAudioModelHandle):
+        handle = cls.__new__(cls)
+        handle._model_uid = "whisper"
+        handle._base_url = "http://127.0.0.1:9997"
+        handle.auth_headers = {}
+        handle.session = MagicMock()
+        handles.append(handle)
+    sync_handle, async_handle = handles
+    sync_handle.session.post.return_value = MagicMock(status_code=200, text="Hello")
+    response = MagicMock(status=200)
+    response.text = AsyncMock(return_value="Hello")
+    response.wait_for_close = AsyncMock()
+    async_handle.session.post = AsyncMock(return_value=response)
+
+    kwargs = {"response_format": response_format}
+    assert getattr(sync_handle, method)(b"audio", **kwargs) == "Hello"
+    assert await getattr(async_handle, method)(b"audio", **kwargs) == "Hello"

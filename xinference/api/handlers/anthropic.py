@@ -29,6 +29,7 @@ from starlette.background import BackgroundTask
 
 from ...constants import XINFERENCE_SSE_PING_ATTEMPTS_SECONDS
 from ...core.exceptions import RequestIdConflictError
+from ...core.replica_capabilities import routing_options
 from .. import streaming
 from ..dependencies import APIHost, get_model
 from ..protocols import (
@@ -323,8 +324,12 @@ async def count_anthropic_tokens(api: APIHost, request: Request) -> Response:
             raise NotImplementedError(
                 "Token counting for Token Router virtual models is not available"
             )
-        model = await get_model(api, canonical.requested_model)
         config = canonical.to_openai_body()
+        model = await get_model(
+            api,
+            canonical.requested_model,
+            options=routing_options(config, messages=canonical.messages),
+        )
         config.pop("model", None)
         config.pop("messages", None)
         # Use the identical backend preparation as generation (including effort).
@@ -583,7 +588,11 @@ async def create_message(api: APIHost, request: Request) -> Response:
             await upstream_response.aclose()
 
     try:
-        model = await get_model(api, model_uid)
+        model = await get_model(
+            api,
+            model_uid,
+            options=routing_options(openai_body, messages=canonical.messages),
+        )
         is_vllm_backend = (
             hasattr(model, "is_vllm_backend") and await model.is_vllm_backend()
         )

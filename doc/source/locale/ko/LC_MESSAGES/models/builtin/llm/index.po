@@ -897,3 +897,6 @@ msgid ""
 "Tencent Hy4 is a multimodal mixture-of-experts model with 774B total and 49B"
 " active parameters."
 msgstr "Tencent Hy4는 전체 매개변수 7,740억 개 중 490억 개를 활성화하는 멀티모달 전문가 혼합 모델입니다."
+
+msgid "Native full-duplex audio and visual interaction with optional client-side function calls. Use the realtime WebSocket endpoint."
+msgstr "음성과 영상의 기본 전이중 상호작용 및 선택적 클라이언트 함수 호출을 지원합니다. 실시간 WebSocket 엔드포인트를 사용하세요."

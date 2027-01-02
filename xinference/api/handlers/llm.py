@@ -183,9 +183,11 @@ def _parse_llm_request(schema, raw_body: dict):
     _drop_null_openai_params(raw_body)
     # Resolve/validate the raw salt after authorization, allowing provider overrides.
     try:
-        return schema.parse_obj(
-            {key: value for key, value in raw_body.items() if key != "cache_salt"}
-        )
+        params = {key: value for key, value in raw_body.items() if key != "cache_salt"}
+        extra = params.get("extra_body")
+        if isinstance(extra, dict) and "prompt_logprobs" in extra:
+            params.setdefault("prompt_logprobs", extra["prompt_logprobs"])
+        return schema.parse_obj(params)
     except ValidationError as exc:
         errors = exc.errors()
         raise InferenceRequestRejected(
@@ -268,6 +270,7 @@ def _apply_multiple_choice_count(
     is_vllm_backend: bool,
     stream: bool = False,
     tools: bool = False,
+    supports_multiple_choices: Optional[bool] = None,
 ) -> None:
     if n is None or n == 1:
         return
@@ -281,7 +284,17 @@ def _apply_multiple_choice_count(
         raise InferenceRequestRejected(
             400, "n > 1 is not supported with tools", reason="invalid_n"
         )
-    if not (is_vllm_backend or model_engine in {"llama.cpp", "llama_cpp"}):
+    if is_vllm_backend and kwargs.get("temperature") == 0:
+        raise InferenceRequestRejected(
+            400, "vLLM requires temperature > 0 for n > 1", reason="invalid_n"
+        )
+    if supports_multiple_choices is None:
+        # Homogeneous deployments and retained Supervisors have no snapshot.
+        supports_multiple_choices = is_vllm_backend or model_engine in {
+            "llama.cpp",
+            "llama_cpp",
+        }
+    if not supports_multiple_choices:
         raise InferenceRequestRejected(
             400,
             "n > 1 is not supported by this model backend",
@@ -293,7 +306,7 @@ def _apply_multiple_choice_count(
 def extract_guided_params(raw_body: dict) -> dict:
     kwargs = {}
     raw_extra_body: dict = raw_body.get("extra_body")  # type: ignore
-    if raw_body.get("guided_json"):
+    if raw_body.get("guided_json") is not None:
         kwargs["guided_json"] = raw_body.get("guided_json")
     if raw_body.get("guided_regex") is not None:
         kwargs["guided_regex"] = raw_body.get("guided_regex")
@@ -313,7 +326,7 @@ def extract_guided_params(raw_body: dict) -> dict:
             400, "extra_body must be an object", reason="extra_body"
         )
     if raw_extra_body is not None:
-        if raw_extra_body.get("guided_json"):
+        if raw_extra_body.get("guided_json") is not None:
             kwargs["guided_json"] = raw_extra_body.get("guided_json")
         if raw_extra_body.get("guided_regex") is not None:
             kwargs["guided_regex"] = raw_extra_body.get("guided_regex")

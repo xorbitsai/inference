@@ -109,7 +109,8 @@ async def test_backend_capability_error_is_reported_before_generation(
         async def chat(self, *args, **kwargs):
             pytest.fail("An unsupported request must not start generation")
 
-    async def require_model(*args):
+    async def require_model(*args, required_features):
+        assert required_features == ("forced_tool_choice",)
         return Model()
 
     monkeypatch.setattr(restful_api_module, "require_model", require_model)

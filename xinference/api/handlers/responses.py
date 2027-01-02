@@ -28,6 +28,7 @@ from starlette.background import BackgroundTask
 
 from ...constants import XINFERENCE_SSE_PING_ATTEMPTS_SECONDS
 from ...core.exceptions import ModelNotReadyError, RequestIdConflictError
+from ...core.replica_capabilities import routing_options
 from .. import streaming
 from ..dependencies import APIHost, get_model
 from ..model_request_logging import (
@@ -200,7 +201,11 @@ async def create_response(api: APIHost, request: Request) -> Response:
         )
 
     try:
-        model = await get_model(api, model_uid)
+        model = await get_model(
+            api,
+            model_uid,
+            options=routing_options(req.chat_body, messages=req.chat_body["messages"]),
+        )
     except HTTPException as exc:
         mark_inference_rejection(request, getattr(exc, "reason", "untagged"))
         return api._responses_error(
