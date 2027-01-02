@@ -107,7 +107,7 @@ def test_verbose_for_funasr(setup):
         assert len(completion.words) > 0
 
 
-def _new_funasr_model(generate_result=None):
+def _new_funasr_model(generate_result=None, model_name="paraformer-zh"):
     from types import SimpleNamespace
 
     from ..funasr import FunASRModel
@@ -115,7 +115,9 @@ def _new_funasr_model(generate_result=None):
     model = FunASRModel(
         model_uid="funasr-test",
         model_path="unused",
-        model_spec=SimpleNamespace(default_transcription_config={}),
+        model_spec=SimpleNamespace(
+            model_name=model_name, default_transcription_config={}
+        ),
     )
     model._model = SimpleNamespace(generate=lambda **_: generate_result)
     return model
@@ -350,6 +352,31 @@ def test_funasr_verbose_json_reports_audio_duration(monkeypatch, result):
     )
 
     assert response["duration"] == 4
+
+
+@pytest.mark.parametrize(
+    "model_name, language, expected",
+    [
+        # Fun-ASR-Nano puts the language into its prompt.
+        ("Fun-ASR-Nano-2512", None, None),
+        ("Fun-ASR-Nano-2512", "auto", None),
+        ("Fun-ASR-Nano-2512", "zh", "中文"),
+        ("Fun-ASR-MLT-Nano-2512", "en", "English"),
+        ("Fun-ASR-MLT-Nano-2512", "韩文", "韩文"),
+        # The others know the codes.
+        ("SenseVoiceSmall", None, "auto"),
+        ("SenseVoiceSmall", "zh", "zh"),
+    ],
+)
+def test_funasr_passes_the_language(monkeypatch, model_name, language, expected):
+    _install_fake_funasr(monkeypatch)
+    calls = []
+    model = _new_funasr_model(model_name=model_name)
+    model._model.generate = lambda **kwargs: calls.append(kwargs) or [{"text": "hi"}]
+
+    assert model.transcriptions(b"audio", language=language) == {"text": "hi"}
+
+    assert calls[0]["language"] == expected
 
 
 def test_funasr_rejects_invalid_result(monkeypatch):

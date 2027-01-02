@@ -26,6 +26,25 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+NANO_MODELS = ("Fun-ASR-Nano-2512", "Fun-ASR-MLT-Nano-2512")
+
+
+def nano_language(language: Optional[str]) -> Optional[str]:
+    """Get the language as Fun-ASR-Nano expects it.
+
+    The model puts it into its prompt as it is, so it needs the name of the
+    language, or None to detect it.
+    """
+    if language is None:
+        return None
+    return {
+        "auto": None,
+        "zh": "中文",
+        "zh-CN": "中文",
+        "en": "English",
+        "ja": "日本語",
+    }.get(language, language)
+
 
 class FunASRModel:
     def __init__(
@@ -160,10 +179,7 @@ class FunASRModel:
         )
         kwargs.update(self._kwargs)
         if self._realtime_enabled:
-            if self._model_spec.model_name not in (
-                "Fun-ASR-Nano-2512",
-                "Fun-ASR-MLT-Nano-2512",
-            ):
+            if self._model_spec.model_name not in NANO_MODELS:
                 raise ValueError(
                     "Realtime FunASR requires Fun-ASR-Nano or Fun-ASR-MLT-Nano"
                 )
@@ -233,7 +249,10 @@ class FunASRModel:
                 "Prompt for funasr transcriptions will be ignored: %s", prompt
             )
 
-        language = "auto" if language is None else language
+        if self._model_spec.model_name in NANO_MODELS:
+            language = nano_language(language)
+        elif language is None:
+            language = "auto"
 
         with tempfile.NamedTemporaryFile(buffering=0) as f:
             f.write(audio)
