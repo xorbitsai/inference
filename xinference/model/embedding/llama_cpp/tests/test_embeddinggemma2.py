@@ -312,7 +312,7 @@ def test_other_gguf_models_keep_generic_adapter(fake_xllamacpp):
     assert XllamaCppEmbeddingGemma2Model.match_json(family, spec, "Q8_0") is False
     assert XllamaCppEmbeddingModel.match_json(family, spec, "Q8_0") is True
     params = SimpleNamespace()
-    XllamaCppEmbeddingModel.__new__(XllamaCppEmbeddingModel)._configure_params(params)
+    XllamaCppEmbeddingModel("mock", "/unused", family)._configure_params(params)
     # With no GGUF pooling declaration to read, the generic adapter keeps LAST.
     assert params.pooling_type == 3
     assert params.n_parallel >= 1

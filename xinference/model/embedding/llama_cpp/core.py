@@ -25,7 +25,11 @@ from packaging import version
 from ....core.replica_load import EngineLoad
 from ....types import Embedding
 from ....utils import dependency_import_guard
-from ..._llamacpp import configure_gpu_layers, context_length_error
+from ..._llamacpp import (
+    configure_gpu_layers,
+    configure_whole_input_batch,
+    context_length_error,
+)
 from ...batch import BatchMixin
 from ...llama_cpp_load import LlamaCppSchedulerLoad
 from ...utils import check_dependency_available
@@ -39,17 +43,18 @@ from ..core import (
 logger = logging.getLogger(__name__)
 
 
-def _gguf_declares_pooling(model_path: Optional[str]) -> bool:
+def _gguf_pooling_type(model_path: Optional[str]) -> Optional[int]:
+    """The pooling a GGUF declares, None if it declares none."""
     if not model_path:
-        return False
+        return None
     from ...llm.gguf_model_metadata import read_gguf_config
 
     try:
         with open(model_path, "rb") as stream:
             config, _, _ = read_gguf_config(stream, limit=64 * 1024**2)
     except (OSError, ValueError):
-        return False
-    return "pooling_type" in config
+        return None
+    return config.get("pooling_type")
 
 
 class _Done:
@@ -133,8 +138,14 @@ class XllamaCppEmbeddingModel(EmbeddingModel, BatchMixin):
         # llama.cpp applies the pooling a GGUF declares (e.g. CLS for bge-m3).
         # GGUFs that declare none (e.g. the pinned Qwen3-Embedding files) would
         # get no pooling at all, so keep last-token pooling for those.
-        if not _gguf_declares_pooling(model_path):
-            params.pooling_type = llama_pooling_type.LLAMA_POOLING_TYPE_LAST
+        last = llama_pooling_type.LLAMA_POOLING_TYPE_LAST
+        pooling_type = _gguf_pooling_type(model_path)
+        if pooling_type is None:
+            params.pooling_type = pooling_type = last
+        if self._llamacpp_model_config.get("pooling_type", pooling_type) != last:
+            configure_whole_input_batch(
+                params, self._llamacpp_model_config, self.model_family.max_tokens
+            )
 
     def load(self):
         # add truncate_dim args hint

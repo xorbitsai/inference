@@ -15,6 +15,7 @@
 # CI: linux
 
 import shutil
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -48,6 +49,43 @@ class _FakeLlamaCppServer:
 
     def handle_rerank(self, data):
         return self.response
+
+
+@pytest.mark.parametrize(
+    "max_tokens,config,n_batch,n_ubatch",
+    [
+        (8192, {}, 8192, 8192),
+        # Never less than the 512 of llama.cpp.
+        (256, {}, 512, 512),
+        # The batch of a model with a very long context is limited.
+        (32768, {}, 8192, 8192),
+        (None, {}, 8192, 8192),
+        (8192, {"n_ctx": 1024}, 1024, 1024),
+        # Launch options win, and the one that is not given follows.
+        (8192, {"n_ubatch": 4096}, 4096, 4096),
+        (8192, {"n_batch": 16384}, 16384, 16384),
+        (8192, {"n_batch": 4096, "n_ubatch": 1024}, 4096, 1024),
+    ],
+)
+def test_load_makes_room_for_whole_documents(
+    monkeypatch, max_tokens, config, n_batch, n_ubatch
+):
+    xllamacpp = pytest.importorskip("xllamacpp")
+    server = MagicMock()
+    monkeypatch.setattr(xllamacpp, "Server", server)
+    model = XllamaCppRerankModel(
+        "mock",
+        "/unused",
+        TEST_MODEL_SPEC.copy(update={"type": "normal", "max_tokens": max_tokens}),
+        quantization="Q4_K_M",
+        n_gpu_layers=0,
+        **config,
+    )
+    model.load()
+    model._executor.shutdown()
+
+    params = server.call_args.args[0]
+    assert (params.n_batch, params.n_ubatch) == (n_batch, n_ubatch)
 
 
 @pytest.mark.parametrize("return_documents", [False, True])
