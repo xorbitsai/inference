@@ -165,7 +165,7 @@ class FlagEmbeddingModel(EmbeddingModel, BatchMixin):
         with _transformers_dtype_compat():
             self._model = BGEM3FlagModel(
                 self._model_path,
-                device=self._device,
+                devices=self._device,
                 trust_remote_code=allow_trust_remote_code(self.model_family),
                 return_sparse=self._return_sparse,
                 # BGEM3FlagModel.encode() truncates at passage_max_length,

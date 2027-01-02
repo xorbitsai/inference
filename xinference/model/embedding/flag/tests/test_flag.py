@@ -261,7 +261,7 @@ def test_flag_rejects_unsupported_request_dimensions(monkeypatch, tmp_path, dime
     "torch_dtype,expected",
     [(None, {}), ("float16", {"use_fp16": True}), ("float32", {"use_fp16": False})],
 )
-def test_flag_load_passes_requested_precision(
+def test_flag_load_passes_requested_precision_and_device(
     monkeypatch, tmp_path, torch_dtype, expected
 ):
     import sys
@@ -289,3 +289,5 @@ def test_flag_load_passes_requested_precision(
     assert len(calls) == 1
     precision = {k: v for k, v in calls[0].items() if k == "use_fp16"}
     assert precision == expected
+    # The constructor ignores options it does not know, such as "device".
+    assert calls[0]["devices"] == "cpu"
