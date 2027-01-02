@@ -17,9 +17,9 @@ import tempfile
 from typing import TYPE_CHECKING, List, Optional, Union
 
 from ...core.exceptions import InvalidModelRequestError
-from ...utils import dependency_import_guard, make_hashable
+from ...utils import dependency_import_guard
 from ..utils import is_flash_attn_available, resolve_media_seed
-from .batch import AudioRequestBatcher
+from .batch import AudioRequestBatcher, typed_batch_key
 
 if TYPE_CHECKING:
     from .core import AudioModelFamilyV2
@@ -143,7 +143,7 @@ class Qwen3TTSModel:
         # by executing these requests individually on the same batch worker.
         if request["seed"] is not None:
             return object()
-        return make_hashable(
+        return typed_batch_key(
             (
                 request["method"],
                 request["prompt_speech"],

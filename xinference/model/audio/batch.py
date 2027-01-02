@@ -21,6 +21,30 @@ from xoscar import extensible
 from ..batch import BatchMixin
 
 
+def typed_batch_key(obj: Any) -> Hashable:
+    """Build a hashable batch key that preserves exact types recursively.
+
+    Plain ``make_hashable`` preserves Python's cross-type equality (such as
+    ``1 == True == 1.0`` and ``[1, 2]`` matching ``(1, 2)``), which can merge
+    incompatible requests into one native batch. Tag every container and scalar
+    with its exact type so equal-valued options of different types stay apart.
+    """
+    obj_type = type(obj)
+    if isinstance(obj, (tuple, list)):
+        return (obj_type, tuple(typed_batch_key(item) for item in obj))
+    if isinstance(obj, dict):
+        return (
+            obj_type,
+            frozenset(
+                (typed_batch_key(key), typed_batch_key(value))
+                for key, value in obj.items()
+            ),
+        )
+    if isinstance(obj, (set, frozenset)):
+        return (obj_type, frozenset(typed_batch_key(item) for item in obj))
+    return (obj_type, obj)
+
+
 class AudioRequestBatcher(BatchMixin):
     """Collect requests while running one native audio batch at a time."""
 
