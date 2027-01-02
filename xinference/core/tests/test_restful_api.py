@@ -1362,6 +1362,7 @@ def _build_mock_chat_api(monkeypatch, desc):
         }
     )
     mock_supervisor.get_model = AsyncMock(return_value=model)
+    mock_supervisor.get_chat_model = AsyncMock(return_value=(model, False))
     from ...model.llm import BUILTIN_LLM_FAMILIES
 
     desc = dict(desc)
@@ -1452,6 +1453,7 @@ def _build_mock_completion_api(monkeypatch, desc, is_vllm):
     model.is_vllm_backend = AsyncMock(return_value=is_vllm)
     model.is_transformers_batching_enabled = AsyncMock(return_value=False)
     supervisor.get_model = AsyncMock(return_value=model)
+    supervisor.get_chat_model = AsyncMock(return_value=(model, False))
     supervisor.describe_model = AsyncMock(return_value=desc)
     return api, model
 
@@ -1767,6 +1769,7 @@ async def test_chat_completion_preflights_multimodal_limit(monkeypatch):
     model = AsyncMock()
     model.uid = b"test-rep0"
     mock_supervisor.get_model = AsyncMock(return_value=model)
+    mock_supervisor.get_chat_model = AsyncMock(return_value=(model, False))
     mock_supervisor.describe_model = AsyncMock(
         return_value={"model_family": "qwen3.8", "limit_mm_per_prompt": {"image": 1}}
     )

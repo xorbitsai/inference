@@ -464,6 +464,27 @@ def _chat_template_kwargs(raw: Dict[str, Any]) -> Dict[str, Any]:
     return kwargs
 
 
+_RESPONSES_PARAM_NAMES = {"max_tokens": "max_output_tokens"}
+
+
+def _validate_chat_body(body: Dict[str, Any]) -> None:
+    """Check the converted sampling parameters the way /v1/chat/completions does."""
+    from ..._compat import ValidationError
+    from ...types import CreateChatCompletion
+
+    try:
+        parsed = CreateChatCompletion.parse_obj(body)
+        for key in ("max_tokens", "temperature", "top_p"):
+            if key in body:
+                body[key] = getattr(parsed, key)
+    except ValidationError as exc:
+        error = exc.errors()[0]
+        name = str(error["loc"][0]) if error["loc"] else ""
+        param = _RESPONSES_PARAM_NAMES.get(name, name) or None
+        message = f"{param}: {error['msg']}" if param else error["msg"]
+        raise ResponsesProtocolError(message, param=param) from exc
+
+
 def parse_responses_request(raw: Any) -> ResponsesRequest:
     if not isinstance(raw, dict):
         raise ResponsesProtocolError("Request body must be a JSON object")
@@ -519,6 +540,8 @@ def parse_responses_request(raw: Any) -> ResponsesRequest:
         body["chat_template_kwargs"] = template_kwargs
     if stream:
         body["stream_options"] = {"include_usage": True}
+
+    _validate_chat_body(body)
 
     echo = {key: raw[key] for key in _ECHO_FIELDS if key in raw}
     return ResponsesRequest(

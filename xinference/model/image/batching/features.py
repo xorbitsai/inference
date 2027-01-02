@@ -72,6 +72,11 @@ VAE_UPCAST_PIPELINES = frozenset(
     }
 )
 
+# ChatGLM, the Kolors text encoder, returns ``[sequence, batch, hidden]``.
+# Merged encoder calls are split by their first dimension, so the calls of
+# these pipelines stay separate.
+SEQUENCE_FIRST_TEXT_ENCODER_PIPELINES = frozenset({"KolorsPipeline"})
+
 # Pipelines whose default ``use_resolution_binning=True`` remaps the requested
 # size before creating latents.  Admission charges the requested size, so the
 # effective denoising resolution can be several times larger than the budget;

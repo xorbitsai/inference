@@ -1432,3 +1432,7 @@ msgstr ""
 "intercala as amostras dos dois canais em 16 bits com sinal na ordem little-"
 "endian. Com ``stream=true``, o Producer decodifica o áudio enquanto gera a "
 "música. Grave os blocos em ordem em um único arquivo."
+
+#: ../../source/models/model_abilities/audio.rst:52
+msgid "The transcription and translation APIs also accept the ``text``, ``srt`` and ``vtt`` response formats, and return plain text or subtitles for them. Subtitles need segment timestamps. If the model doesn't return any, the request fails with HTTP 400."
+msgstr "As APIs de transcrição e tradução também aceitam os formatos de resposta ``text``, ``srt`` e ``vtt`` e retornam texto simples ou legendas. As legendas exigem marcações de tempo por segmento. Se o modelo não as retornar, a solicitação falhará com HTTP 400."

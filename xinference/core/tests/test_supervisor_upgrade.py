@@ -194,6 +194,35 @@ def supervisor_snapshot(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_replica_capabilities_survive_replay_and_handoff(supervisor_snapshot):
+    from ..worker import ModelStatus, WorkerActor
+
+    source, worker = supervisor_snapshot
+    owner = WorkerActor.__new__(WorkerActor)
+    owner._model_uid_to_model_spec = {"model-rep0": {}, "model-rep1": {}}
+    owner._model_uid_to_launch_args = {
+        uid: {"model_engine": engine, "_xavier_cache_config": {"shared_prefix": True}}
+        for uid, engine in zip(owner._model_uid_to_model_spec, ("TRT-LLM", "vLLM"))
+    }
+    expected = {0: frozenset(), 1: frozenset({"tools", "n"})}
+    owner._model_uid_to_model_status = {
+        uid: ModelStatus(inference_capabilities=expected[i])
+        for i, uid in enumerate(owner._model_uid_to_model_spec)
+    }
+    worker.list_models.return_value = owner._model_uid_to_model_spec
+    source._rebuild_worker_replica_state(worker, owner._get_running_replica_states())
+    assert source._model_uid_to_replica_info["model"].replica_capabilities == expected
+    target = SupervisorActor(service_address="public:9999", standby=True)
+    try:
+        await target.restore_supervisor(source.get_supervisor_snapshot())
+        assert (
+            target._model_uid_to_replica_info["model"].replica_capabilities == expected
+        )
+    finally:
+        await target.__pre_destroy__()
+
+
+@pytest.mark.asyncio
 async def test_relaunch_waits_for_replica_drain_between_ticks(supervisor_snapshot):
     source, _ = supervisor_snapshot
     state = source._upgrade_state
@@ -641,6 +670,13 @@ async def test_prefill_routing_survives_worker_replay_and_handoff(
         uid: {"model_engine": engine, "prefill_admission": policy}
         for uid in owner._model_uid_to_model_spec
     }
+    from ..worker import ModelStatus
+
+    expected = {0: frozenset(), 1: frozenset({"tools", "n"})}
+    owner._model_uid_to_model_status = {
+        uid: ModelStatus(inference_capabilities=expected[i])
+        for i, uid in enumerate(owner._model_uid_to_model_spec)
+    }
     worker.list_models.return_value = owner._model_uid_to_model_spec
     states = owner._get_running_replica_states()
     source._rebuild_worker_replica_state(worker, states)
@@ -984,3 +1020,52 @@ async def test_router_age_is_preserved_until_target_selection(
         assert target._token_router_registry.get(key)[
             "heartbeat_age_seconds"
         ] == pytest.approx(age)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("legacy_actor", [False, True])
+async def test_legacy_snapshot_rebuilds_mixed_routes_before_switch(
+    supervisor_snapshot, legacy_actor
+):
+    source, worker = supervisor_snapshot
+    worker.list_models.return_value = {
+        "model-rep0": {"model_engine": "TRT-LLM", "supports_chat_tools": True},
+        "model-rep1": {"model_engine": "vLLM", "supports_chat_tools": True},
+    }
+    models = {}
+    for i, uid in enumerate(worker.list_models.return_value):
+        actor = SimpleNamespace(
+            uid=uid.encode(),
+            supports_chat_priority=AsyncMock(return_value=False),
+            get_reasoning_capabilities=AsyncMock(return_value=b"{}"),
+        )
+        if not legacy_actor:
+            actor.get_inference_capabilities = AsyncMock(
+                return_value={"tools"} if i else set()
+            )
+        models[uid] = actor
+    worker.get_model.side_effect = lambda model_uid: models[model_uid]
+    source._rebuild_worker_replica_state(
+        worker, [{"replica_model_uid": uid} for uid in models]
+    )
+    snapshot = source.get_supervisor_snapshot()
+    snapshot.pop("replica_capabilities")
+    target = SupervisorActor(service_address="public:9999", standby=True)
+    try:
+        await target.restore_supervisor(snapshot)
+        worker.get_model.reset_mock()
+        for _ in range(3):
+            assert (
+                await target.get_model("model", required_features=("tools",))
+                is models["model-rep1"]
+            )
+        assert worker.get_model.await_count == 3
+        if legacy_actor:
+            assert (
+                "prompt_logprobs"
+                not in target._model_uid_to_replica_info["model"].replica_capabilities[
+                    1
+                ]
+            )
+    finally:
+        await target.__pre_destroy__()

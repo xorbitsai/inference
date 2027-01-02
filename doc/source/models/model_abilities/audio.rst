@@ -49,6 +49,10 @@ Invalid and silent audio
 * MegaTTS3 voice cloning requires decodable reference audio with samples and
   detectable sound. Empty, undecodable, or effectively silent ``prompt_speech``
   input, and empty ``prompt_latent`` input, return HTTP 400 before inference.
+* The transcription and translation APIs also accept the ``text``, ``srt`` and
+  ``vtt`` response formats, and return plain text or subtitles for them.
+  Subtitles need segment timestamps. If the model doesn't return any, the
+  request fails with HTTP 400.
 * Whisper on Transformers and MLX accepts ``json`` and ``verbose_json``.
   For ``verbose_json``, omit ``timestamp_granularities[]`` for segment timestamps
   or send it once with ``segment`` or ``word``. Unsupported formats and invalid

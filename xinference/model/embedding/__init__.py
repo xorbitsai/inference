@@ -93,7 +93,7 @@ def generate_engine_config_by_model_name(
     if target_engines is None:
         target_engines = EMBEDDING_ENGINES
     engines = target_engines.get(model_name, {})  # structure for engine query
-    for spec in [x for x in model_family.model_specs if x.model_hub == "huggingface"]:
+    for spec in model_family.model_specs:
         model_format = spec.model_format
         quantization = spec.quantization
         for engine in SUPPORTED_ENGINES:

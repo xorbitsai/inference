@@ -55,6 +55,10 @@ VLLM_SUPPORTED_IMAGE_MODELS = (
     "sd3.5-medium",
 )
 
+# vLLM-Omni runs these pipelines with guidance_scale=1.0 when a request does not
+# set it. Use the defaults of their diffusers pipelines instead.
+VLLM_DEFAULT_GUIDANCE_SCALES = {"FLUX.1-dev": 3.5, "sd3.5-medium": 7.0}
+
 # Only MiniMax-H3-Image also implements editing in this adapter.
 VLLM_SUPPORTED_ABILITIES = ("text2image",)
 
@@ -654,6 +658,9 @@ class VLLMDiffusionModel:
             self._model_spec.default_generate_config or {}  # type: ignore
         ).copy()
         generate_config.update({k: v for k, v in kwargs.items() if v is not None})
+        guidance_scale = VLLM_DEFAULT_GUIDANCE_SCALES.get(self._model_spec.model_name)
+        if guidance_scale is not None:
+            generate_config.setdefault("guidance_scale", guidance_scale)
         if self._model_spec.model_name == MINIMAX_H3_IMAGE_NAME:
             seeds = prepare_native_sampling(
                 prompt, n, width, height, response_format, generate_config

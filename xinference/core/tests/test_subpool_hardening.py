@@ -662,3 +662,28 @@ def test_model_subpool_only_imports_selected_audio_engine(tmp_path):
         timeout=60,
     )
     assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize(
+    "subpool_address, store_address",
+    [("127.0.0.1:4321", "127.0.0.1"), ("[fd00::1]:4321", "fd00::1")],
+)
+async def test_launch_rank0_model_store_address(
+    monkeypatch, subpool_address, store_address
+):
+    import xinference.core.worker as w
+    from xinference.core.worker import WorkerActor
+
+    worker = _WorkerStub()
+    worker._append_sub_pool_protected = AsyncMock(return_value=subpool_address)
+    worker._ensure_subpool_monitor = AsyncMock()
+    worker._model_uid_launching_guard = {}
+    worker._model_uid_to_model = {}
+    worker._model_uid_to_addr = {}
+    create_actor = AsyncMock()
+    monkeypatch.setattr(w.xo, "create_actor", create_actor)
+    config = {}
+    address, _ = await WorkerActor.launch_rank0_model(worker, "model-rank0", config)
+    assert address == subpool_address
+    assert config["rank_address"] == subpool_address
+    assert config["store_address"] == store_address

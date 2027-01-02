@@ -1364,6 +1364,9 @@ class RESTfulAudioModelHandle(RESTfulModelHandle):
                 f"Failed to transcribe the audio, detail: {_get_error_string(response)}"
             )
 
+        if response_format in ("text", "srt", "vtt"):
+            return response.text
+
         response_data = response.json()
         return response_data
 
@@ -1426,6 +1429,9 @@ class RESTfulAudioModelHandle(RESTfulModelHandle):
             raise RuntimeError(
                 f"Failed to translate the audio, detail: {_get_error_string(response)}"
             )
+
+        if response_format in ("text", "srt", "vtt"):
+            return response.text
 
         response_data = response.json()
         return response_data
@@ -2471,7 +2477,7 @@ class Client:
             Return empty dict.
         """
         url = self.base_url + _model_instance_path(
-            model_uid, f"/requests/{request_id}/abort"
+            model_uid, f"/requests/{quote(request_id, safe='')}/abort"
         )
         response = self.session.post(
             url, headers=self._headers, json={"block_duration": block_duration}
@@ -2657,7 +2663,7 @@ class Client:
         return response_json
 
     def get_progress(self, request_id: str):
-        url = f"{self.base_url}/v1/requests/{request_id}/progress"
+        url = f"{self.base_url}/v1/requests/{quote(request_id, safe='')}/progress"
         response = self.session.get(url, headers=self._headers)
         if response.status_code != 200:
             raise RuntimeError(

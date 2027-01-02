@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Activity, Download, RefreshCw, Square, Trash2 } from 'lucide-react';
 import PageContainer from '@/components/ui/page-container';
 import { Button } from '@/components/ui/button';
@@ -57,6 +57,7 @@ interface Model {
   model_ability?: string[];
 }
 const active = (job: Job) => ['queued', 'running'].includes(job.state);
+const isConsistencyCheck = (job: Job) => job.runner.name === 'kvretrace';
 const format = (value: number | null | undefined) =>
   value === null || value === undefined ? '—' : value.toFixed(2);
 const cell = 'px-3 py-2 text-left whitespace-nowrap';
@@ -81,6 +82,7 @@ export default function Benchmarks() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [runnerLog, setRunnerLog] = useState('');
+  const logRequest = useRef(0);
 
   const refresh = useCallback(async () => {
     const data = await request.get<Job[]>('/v1/benchmarks');
@@ -119,13 +121,14 @@ export default function Benchmarks() {
   }, [allowed]);
 
   useEffect(() => {
+    logRequest.current++;
     setRunnerLog('');
   }, [detailId]);
 
   if (!allowed) return <p>{t('common.accessDenied')}</p>;
 
   const detail = jobs.find((job) => job.id === detailId);
-  const compared = jobs.filter((job) => selected.includes(job.id));
+  const compared = jobs.filter((job) => !isConsistencyCheck(job) && selected.includes(job.id));
   const create = async (event: React.FormEvent) => {
     event.preventDefault();
     const points = concurrency.split(',').map((value) => Number(value.trim()));
@@ -390,6 +393,7 @@ export default function Benchmarks() {
                         <input
                           type="checkbox"
                           aria-label={`${t('benchmarks.compare')} ${job.name}`}
+                          disabled={isConsistencyCheck(job)}
                           checked={selected.includes(job.id)}
                           onChange={(event) =>
                             setSelected((ids) =>
@@ -407,6 +411,7 @@ export default function Benchmarks() {
                           onClick={() => setDetailId(job.id)}
                         >
                           {job.name}
+                          {isConsistencyCheck(job) && ` · ${job.runner.name}`}
                         </button>
                       </td>
                       <td className={cell}>{job.config.model_uid}</td>
@@ -489,7 +494,7 @@ export default function Benchmarks() {
                 {detail.error}
               </p>
             )}
-            {detail.results.length > 0 && (
+            {!isConsistencyCheck(detail) && detail.results.length > 0 && (
               <>
                 <BenchmarkCharts runs={[detail]} />
                 {results([detail])}
@@ -511,10 +516,11 @@ export default function Benchmarks() {
             <Button
               variant="outline"
               onClick={async () => {
+                const requestId = ++logRequest.current;
                 const data = await request.get<{ logs: string }>(
                   `/v1/benchmarks/${detail.id}/logs`
                 );
-                setRunnerLog(data.logs);
+                if (requestId === logRequest.current) setRunnerLog(data.logs);
               }}
             >
               {t('benchmarks.logs')}

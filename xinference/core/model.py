@@ -3363,6 +3363,10 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         except Exception as exc:
             return self._safe_model_operation_error(exc, "token_count")
 
+    def get_inference_capabilities(self) -> frozenset[str]:
+        self._require_ready()
+        return frozenset(self._model.get_inference_capabilities())
+
     @log_async(logger=logger)
     async def get_reasoning_capabilities(self):
         self._require_ready()

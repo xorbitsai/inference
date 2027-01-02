@@ -50,7 +50,7 @@ def register_builtin_model():
 
 
 def register_custom_model():
-    from ..custom import migrate_from_v1_to_v2
+    from ..custom import add_model_specs, migrate_from_v1_to_v2
 
     # migrate from v1 to v2 first
     migrate_from_v1_to_v2("rerank", CustomRerankModelFamilyV2)
@@ -63,8 +63,11 @@ def register_custom_model():
                 with codecs.open(
                     os.path.join(user_defined_rerank_dir, f), encoding="utf-8"
                 ) as fd:
+                    model_json = json.load(fd)
+                    # 1.8 saved rerank models in v2 without model_specs
+                    add_model_specs(model_json)
                     user_defined_rerank_spec = CustomRerankModelFamilyV2.parse_obj(
-                        json.load(fd)
+                        model_json
                     )
                     register_rerank(user_defined_rerank_spec, persist=False)
                     RERANK_MODEL_DESCRIPTIONS.update(
@@ -92,7 +95,7 @@ def generate_engine_config_by_model_name(
     if target_engines is None:
         target_engines = RERANK_ENGINES
     engines = target_engines.get(model_name, {})  # structure for engine query
-    for spec in [x for x in model_family.model_specs if x.model_hub == "huggingface"]:
+    for spec in model_family.model_specs:
         model_format = spec.model_format
         quantization = spec.quantization
         for engine in SUPPORTED_ENGINES:

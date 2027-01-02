@@ -37,6 +37,12 @@ def fake_worker(root, source):
     (package / "core" / "worker.py").write_text(source)
 
 
+def fake_transfer(root, source):
+    package = root / "gpu-test-policy" / "xinference/model/llm/vllm/xavier"
+    package.mkdir(parents=True)
+    (package / "transfer.py").write_text(source)
+
+
 @pytest.mark.parametrize("explicit_target", [False, True])
 def test_gpu_policy_survives_fresh_and_replacement_interpreters(
     tmp_path, explicit_target
@@ -81,12 +87,70 @@ def test_gpu_policy_survives_fresh_and_replacement_interpreters(
         )
 
 
-def test_gpu_policy_failure_stops_interpreter_before_startup(tmp_path):
+def test_lmcache_policy_installs_disk_probe_in_replacement(tmp_path):
     environment, replacement = protected_gpu_environment(
-        tmp_path, os.environ, sys.executable
+        tmp_path, os.environ, sys.executable, lmcache=True
     )
-    fake_worker(tmp_path, "raise ImportError('broken test environment')\n")
+    fake_worker(tmp_path, "class WorkerActor: pass\n")
+    fake_transfer(tmp_path, "class TransferActor: pass\n")
     environment.pop("PYTHONPATH")
+    environment.pop("XINFERENCE_TEST_KV_HANDOFF", None)
+    subprocess.run(
+        [
+            replacement,
+            "-c",
+            "from xinference.model.llm.vllm.xavier.transfer import TransferActor\n"
+            "assert callable(TransferActor().lmcache_disk_ready)",
+        ],
+        env=environment,
+        check=True,
+    )
+
+
+def test_lmcache_disk_ready_waits_for_writes_and_locks_not_evicted_files(tmp_path):
+    actor = MagicMock()
+    store = actor._snapshot_store
+    # One of two known pages has already been evicted from the bounded L2.
+    store._storage._disk_path = tmp_path
+    (tmp_path / "probe.data").touch()
+    stats = {"pages": 2, "resident_pages": 0}
+    store.get_stats.return_value = stats
+    manager = store._storage.manager
+    writes = {"pending_keys_count": 1, "in_flight_task_count": 0}
+    l1 = {"total_object_count": 1}
+    manager.report_status.return_value = {
+        "store_controllers": {"disk": writes},
+        "l1_managers": {"cpu": l1},
+    }
+    ready = gpu_tests._lmcache_disk_ready
+    assert ready(actor, evict_l1=True) is None
+    writes.update(pending_keys_count=0, in_flight_task_count=1)
+    assert ready(actor, evict_l1=True) is None
+    writes["in_flight_task_count"] = 0
+    stats["resident_pages"] = 1
+    assert ready(actor, evict_l1=True) is None
+    stats["resident_pages"] = 0
+    assert ready(actor) == stats
+    manager.clear.assert_not_called()
+    assert ready(actor, evict_l1=True) is None
+    manager.clear.assert_called_once_with()
+    l1["total_object_count"] = 0
+    assert ready(actor, evict_l1=True) == stats
+
+
+@pytest.mark.parametrize("lmcache", [False, True])
+def test_gpu_policy_failure_stops_interpreter_before_startup(tmp_path, lmcache):
+    environment, replacement = protected_gpu_environment(
+        tmp_path, os.environ, sys.executable, lmcache=lmcache
+    )
+    failure = "raise ImportError('broken test environment')\n"
+    if lmcache:
+        fake_worker(tmp_path, "class WorkerActor: pass\n")
+        fake_transfer(tmp_path, failure)
+    else:
+        fake_worker(tmp_path, failure)
+    environment.pop("PYTHONPATH")
+    environment.pop("XINFERENCE_TEST_KV_HANDOFF", None)
     marker = tmp_path / "worker-started"
     result = subprocess.run(
         [replacement, "-c", f"open({str(marker)!r}, 'w').close()"],

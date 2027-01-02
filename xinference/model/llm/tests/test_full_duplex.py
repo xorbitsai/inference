@@ -109,7 +109,7 @@ async def _connection(model, *, limits=None, **params):
 @pytest.mark.asyncio
 async def test_only_native_checkpoints_are_discoverable(monkeypatch):
     families = await SupervisorActor.get_builtin_families()
-    for name in ("AmphionLive-1.0", "MiniCPM-o-4.5"):
+    for name in ("AmphionLive-1.0", "MiniCPM-o-4.5", "MiniCPM-o-5.5"):
         assert name in families[TASK]
         assert name not in families["generate"]
         assert name not in families["chat"]

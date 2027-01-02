@@ -1463,3 +1463,7 @@ msgstr ""
 "canaux en ordre petit-boutiste. Avec ``stream=true``, Producer décode le son"
 " pendant la génération du morceau. Écrivez les blocs dans l’ordre dans un "
 "seul fichier."
+
+#: ../../source/models/model_abilities/audio.rst:52
+msgid "The transcription and translation APIs also accept the ``text``, ``srt`` and ``vtt`` response formats, and return plain text or subtitles for them. Subtitles need segment timestamps. If the model doesn't return any, the request fails with HTTP 400."
+msgstr "Les API de transcription et de traduction acceptent aussi les formats de réponse ``text``, ``srt`` et ``vtt`` pour renvoyer du texte brut ou des sous-titres. Les sous-titres nécessitent des horodatages par segment. Si le modèle ne les fournit pas, la requête échoue avec le code HTTP 400."

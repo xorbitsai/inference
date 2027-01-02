@@ -537,6 +537,14 @@ def test_config_sets_versioned_native_pool_and_fingerprints(monkeypatch, checkpo
     )
 
 
+@pytest.mark.parametrize("shared", [True, False])
+def test_only_native_store_needs_read_pin_owner(monkeypatch, checkpoint, shared):
+    monkeypatch.delenv(CONFIG_ENV, raising=False)
+    cache = {"shared_prefix": shared}
+    configure_xavier(checkpoint, {}, cache)
+    assert ("owner" in cache) is not shared
+
+
 @pytest.mark.parametrize(
     "options",
     [

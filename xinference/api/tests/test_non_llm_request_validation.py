@@ -3049,7 +3049,7 @@ def vllm_audio_actor(api_client, request):
         (
             "asr",
             "/v1/audio/transcriptions",
-            {"response_format": "text"},
+            {"response_format": "invalid_format"},
             "Supported transcription formats are json and verbose_json",
         ),
         (

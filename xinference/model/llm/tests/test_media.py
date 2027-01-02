@@ -29,6 +29,7 @@ from ..media import (
     load_media_bytes,
     materialize_messages_media,
     media_workspace,
+    upright_images,
     validate_media_url,
     validate_messages_media,
 )
@@ -305,20 +306,101 @@ def test_decode_image_accepts_data_uri_and_http(server, allow_loopback):
     assert _decode_image(f"{server}/ok").size == (2, 2)
 
 
+def _phone_photo(exif=None):
+    # A phone stores a portrait photo as landscape pixels plus a tag.
+    if exif is None:
+        tags = Image.Exif()
+        tags[0x0112] = 6  # Orientation: rotate 90 degrees clockwise to view
+        exif = tags.tobytes()
+    buffer = BytesIO()
+    Image.new("RGB", (4, 2)).save(buffer, format="JPEG", exif=exif)
+    return buffer.getvalue()
+
+
+def _jpeg_uri(data):
+    return f"data:image/jpeg;base64,{base64.b64encode(data).decode()}"
+
+
+def test_qwen_omni_transforms_photo_before_media_reader(monkeypatch):
+    import importlib
+    import sys
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    module = importlib.import_module("..transformers.multimodal.qwen-omni", __package__)
+    reader = MagicMock(return_value=(None, [], None))
+    monkeypatch.setitem(
+        sys.modules, "qwen_omni_utils", SimpleNamespace(process_mm_info=reader)
+    )
+    model = object.__new__(module.QwenOmniChatModel)
+    model._processor = MagicMock()
+    model._device = "cpu"
+    uri = _jpeg_uri(_phone_photo())
+    messages = [
+        {"role": "user", "content": [{"type": "image_url", "image_url": {"url": uri}}]}
+    ]
+    model.build_inputs_from_messages(messages, {"use_audio_in_video": False})
+    assert reader.call_args.args[0][-1]["content"][0]["image"].size == (2, 4)
+    assert reader.call_args.kwargs["use_audio_in_video"] is False
+    assert (
+        model._processor.apply_chat_template.call_args.args[0][-1]["content"][0][
+            "image"
+        ]
+        == uri
+    )
+
+
 def test_decode_image_applies_exif_orientation():
     from ..utils import _decode_image
 
-    def data_uri(exif):
-        # A phone stores a portrait photo as landscape pixels plus a tag.
-        buffer = BytesIO()
-        Image.new("RGB", (4, 2)).save(buffer, format="JPEG", exif=exif)
-        encoded = base64.b64encode(buffer.getvalue()).decode()
-        return f"data:image/jpeg;base64,{encoded}"
+    assert _decode_image(_jpeg_uri(_phone_photo())).size == (2, 4)
+    assert _decode_image(_jpeg_uri(_phone_photo(b"Exif\0\0broken"))).size == (4, 2)
 
-    exif = Image.Exif()
-    exif[0x0112] = 6  # Orientation: rotate 90 degrees clockwise to view
-    assert _decode_image(data_uri(exif.tobytes())).size == (2, 4)
-    assert _decode_image(data_uri(b"Exif\0\0broken")).size == (4, 2)
+
+def test_upright_images_turns_rotated_images(monkeypatch):
+    fetched = []
+
+    def fetch(url, deadline=None):
+        fetched.append(url)
+        return _phone_photo() if "photo" in url else _png_bytes()
+
+    monkeypatch.setattr("xinference.model.llm.media.fetch_media", fetch)
+    with media_workspace() as workspace:
+        path = os.path.join(workspace, "photo.jpg")
+        with open(path, "wb") as f:
+            f.write(_phone_photo())
+        images = [
+            _jpeg_uri(_phone_photo()),
+            path,
+            "https://example.com/photo.jpg",
+            "https://example.com/logo.png",
+        ]
+        unchanged = [
+            {"type": "text", "text": "Read this"},
+            {"type": "image", "image": _jpeg_uri(_phone_photo(b""))},
+            {"type": "image", "image": "data:image/png;base64,broken"},
+            {"type": "video", "video": "clip.mp4"},
+        ]
+        content = [{"type": "image", "image": image} for image in images] + unchanged
+        messages = [
+            {"role": "system", "content": "You are helpful."},
+            {"role": "user", "content": content},
+        ]
+
+        result = upright_images(messages)
+
+    assert result[0] == messages[0]
+    parts = result[1]["content"]
+    assert [part["image"].size for part in parts[:4]] == [
+        (2, 4),
+        (2, 4),
+        (2, 4),
+        (2, 2),
+    ]
+    assert parts[4:] == unchanged
+    # The request keeps its urls, and every image is fetched only once.
+    assert [part["image"] for part in messages[1]["content"][:4]] == images
+    assert fetched == images[2:]
 
 
 @pytest.mark.parametrize(
