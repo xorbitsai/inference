@@ -6683,6 +6683,17 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             for package in setup_packages
             if not is_model_find_links_only_requirement(model_name, package)
         ]
+        # The upstream 5.5 vocoder distribution also pins incompatible
+        # Pillow/librosa versions. Resolve its runtime deps in the model spec
+        # and install just the vocoder code under the same setup lock.
+        vocoder = "minicpmo-utils==2.0.2"
+        install_vocoder = (
+            (model_engine or "").lower() == "vllm-omni"
+            and vocoder in active_packages
+            and (model_name == "MiniCPM-o-5.5" or "MiniCPMO" in (architectures or []))
+        )
+        if install_vocoder:
+            regular_packages.remove(vocoder)
         flash_attn_cuda_available = bool(flash_attn_packages) and (
             cls._is_cuda_device_available()
         )
@@ -6784,6 +6795,12 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                             stopped.set()
                             thread.join(timeout=1)
                     check_install_cancelled()
+                    if install_vocoder:
+                        from .virtual_env_manager import install_minicpmo_vocoder
+
+                        install_minicpmo_vocoder(
+                            virtual_env_manager, vocoder, conf, cancel_event
+                        )
                     if plan is not None and report_install_progress is not None:
                         report_install_progress(len(plan), len(plan), plan_labels)
 
@@ -8866,6 +8883,11 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
 
         if model_type == "llm":
             from ..model.llm.core import parse_bool_launch_arg
+
+            if model_name == "MiniCPM-o-5.5":
+                from ..model.llm.omni.minicpmo55 import rtn_processor_spec
+
+                add_spec(rtn_processor_spec(family, payload.get("processor_path")))
 
             if parse_bool_launch_arg(
                 payload.get("enable_mtp", False)

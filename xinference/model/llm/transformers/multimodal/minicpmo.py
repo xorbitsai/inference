@@ -29,6 +29,7 @@ from ...llm_family import register_transformer
 @register_transformer
 class MiniCPMODuplexModel(FullDuplexModel):
     architecture = "MiniCPMO"
+    family_name = "MiniCPM-o-4.5"
     format_name = "pytorch"
     vision = True
     unit_ms = 1000

@@ -258,6 +258,7 @@ class LLMFamilyV2(BaseModel, ModelInstanceInfoMixin):
     is_builtin: bool = False
 
     _matched_chat_tools: Optional[bool] = None
+    _model_path_supplied: bool = False
 
     class Config:
         extra = "allow"
@@ -845,6 +846,8 @@ def match_llm(
             if quantization and matched_quantization is None:
                 continue
             _llm_family = family.copy()
+            # A local launch still matches a hub spec for its metadata.
+            _llm_family._model_path_supplied = bool(model_path)
             if isinstance(spec, MLXLLMSpecV2) and spec.language_model_only:
                 _llm_family.model_ability = [
                     ability for ability in family.model_ability if ability != "vision"

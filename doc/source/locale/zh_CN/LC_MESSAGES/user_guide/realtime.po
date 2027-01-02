@@ -391,3 +391,21 @@ msgstr "在 vLLM-Omni 上，可以用 ``stage_overrides`` 限制 Thinker（``\"0
 
 msgid "This example shares a 1.25 GiB KV pool across all calls and disables CUDA graphs on the Thinker. On two RTX 3090 Ti GPUs, 16 simultaneous audio calls passed a 15-second probe but timed out in a 60-second probe. Test the target call duration before choosing a session limit."
 msgstr "此示例让所有通话共享 1.25 GiB 的 KV 缓存池，并关闭 Thinker 的 CUDA Graph。在两张 RTX 3090 Ti 上，16 路并发语音通话通过了 15 秒测试，但在 60 秒测试中超时。请按实际通话时长压测后再设置并发上限。"
+
+msgid "Use two GPUs on the same CUDA worker for the 35B-A3B BF16 model (for example, two H100 80 GB GPUs). Both engines split the Thinker across both GPUs and accept audio, images, video frames and interruptions."
+msgstr "35B-A3B BF16 模型需要同一 CUDA Worker 上的两张 GPU，例如两张 80 GB 的 H100。两种引擎都将 Thinker 分布到两张卡上，支持音频、图片、视频帧和实时打断。"
+
+msgid "vLLM-Omni supports up to eight sessions with this preset. It accepts tools at session start. SGLang-Omni defaults to two sessions and supports ``input.text`` and ``session.update`` in chat mode. For tools, launch SGLang-Omni with ``sampling={\"duplex_protocol\": \"fc\"}`` instead. Neither tool mode accepts typed input. The fixed SGLang-Omni TP2 profile requires ``mps=\"off\"`` and rejects ``stage_gpus``, ``cuda_ipc_pool_size_mb`` and ``stage_kv_cache_bytes``."
+msgstr "此配置下 vLLM-Omni 最多支持 8 路会话，启动会话时可声明工具。SGLang-Omni 默认支持 2 路会话，对话模式支持 ``input.text`` 和 ``session.update``。要使用工具，请在启动 SGLang-Omni 时设置 ``sampling={\"duplex_protocol\": \"fc\"}``。两种引擎的工具模式均不接受键盘输入。SGLang-Omni 的固定 TP2 配置要求 ``mps=\"off\"``，不接受 ``stage_gpus``、``cuda_ipc_pool_size_mb`` 和 ``stage_kv_cache_bytes``。"
+
+msgid "Declare up to 16 functions with ``session_tools``. Validate each call and return ``tool.result`` with its ``call_id``. Keep streaming audio so the model can read the result on a later unit."
+msgstr "通过 ``session_tools`` 最多声明 16 个函数。请验证每次调用，并在返回的 ``tool.result`` 中携带原始 ``call_id``。持续发送音频，以便模型在后续时间片读取结果。"
+
+msgid "For W4A16 on the same two GPUs, set ``quantization=\"Int4\"`` and choose ``model_format=\"gptq\"`` (GPTQ), ``model_format=\"awq\"`` (AWQ) or ``model_format=\"pytorch\"`` (RTN). Only the routed experts are quantized. For legacy vision weights, vLLM-Omni needs about 4 GB of temporary disk space per replica until the model stops."
+msgstr "在同样的两张 GPU 上使用 W4A16 时，设置 ``quantization=\"Int4\"``，并选择 ``model_format=\"gptq\"``（GPTQ）、``model_format=\"awq\"``（AWQ）或 ``model_format=\"pytorch\"``（RTN）。只有路由专家经过量化。加载旧版视觉权重时，vLLM-Omni 每个副本需约 4 GB 临时磁盘空间，模型停止后释放。"
+
+msgid "The original RTN tokenizer lacks 24 duplex tokens. Xinference loads the processor and configuration from the official GPTQ repository on the same hub, keeping the RTN weights. Download-only mode also caches these files for offline use. When using ``model_path``, set ``processor_path`` to a local copy of that processor and configuration. Include ``fc_protocol.py`` for vLLM-Omni tool calls."
+msgstr "早期 RTN 分词器缺少 24 个全双工标记。Xinference 从同一模型仓库平台的官方 GPTQ 版本加载处理器和配置，保留 RTN 权重。“仅下载”也会缓存这些文件，供离线使用。指定 ``model_path`` 时，须将 ``processor_path`` 设为这套处理器和配置所在的本地目录。在 vLLM-Omni 中使用工具调用时，目录中还需包含 ``fc_protocol.py``。"
+
+msgid "This GPTQ configuration ran a voice session on two RTX 3090 Ti GPUs with a 512 MiB Thinker KV cache. Test concurrency and call duration on your hardware."
+msgstr "这套 GPTQ 配置在两张 RTX 3090 Ti 上完成了一次语音通话，Thinker 的 KV 缓存为 512 MiB。请在目标硬件上测试并发量和通话时长。"
