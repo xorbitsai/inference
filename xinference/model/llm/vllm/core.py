@@ -1125,14 +1125,7 @@ class VLLMModel(WeightCachedModel, LLM):
         if anthropic:
             config["_anthropic_request"] = True
         prompt = self._prepare_structured_reasoning_prompt(prompt, config, context)
-        lora = next(
-            (
-                item
-                for item in self.lora_requests
-                if item.lora_name == config.get("lora_name")
-            ),
-            None,
-        )
+        lora = self._get_lora_request(config.get("lora_name"))
         tokenizer = await self._get_tokenizer(lora)
         engine_prompt = await self._gen_tokens_prompt(tokenizer, prompt, config)
         capture = inference_diagnostics.mm_preflight.get()
@@ -3902,6 +3895,21 @@ class VLLMModel(WeightCachedModel, LLM):
             usage=usage,
         )
 
+    def _get_lora_request(self, lora_name: Optional[str]) -> Any:
+        """The LoRA that a request names, None for the base model."""
+        if not lora_name:
+            return None
+        for lora in self.lora_requests:
+            if lora.lora_name == lora_name:
+                return lora
+        if self.lora_requests:
+            raise InvalidModelRequestError(f"LoRA `{lora_name}` is not loaded")
+        return None
+
+    def check_lora_name(self, lora_name: Optional[str]) -> None:
+        """Raise if the model has LoRAs, but not the one that a request names."""
+        self._get_lora_request(lora_name)
+
     async def _get_tokenizer(self, lora_request: Any) -> Any:
         import inspect
 
@@ -4072,14 +4080,9 @@ class VLLMModel(WeightCachedModel, LLM):
             redact_cache_salt(generate_config),
         )
 
-        lora_model = sanitized_generate_config.pop("lora_name")
-
-        lora_request = None
-        if lora_model is not None:
-            for lora in self.lora_requests:
-                if lora_model == lora.lora_name:
-                    lora_request = lora
-                    break
+        lora_request = self._get_lora_request(
+            sanitized_generate_config.pop("lora_name")
+        )
 
         stream = sanitized_generate_config.pop("stream")
         stream_options = sanitized_generate_config.pop("stream_options", None)
@@ -5064,13 +5067,7 @@ class VLLMChatModel(VLLMModel, ChatModelMixin):
         )
 
         generate_config = self._sanitize_chat_config(generate_config)
-        lora_request = None
-        lora_model = generate_config.get("lora_name")
-        if lora_model is not None:
-            for lora in self.lora_requests:
-                if lora_model == lora.lora_name:
-                    lora_request = lora
-                    break
+        lora_request = self._get_lora_request(generate_config.get("lora_name"))
         tokenizer = await self._get_tokenizer(lora_request)
         logger.debug("tokenizer class: %s", type(tokenizer).__name__)
         full_prompt = self.get_full_context(

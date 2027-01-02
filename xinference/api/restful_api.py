@@ -4584,8 +4584,7 @@ class RESTfulAPI(CancelMixin):
             stream=bool(body.stream),
             supports_multiple_choices=model_desc.get("supports_multiple_choices"),
         )
-        if not is_vllm_backend:
-            await _reject_unknown_lora(model, kwargs.get("lora_name"))
+        await _reject_unknown_lora(model, kwargs.get("lora_name"))
         model_call_kwargs: Dict[str, Any] = {
             "raw_params": raw_kwargs,
             "request_id": request_id,
@@ -8304,8 +8303,7 @@ class RESTfulAPI(CancelMixin):
             tools=has_tools,
             supports_multiple_choices=desc.get("supports_multiple_choices"),
         )
-        if not is_vllm_backend:
-            await _reject_unknown_lora(model, kwargs.get("lora_name"))
+        await _reject_unknown_lora(model, kwargs.get("lora_name"))
 
         supports_tools = desc.get("supports_chat_tools")
         if supports_tools is None:
