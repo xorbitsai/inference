@@ -1028,8 +1028,15 @@ class DiffusionModel(SDAPIDiffusionModelMixin):
             return False
         if scheduler is None:
             return False
-        if "FLUX" in self._model_spec.model_name:
-            logger.warning("FLUX model, skipping scheduler setup")
+        default_scheduler = type(getattr(self._model, "scheduler", None)).__name__
+        if "FLUX" in self._model_spec.model_name or default_scheduler.startswith(
+            "FlowMatch"
+        ):
+            # The samplers are made for models that predict noise.
+            logger.warning(
+                "%s only works with its own scheduler, ignoring the sampler",
+                self._model_spec.model_name,
+            )
             return False
         return True
 

@@ -163,6 +163,33 @@ def test_inpainting_applies_default_generate_config():
 
 
 @pytest.mark.parametrize(
+    "name, default, used",
+    [
+        (
+            "stable-diffusion-xl-base-1.0",
+            "EulerAncestralDiscreteScheduler",
+            "EulerDiscreteScheduler",
+        ),
+        (
+            "Qwen-Image",
+            "FlowMatchEulerDiscreteScheduler",
+            "FlowMatchEulerDiscreteScheduler",
+        ),
+    ],
+)
+def test_sampler_is_ignored_by_flow_matching_models(name, default, used):
+    diffusers = pytest.importorskip("diffusers")
+    spec = SimpleNamespace(model_name=name, model_ability=["text2image"])
+    model = DiffusionModel("test", model_spec=spec)
+    scheduler = getattr(diffusers, default)()
+    model._model = SimpleNamespace(scheduler=scheduler)
+
+    with model._reset_when_done(model._model, "Euler"):
+        assert type(model._model.scheduler).__name__ == used
+    assert model._model.scheduler is scheduler
+
+
+@pytest.mark.parametrize(
     "name,gpus,option",
     [
         # its text encoder is quantized by default
