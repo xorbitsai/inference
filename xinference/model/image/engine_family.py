@@ -80,6 +80,12 @@ def filter_image_engine_runtime_params(
     ]
 
 
+def _option_matches(requested: Any, expected: Any) -> bool:
+    if isinstance(requested, str) and isinstance(expected, str):
+        return requested.lower() == expected.lower()
+    return requested == expected
+
+
 def check_engine_by_model_name_and_engine(
     model_engine: str,
     model_name: str,
@@ -103,8 +109,10 @@ def check_engine_by_model_name_and_engine(
     for param in match_params:
         if model_name != param["model_name"]:
             continue
-        if (model_format and model_format != param["model_format"]) or (
-            quantization and quantization != param["quantization"]
+        if (
+            model_format and not _option_matches(model_format, param["model_format"])
+        ) or (
+            quantization and not _option_matches(quantization, param["quantization"])
         ):
             continue
         return param["image_class"]
