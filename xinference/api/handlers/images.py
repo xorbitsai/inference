@@ -24,6 +24,7 @@ from PIL import Image
 from sse_starlette.sse import EventSourceResponse
 
 from ...core.exceptions import InvalidModelRequestError, RequestIdConflictError
+from ...model.image._compat import has_transparency
 from ..dependencies import APIHost, get_model
 from ..model_request_logging import InferenceRequestRejected
 from ..schemas import TextToImageRequest
@@ -38,15 +39,6 @@ from .common import (
 )
 
 logger = logging.getLogger("xinference.api.restful_api")
-
-
-def _has_transparency(image: Image.Image) -> bool:
-    # Pillow before 10.1 has no has_transparency_data.
-    return getattr(
-        image,
-        "has_transparency_data",
-        "A" in image.getbands() or "transparency" in image.info,
-    )
 
 
 async def create_images(api: APIHost, request: Request) -> Response:
@@ -354,7 +346,7 @@ async def create_image_edits(
                 _check_animated_image_support(description)
             if preserve_alpha:
                 pil_image = pil_image.convert("RGBA")
-            elif _has_transparency(pil_image):
+            elif has_transparency(pil_image):
                 # Palette and grayscale images can be transparent as well.
                 pil_image = pil_image.convert("RGBA")
                 background = Image.new("RGB", pil_image.size, (255, 255, 255))

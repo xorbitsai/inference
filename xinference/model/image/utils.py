@@ -20,7 +20,7 @@ import numpy as np
 from PIL import Image as PILImage
 from PIL import ImageOps, PngImagePlugin
 
-from ._compat import LANCZOS
+from ._compat import LANCZOS, has_transparency
 
 logger = logging.getLogger(__name__)
 import os
@@ -128,11 +128,7 @@ def _flatten_images(images):
 
 
 def _needs_png(image) -> bool:
-    if image.mode in ("RGBA", "LA"):
-        return True
-    if image.mode == "P" and "transparency" in image.info:
-        return True
-    return False
+    return image.mode in ("RGBA", "LA", "P") and has_transparency(image)
 
 
 def handle_image_result(response_format: str, images) -> ImageList:
