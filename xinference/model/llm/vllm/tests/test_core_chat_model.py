@@ -2456,6 +2456,19 @@ class TestVLLMSanitizeGenerateConfig:
         sanitized = VLLMChatModel._sanitize_generate_config({})
         assert sanitized["guided_json"] is None
 
+    @pytest.mark.parametrize(
+        "stop_token_ids,expected",
+        [(2, [2]), ([2, 3], [2, 3]), (None, None)],
+    )
+    def test_single_stop_token_id_becomes_list(self, stop_token_ids, expected):
+        from ..core import VLLMChatModel
+
+        # The API accepts ``stop_token_ids: 2``; vLLM's SamplingParams needs a list.
+        sanitized = VLLMChatModel._sanitize_generate_config(
+            {"stop_token_ids": stop_token_ids}
+        )
+        assert sanitized["stop_token_ids"] == expected
+
 
 class TestVLLMModelLogprobs:
     """Tests for vLLM logprobs wiring in the completion response path.

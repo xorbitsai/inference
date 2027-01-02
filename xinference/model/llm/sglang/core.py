@@ -153,6 +153,7 @@ class SGLANGGenerateConfig(TypedDict, total=False):
     top_k: int
     max_new_tokens: int
     stop: Optional[Union[str, List[str]]]
+    stop_token_ids: Optional[List[int]]
     ignore_eos: bool
     seed: Optional[int]
     sampling_seed: Optional[int]
@@ -1056,6 +1057,9 @@ class SGLANGModel(PrefillMixin, WeightCachedModel, LLM, ChatModelMixin):
         )
         generate_config.setdefault("max_new_tokens", max_tokens)  # type: ignore
         generate_config.setdefault("stop", [])
+        if type(generate_config.get("stop_token_ids")) is int:
+            # The API accepts a single id, but SGLang's SamplingParams iterates it.
+            generate_config["stop_token_ids"] = [generate_config["stop_token_ids"]]
         generate_config.setdefault("stream", False)
         stream_options = generate_config.get("stream_options")
         generate_config.setdefault("stream_options", stream_options)

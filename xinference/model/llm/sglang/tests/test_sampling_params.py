@@ -51,3 +51,14 @@ async def test_openai_seed_reaches_sglang_as_sampling_seed(monkeypatch, seed):
     sampling_params = payloads[0]["sampling_params"]
     assert "seed" not in sampling_params
     assert sampling_params.get("sampling_seed") == seed
+
+
+@pytest.mark.parametrize(
+    "stop_token_ids,expected", [(2, [2]), ([2, 3], [2, 3]), (None, None)]
+)
+def test_single_stop_token_id_becomes_list(stop_token_ids, expected):
+    # The API accepts ``stop_token_ids: 2``; SGLang's SamplingParams iterates it.
+    config = SGLANGChatModel._sanitize_generate_config(
+        {"stop_token_ids": stop_token_ids}
+    )
+    assert config["stop_token_ids"] == expected
