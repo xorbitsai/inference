@@ -29,6 +29,20 @@ logger = logging.getLogger(__name__)
 _SPEED_FACTOR_MIN = 0.5
 _SPEED_FACTOR_MAX = 2.0
 
+# Options of IndexTTS2.infer. Unknown ones would fail in transformers.
+_GENERATION_OPTIONS = (
+    "do_sample",
+    "interval_silence",
+    "length_penalty",
+    "max_mel_tokens",
+    "max_text_tokens_per_segment",
+    "num_beams",
+    "repetition_penalty",
+    "temperature",
+    "top_k",
+    "top_p",
+)
+
 
 def _validate_speed_factor(name: str, value: float) -> float:
     try:
@@ -180,6 +194,14 @@ class Indextts2:
             duration_factor = _resolve_duration_factor(
                 speed, kwargs.pop("duration_factor", None)
             )
+        else:
+            options = {
+                name: kwargs.pop(name)
+                for name in _GENERATION_OPTIONS
+                if kwargs.get(name) is not None
+            }
+            if ignored := kwargs.keys() - set(_GENERATION_OPTIONS):
+                logger.warning("IndexTTS2 ignores these options: %s", sorted(ignored))
 
         if prompt_speech is None:
             # IndexTTS2 requires reference audio for voice cloning
@@ -253,6 +275,7 @@ class Indextts2:
                     use_random=use_random,
                     emo_vector=emo_vector,
                     use_emo_text=use_emo_text,
+                    **options,
                 )
 
             # Encode before returning a stream so an unsupported format or
