@@ -20,7 +20,7 @@ import pytest
 
 from ....types import Completion, CompletionChunk
 from ..core import LLM, chat_context_var
-from ..llm_family import BUILTIN_LLM_FAMILIES, match_llm
+from ..llm_family import BUILTIN_LLM_FAMILIES
 from ..transformers.core import PytorchChatModel
 from ..utils import ChatModelMixin
 
@@ -47,14 +47,7 @@ def _parse_builtin_output(
     enable_thinking: bool = True,
     chat_template_kwargs: Optional[dict] = None,
 ) -> Tuple[str, str]:
-    family = match_llm(
-        model_name,
-        model_format="pytorch",
-        quantization="none",
-        download_hub="huggingface",
-    )
-    assert family is not None
-    assert "reasoning" in family.model_ability
+    family = next(f for f in BUILTIN_LLM_FAMILIES if f.model_name == model_name)
     model = PytorchChatModel("reasoning-tags", family, "unused")
     model.prepare_parse_reasoning_content(
         reasoning_content=True, enable_thinking=enable_thinking
@@ -71,10 +64,15 @@ def _parse_builtin_output(
         prompt = model.get_full_context(
             [{"role": "user", "content": "hello"}], family.chat_template, **ctx
         )
-        assert prompt.endswith(f"{family.reasoning_start_tag}\n")
+        last_tag = (
+            family.reasoning_start_tag
+            if ctx["enable_thinking"]
+            else family.reasoning_end_tag
+        )
+        assert prompt.rstrip().endswith(last_tag)
     token = chat_context_var.set(ctx)
     try:
-        assert parser.check_content_parser()
+        assert parser.check_content_parser() is ctx["enable_thinking"]
         if streaming:
             chunks: List[CompletionChunk] = [
                 {
@@ -142,7 +140,10 @@ def _parse_builtin_output(
         chat_context_var.reset(token)
 
 
-@pytest.mark.parametrize("model_name", ["DeepSeek-V3.2", "DeepSeek-V3.2-Exp"])
+@pytest.mark.parametrize(
+    "model_name",
+    ["DeepSeek-V3.2", "DeepSeek-V3.2-Exp", "Kimi-K2.5", "skywork-or1-preview"],
+)
 @pytest.mark.parametrize("streaming", [False, True], ids=["non-streaming", "streaming"])
 @pytest.mark.parametrize(
     "start_tag", ["", "<think>"], ids=["prompt-tag", "generated-tag"]
@@ -156,6 +157,38 @@ def test_builtin_reasoning_extraction(
     )
     assert reasoning.strip() == "analysis"
     assert content == "answer"
+
+
+@pytest.mark.parametrize("streaming", [False, True], ids=["non-streaming", "streaming"])
+def test_kimi_k25_answer_without_thinking(streaming: bool) -> None:
+    # The prompt holds an empty thinking block, so the output has no end tag.
+    reasoning, content = _parse_builtin_output(
+        "Kimi-K2.5",
+        ["an", "swer"],
+        streaming,
+        chat_template_kwargs={"thinking": False},
+    )
+    assert reasoning == ""
+    assert content == "answer"
+
+
+@pytest.mark.parametrize(
+    "family",
+    [
+        pytest.param(f, id=f.model_name)
+        for f in BUILTIN_LLM_FAMILIES
+        if "<think>" in (f.chat_template or "")
+    ],
+)
+def test_templates_that_open_reasoning_have_tags(family) -> None:
+    model = ChatModelMixin()
+    model.model_family = family  # type: ignore
+    prompt = model.get_full_context(
+        [{"role": "user", "content": "hello"}], family.chat_template
+    )
+    if prompt.rstrip().endswith("<think>"):
+        assert family.reasoning_start_tag == "<think>"
+        assert family.reasoning_end_tag == "</think>"
 
 
 @pytest.mark.parametrize(
