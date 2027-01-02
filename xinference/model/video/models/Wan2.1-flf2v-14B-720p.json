@@ -15,7 +15,8 @@
       "max_area": [
         720,
         1280
-      ]
+      ],
+      "fps": 16
     },
     "virtualenv": {
       "packages": [

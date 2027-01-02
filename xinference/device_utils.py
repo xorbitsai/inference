@@ -12,11 +12,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import ctypes
 import logging
 import os
 import uuid
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, Literal, Optional, Set, Union, cast
+from typing import Any, Callable, Dict, List, Literal, Optional, Set, Union, cast
 
 import torch
 
@@ -101,6 +102,243 @@ def is_metax_available() -> bool:
 
         return True
     except ImportError:
+        return False
+
+
+# Iluvatar CoreX exposes a CUDA-compatible PyTorch runtime, so detection must
+# happen before the generic CUDA backend. ixML is the NVML-compatible management
+# library shipped with the CoreX driver (libixml.so).
+_IXML_LIB_CANDIDATES = (
+    "/usr/local/corex/lib64/libixml.so",
+    "/usr/local/corex/lib/libixml.so",
+    "libixml.so",
+)
+_IXML_NAME_BUFFER_SIZE = 96
+_ixml: Optional["_IxML"] = None
+_ixml_initialized = False
+_iluvatar_physical: Optional[bool] = None
+
+
+class _IxMLMemory(ctypes.Structure):
+    _fields_ = [
+        ("total", ctypes.c_ulonglong),
+        ("free", ctypes.c_ulonglong),
+        ("used", ctypes.c_ulonglong),
+    ]
+
+
+class _IxMLUtilization(ctypes.Structure):
+    _fields_ = [
+        ("gpu", ctypes.c_uint),
+        ("memory", ctypes.c_uint),
+    ]
+
+
+def _configure_ctypes_fn(
+    fn: Callable[..., Any], argtypes: Optional[list], restype: Any
+) -> Callable[..., Any]:
+    try:
+        if argtypes is not None:
+            fn.argtypes = argtypes  # type: ignore[attr-defined]
+        fn.restype = restype  # type: ignore[attr-defined]
+    except (AttributeError, TypeError):
+        pass
+    return fn
+
+
+class _IxML:
+    """Typed bindings for the CoreX ixML shared library."""
+
+    def __init__(self, lib: Any) -> None:
+        init = getattr(lib, "nvmlInit_v2", None) or getattr(lib, "nvmlInit", None)
+        get_count = getattr(lib, "nvmlDeviceGetCount_v2", None) or getattr(
+            lib, "nvmlDeviceGetCount", None
+        )
+        get_handle = getattr(lib, "nvmlDeviceGetHandleByIndex_v2", None) or getattr(
+            lib, "nvmlDeviceGetHandleByIndex", None
+        )
+        shutdown = getattr(lib, "nvmlShutdown", None)
+        if init is None or get_count is None or get_handle is None or shutdown is None:
+            raise AttributeError("ixML is missing required NVML entry points")
+
+        self.init = _configure_ctypes_fn(init, None, ctypes.c_int)
+        self.shutdown = _configure_ctypes_fn(shutdown, None, ctypes.c_int)
+        self.get_count = _configure_ctypes_fn(
+            get_count, [ctypes.POINTER(ctypes.c_uint)], ctypes.c_int
+        )
+        self.get_handle = _configure_ctypes_fn(
+            get_handle,
+            [ctypes.c_uint, ctypes.POINTER(ctypes.c_void_p)],
+            ctypes.c_int,
+        )
+        get_name = getattr(lib, "nvmlDeviceGetName", None)
+        self.get_name = (
+            _configure_ctypes_fn(
+                get_name,
+                [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint],
+                ctypes.c_int,
+            )
+            if get_name is not None
+            else None
+        )
+        get_memory = getattr(lib, "nvmlDeviceGetMemoryInfo", None)
+        self.get_memory = (
+            _configure_ctypes_fn(
+                get_memory,
+                [ctypes.c_void_p, ctypes.POINTER(_IxMLMemory)],
+                ctypes.c_int,
+            )
+            if get_memory is not None
+            else None
+        )
+        get_utilization = getattr(lib, "nvmlDeviceGetUtilizationRates", None)
+        self.get_utilization = (
+            _configure_ctypes_fn(
+                get_utilization,
+                [ctypes.c_void_p, ctypes.POINTER(_IxMLUtilization)],
+                ctypes.c_int,
+            )
+            if get_utilization is not None
+            else None
+        )
+
+
+def _load_ixml() -> _IxML:
+    global _ixml
+    if _ixml is not None:
+        return _ixml
+
+    last_error: Optional[BaseException] = None
+    for path in _IXML_LIB_CANDIDATES:
+        try:
+            _ixml = _IxML(ctypes.CDLL(path))
+            return _ixml
+        except (OSError, AttributeError) as e:
+            last_error = e
+            continue
+
+    if last_error is not None:
+        raise last_error
+    raise OSError("libixml.so not found")
+
+
+def _ixml_init() -> None:
+    global _ixml_initialized
+    ixml = _load_ixml()
+    if _ixml_initialized:
+        return
+    ret = ixml.init()
+    if ret != 0:
+        raise RuntimeError(f"ixML init failed with code {ret}")
+    _ixml_initialized = True
+
+
+def _ixml_shutdown() -> None:
+    global _ixml_initialized
+    if not _ixml_initialized or _ixml is None:
+        return
+    try:
+        _ixml.shutdown()
+    finally:
+        _ixml_initialized = False
+
+
+def _ixml_device_count() -> int:
+    ixml = _load_ixml()
+    count = ctypes.c_uint()
+    ret = ixml.get_count(ctypes.byref(count))
+    if ret != 0:
+        raise RuntimeError(f"ixML device count failed with code {ret}")
+    return int(count.value)
+
+
+def _ixml_device_handle(gpu_id: int) -> ctypes.c_void_p:
+    ixml = _load_ixml()
+    handle = ctypes.c_void_p()
+    ret = ixml.get_handle(gpu_id, ctypes.byref(handle))
+    if ret != 0:
+        raise RuntimeError(f"ixML handle for GPU {gpu_id} failed with code {ret}")
+    return handle
+
+
+def _ixml_device_name(handle: ctypes.c_void_p) -> Optional[str]:
+    ixml = _load_ixml()
+    if ixml.get_name is None:
+        return None
+    buf = ctypes.create_string_buffer(_IXML_NAME_BUFFER_SIZE)
+    if ixml.get_name(handle, buf, _IXML_NAME_BUFFER_SIZE) != 0 or not buf.value:
+        return None
+    return buf.value.decode(errors="replace")
+
+
+def _iluvatar_visible_gpu_ids(device_count: int) -> List[int]:
+    env_val = os.getenv("CUDA_VISIBLE_DEVICES", None)
+    if env_val is None:
+        return list(range(device_count))
+
+    visible_ids: List[int] = []
+    for id_str in env_val.split(","):
+        try:
+            physical_id = int(id_str.strip())
+        except ValueError:
+            continue
+        if 0 <= physical_id < device_count and physical_id not in visible_ids:
+            visible_ids.append(physical_id)
+    return visible_ids
+
+
+def _iluvatar_cuda_visible() -> bool:
+    # Worker CPU-only launches set CUDA_VISIBLE_DEVICES=-1. ixML still sees the
+    # physical cards, so backend selection must follow process-visible CUDA.
+    try:
+        return bool(torch.cuda.is_available() and torch.cuda.device_count() > 0)
+    except Exception:
+        return False
+
+
+def _probe_iluvatar_gpu(gpu_id: int) -> bool:
+    handle = _ixml_device_handle(gpu_id)
+    if _load_ixml().get_name is None:
+        return True
+    name = _ixml_device_name(handle)
+    return bool(name and "iluvatar" in name.lower())
+
+
+def _has_iluvatar_device(*, visible_only: bool) -> bool:
+    count = _ixml_device_count()
+    if count <= 0:
+        return False
+    gpu_ids = _iluvatar_visible_gpu_ids(count) if visible_only else list(range(count))
+    # Require an Iluvatar product name when ixML can report it, so a stray
+    # libixml install cannot take over detection on a non-Iluvatar host.
+    # Skip individual handle/query failures so one inaccessible GPU cannot hide
+    # a healthy visible device.
+    for gpu_id in gpu_ids:
+        try:
+            if _probe_iluvatar_gpu(gpu_id):
+                return True
+        except Exception:
+            continue
+    return False
+
+
+def is_iluvatar_available() -> bool:
+    global _iluvatar_physical
+    if _iluvatar_physical is None:
+        try:
+            _ixml_init()
+            _iluvatar_physical = _has_iluvatar_device(visible_only=False)
+        except Exception:
+            _iluvatar_physical = False
+    if not _iluvatar_physical:
+        return False
+    if not _iluvatar_cuda_visible():
+        return False
+    try:
+        # Metrics collection shuts ixML down between polls.
+        _ixml_init()
+        return _has_iluvatar_device(visible_only=True)
+    except Exception:
         return False
 
 
@@ -310,6 +548,72 @@ def _get_info_by_torch(index: int) -> Dict[str, Any]:
     }
 
 
+def _iluvatar_torch_device_index(gpu_id: int) -> Optional[int]:
+    env_val = os.getenv("CUDA_VISIBLE_DEVICES", None)
+    if env_val is None:
+        return gpu_id
+    visible_ids = []
+    for id_str in env_val.split(","):
+        try:
+            visible_ids.append(int(id_str.strip()))
+        except ValueError:
+            continue
+    try:
+        return visible_ids.index(gpu_id)
+    except ValueError:
+        return None
+
+
+def _get_iluvatar_gpu_mem_info(gpu_id: int) -> Dict[str, Union[str, int, float]]:
+    ixml = _load_ixml()
+    handle = _ixml_device_handle(gpu_id)
+
+    queried_name = _ixml_device_name(handle)
+    name = queried_name or f"Iluvatar GPU {gpu_id}"
+
+    total = used = free = 0
+    memory_measured = False
+    if ixml.get_memory is not None:
+        mem = _IxMLMemory()
+        if ixml.get_memory(handle, ctypes.byref(mem)) == 0:
+            total, used, free = int(mem.total), int(mem.used), int(mem.free)
+            memory_measured = True
+
+    if not memory_measured:
+        torch_index = _iluvatar_torch_device_index(gpu_id)
+        if torch_index is not None:
+            try:
+                free_bytes, total_bytes = torch.cuda.mem_get_info(torch_index)
+                total, free = int(total_bytes), int(free_bytes)
+                used = max(total - free, 0)
+                memory_measured = True
+            except Exception:
+                pass
+
+    util = 0
+    if ixml.get_utilization is not None:
+        rates = _IxMLUtilization()
+        if ixml.get_utilization(handle, ctypes.byref(rates)) == 0:
+            util = int(rates.gpu)
+
+    info: Dict[str, Union[str, int, float]] = {
+        "name": name,
+        "total": total,
+        "used": used,
+        "free": free,
+        "util": util,
+    }
+    # Normalized MiB fields are measured values. Omitting them means unknown;
+    # a successful query may still report zero free memory.
+    if memory_measured:
+        info.update(
+            used_memory_mib=used / 1024**2,
+            free_memory_mib=free / 1024**2,
+            total_memory_mib=total / 1024**2,
+        )
+    return info
+
+
 def _get_metax_gpu_mem_info(gpu_id: int) -> Dict[str, Union[str, int, float]]:
     from pymxsml import mxSmlGetDeviceInfo, mxSmlGetMemoryInfo
 
@@ -459,6 +763,26 @@ def get_nvidia_gpu_info() -> Dict[str, Any]:
         return {}
 
 
+def get_iluvatar_gpu_info() -> Dict[str, Any]:
+    env_val = os.getenv("CUDA_VISIBLE_DEVICES", None)
+    # An empty mask means the process should see no GPUs. The shared collector
+    # treats a missing value and an empty value the same way, so handle the
+    # empty mask here and leave the NVIDIA path unchanged.
+    if env_val is not None and not env_val.strip():
+        return {}
+    try:
+        return _collect_gpu_info_with_env(
+            "CUDA_VISIBLE_DEVICES",
+            _ixml_device_count,
+            _get_iluvatar_gpu_mem_info,
+            init_fn=_ixml_init,
+            shutdown_fn=_ixml_shutdown,
+        )
+    except Exception as e:
+        logger.error(f"Fail to get Iluvatar GPU info: {e}")
+        return {}
+
+
 def get_metax_gpu_info() -> Dict:
     try:
         from pymxsml import mxSmlGetDeviceCount, mxSmlInit
@@ -572,7 +896,18 @@ def get_npu_info() -> Dict:
 # ---------------------------------------------------------------------------
 
 DEVICE_REGISTRY: list[DeviceSpec] = [
-    # metax and rocm must come before cuda: their is_cuda_available() also returns True
+    # CUDA-compatible accelerators must be detected before the generic CUDA backend.
+    DeviceSpec(
+        name="iluvatar",
+        is_available=is_iluvatar_available,
+        env_name="CUDA_VISIBLE_DEVICES",
+        get_gpu_info_fn=get_iluvatar_gpu_info,
+        device_count_fn=lambda: torch.cuda.device_count(),
+        empty_cache_fn=lambda: torch.cuda.empty_cache(),
+        preferred_dtype=torch.float16,
+        hf_accelerate=True,
+        pytorch_device_name="cuda",
+    ),
     DeviceSpec(
         name="metax",
         is_available=is_metax_available,

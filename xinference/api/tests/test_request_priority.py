@@ -14,6 +14,7 @@ from ..._compat import ValidationError
 from ...request_priority import PRIORITY_ERROR_MESSAGES
 from ...types import CreateChatCompletion, CreateCompletion
 from .. import restful_api
+from ..handlers.llm import _supports_execution_handle
 
 
 @pytest.mark.parametrize("schema", [CreateChatCompletion, CreateCompletion])
@@ -153,8 +154,20 @@ async def test_api_forwards_priority(monkeypatch, engine, endpoint, stream, prio
         )
         supervisor.get_model.assert_not_awaited()
     else:
-        supervisor.get_chat_model.assert_not_awaited()
-        supervisor.get_model.assert_awaited_once_with("priority-model")
+        if priority == "omitted":
+            supervisor.get_chat_model.assert_not_awaited()
+            supervisor.get_model.assert_awaited_once_with("priority-model")
+        else:
+            feature = "priority" if priority else "zero_priority"
+            supervisor.get_model.assert_not_awaited()
+            supervisor.get_chat_model.assert_awaited_once_with(
+                "priority-model",
+                None,
+                "",
+                routing_request={"required_features": (feature,)},
+            )
+            assert "required_features" not in call.await_args.args[1]
+            assert "required_features" not in call.await_args.kwargs["raw_params"]
     api._report_error_event.assert_not_awaited()
 
 
@@ -183,6 +196,7 @@ async def test_streaming_priority_configuration_errors_use_sse(
     )
     supervisor = SimpleNamespace(
         get_model=AsyncMock(return_value=model),
+        get_chat_model=AsyncMock(return_value=(model, False)),
         describe_model=AsyncMock(return_value={"model_family": "test-family"}),
     )
     api = object.__new__(restful_api.RESTfulAPI)
@@ -294,9 +308,9 @@ async def test_supports_execution_handle_uses_bounded_xoscar_probe(monkeypatch):
         return await awaitable
 
     monkeypatch.setattr(restful_api.xo, "wait_for", fake_wait_for)
-    assert await restful_api._supports_execution_handle(TrueModel()) is True
-    assert await restful_api._supports_execution_handle(FalseModel()) is False
-    assert await restful_api._supports_execution_handle(SimpleNamespace()) is False
+    assert await _supports_execution_handle(TrueModel()) is True
+    assert await _supports_execution_handle(FalseModel()) is False
+    assert await _supports_execution_handle(SimpleNamespace()) is False
 
 
 @pytest.mark.asyncio
@@ -311,14 +325,14 @@ async def test_supports_execution_handle_fails_closed_on_timeout_and_error(monke
         raise asyncio.TimeoutError
 
     monkeypatch.setattr(restful_api.xo, "wait_for", timeout)
-    assert await restful_api._supports_execution_handle(Model()) is False
+    assert await _supports_execution_handle(Model()) is False
 
     async def error(awaitable, timeout):
         await awaitable
         raise RuntimeError("reload not ready")
 
     monkeypatch.setattr(restful_api.xo, "wait_for", error)
-    assert await restful_api._supports_execution_handle(Model()) is False
+    assert await _supports_execution_handle(Model()) is False
 
 
 @pytest.mark.parametrize("endpoint", ["chat", "completion"])

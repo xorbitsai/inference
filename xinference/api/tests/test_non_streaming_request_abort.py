@@ -30,7 +30,7 @@ from fastapi import Request
 from ...core.model import ModelActor
 from ...core.pd_model import PDModelActor
 from ...model.llm.vllm.tests.test_abort import _new_model
-from .. import restful_api
+from .. import restful_api, streaming
 from ..streaming_outcome import get_stream_outcome_reporter
 from .test_llm_request_abort import _new_api, _Request
 from .test_model_request_logging import _app, _enable_capture
@@ -197,7 +197,7 @@ async def test_generation_wins_ties(calls, monkeypatch, error):
         return b"exact bytes"
 
     with pytest.raises(error, match="backend") if error else nullcontext():
-        response = await restful_api._run_non_streaming_request(
+        response = await streaming._run_non_streaming_request(
             c.request, c.model, "operation", "generate", generate()
         )
         assert response.body == b"exact bytes"
@@ -230,7 +230,7 @@ async def test_interruption_cleanup(calls, monkeypatch, mode, error, state):
         raise ValueError("receive")
 
     controllers = []
-    controller_type = restful_api._SSERequestAbortController
+    controller_type = streaming._SSERequestAbortController
 
     def short_abort_timeout(*args, **kwargs):
         assert kwargs["abort_timeout"] == 5
@@ -240,13 +240,13 @@ async def test_interruption_cleanup(calls, monkeypatch, mode, error, state):
         controllers.append(controller)
         return controller
 
-    monkeypatch.setattr(restful_api, "_SSERequestAbortController", short_abort_timeout)
+    monkeypatch.setattr(streaming, "_SSERequestAbortController", short_abort_timeout)
     c.model.abort_request.side_effect = abort
     if mode == "receive":
         c.request._receive = receive
     operation = c.model.generate("hello", {}, request_id="operation")
     task = asyncio.create_task(
-        restful_api._run_non_streaming_request(
+        streaming._run_non_streaming_request(
             c.request, c.model, "operation", "generate", operation
         )
     )
@@ -287,7 +287,8 @@ async def test_cleanup_cancelled_while_joining_generation():
         """
         import asyncio
         from unittest.mock import AsyncMock
-        from xinference.api.restful_api import Request, _run_non_streaming_request
+        from fastapi import Request
+        from xinference.api.streaming import _run_non_streaming_request
         print("ready", flush=True)
 
         async def main():

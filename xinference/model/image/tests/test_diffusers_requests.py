@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+import torch
 from PIL import Image
 
 from ....core.exceptions import InvalidModelRequestError
@@ -42,6 +43,62 @@ async def test_text_to_image_uses_pipeline(n):
         seed=42,
         loras=None,
     )
+
+
+class _StartsFromImage:
+    # Like the image-to-image pipelines of SD 1.5 and SDXL.
+    def __call__(self, prompt=None, image=None, strength=0.3, **kwargs):
+        pass
+
+
+class _ReadsImage:
+    # Like Qwen-Image-Layered.
+    def __call__(self, image=None, prompt=None, resolution=640):
+        pass
+
+
+@pytest.mark.parametrize(
+    "pipeline, options, image_size, width_height",
+    [
+        (_StartsFromImage, {"size": "96*64"}, (96, 64), (96, 64)),
+        (_StartsFromImage, {}, (50, 40), (50, 40)),
+        # The result is cut back to the size of the image before the padding.
+        (
+            _StartsFromImage,
+            {"size": "96*64", "padding_image_to_multiple": 16},
+            (64, 48),
+            (64, 48),
+        ),
+        (_ReadsImage, {"size": "96*64"}, (50, 40), (96, 64)),
+    ],
+)
+def test_image_to_image_size(pipeline, options, image_size, width_height):
+    spec = match_diffusion("stable-diffusion-xl-base-1.0")
+    model = DiffusionModel("test", model_spec=spec)
+    model._get_model = Mock(return_value=pipeline())
+    model._call_model = Mock(return_value={"data": ["image"]})
+    image = Image.new("RGB", (50, 40))
+
+    for images in (image, [image, image]):
+        model.image_to_image(images, "a cat", **options)
+
+        kwargs = model._call_model.call_args.kwargs
+        passed = kwargs["image"] if isinstance(images, list) else [kwargs["image"]]
+        assert {img.size for img in passed} == {image_size}
+        assert (kwargs["width"], kwargs["height"]) == width_height
+
+
+def test_image_to_image_keeps_latents():
+    spec = match_diffusion("stable-diffusion-xl-base-1.0")
+    model = DiffusionModel("test", model_spec=spec)
+    model._get_model = Mock(return_value=_StartsFromImage())
+    model._call_model = Mock(return_value={"data": ["image"]})
+    # The second pass of Hires Fix starts from latents.
+    latents = torch.zeros(2, 4, 12, 8)
+
+    model.image_to_image(latents, "a cat", size="64*96")
+
+    assert model._call_model.call_args.kwargs["image"] is latents
 
 
 @pytest.mark.asyncio
@@ -103,6 +160,81 @@ def test_inpainting_applies_default_generate_config():
         width=512,
         height=768,
     )
+
+
+@pytest.mark.parametrize(
+    "name,gpus,option",
+    [
+        # its text encoder is quantized by default
+        ("FLUX.1-dev", 1, None),
+        ("FLUX.1-dev", 1, "cpu_offload"),
+        ("FLUX.1-dev", 1, "sequential_cpu_offload"),
+        # and so are the text encoder and transformer here
+        ("sd3.5-large", 1, None),
+        ("sd3.5-large", 1, "cpu_offload"),
+        ("stable-diffusion-xl-base-1.0", 2, None),
+        ("stable-diffusion-xl-base-1.0", 2, "cpu_offload"),
+        ("stable-diffusion-xl-base-1.0", 2, "sequential_cpu_offload"),
+    ],
+)
+def test_cpu_offloading_is_not_combined_with_a_device_map(
+    monkeypatch, name, gpus, option
+):
+    from ..stable_diffusion import core
+
+    class FakeComponent:
+        @classmethod
+        def from_pretrained(cls, path, **kwargs):
+            return cls()
+
+    class FakePipeline:
+        def __init__(self, device_map):
+            self.hf_device_map = device_map
+            self.offloaded = None
+
+        @classmethod
+        def from_pretrained(cls, path, device_map=None, **kwargs):
+            return cls(device_map)
+
+        def _offload(self, option):
+            if self.hf_device_map is not None:
+                raise ValueError("a device map is active")  # as Diffusers does
+            self.offloaded = option
+
+        def enable_model_cpu_offload(self):
+            self._offload("cpu_offload")
+
+        def enable_sequential_cpu_offload(self):
+            self._offload("sequential_cpu_offload")
+
+    def get_quantize_config(self, method, quantization, module):
+        self._has_bnb_quantization = True
+
+    monkeypatch.setitem(
+        sys.modules,
+        "diffusers",
+        SimpleNamespace(AutoPipelineForText2Image=FakePipeline),
+    )
+    monkeypatch.setattr(core, "gpu_count", lambda: gpus)
+    monkeypatch.setattr(DiffusionModel, "_get_layer_cls", lambda *_: FakeComponent)
+    monkeypatch.setattr(DiffusionModel, "_get_quantize_config", get_quantize_config)
+    spec = match_diffusion(name)
+    kwargs = dict(spec.default_model_config or {})
+    if option:
+        kwargs[option] = True
+    model = DiffusionModel("uid", "/models/image", model_spec=spec, **kwargs)
+    model.load()
+
+    assert model._model.offloaded == option
+    assert model._model.hf_device_map == (None if option else "balanced")
+
+
+@pytest.mark.parametrize("quantization", ["4-bit", "nf4"])
+def test_sequential_cpu_offload_refuses_4bit_weights(quantization):
+    spec = match_diffusion("sd3.5-large")
+    model = DiffusionModel("uid", model_spec=spec, sequential_cpu_offload=True)
+    with pytest.raises(ValueError, match="use cpu_offload"):
+        model._get_quantize_config("bnb", quantization, "diffusers.models")
 
 
 @pytest.mark.parametrize("mode", ["RGBA", "LA", "L", "P"])

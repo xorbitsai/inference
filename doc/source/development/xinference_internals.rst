@@ -25,15 +25,19 @@ hostname), so actors on different computing nodes can communicate with each othe
 
 RESTful API
 ===========
-The RESTful API is implemented using `FastAPI <https://github.com/tiangolo/fastapi>`_, as specified in
-`api/restful_api.py <https://github.com/xorbitsai/inference/tree/main/xinference/api/restful_api.py>`_.
+In ``xinference/api/restful_api.py``, ``RESTfulAPI`` creates the `FastAPI <https://github.com/fastapi/fastapi>`_
+application, configures middleware, manages startup and shutdown, and binds handler functions as methods.
 
-::
+To trace a request, start in ``xinference/api/routers/``. For example, ``routers/models.py`` registers
+``GET /v1/models`` with ``api.list_models``. The implementation lives in ``handlers/models.py``.
+Some routes use a function defined in the router module itself, as in ``routers/admin.py``.
 
-  self._router.add_api_route("/status", self.get_status, methods=["GET"])
+.. code-block:: python
 
-This is an example of the API ``/status``, it's corresponding function is ``get_status``. You can add connection
-between RESTful API and the backend function you want in `api/restful_api.py <https://github.com/xorbitsai/inference/tree/main/xinference/api/restful_api.py>`_.
+    router.add_api_route("/status", get_status, methods=["GET"])
+
+``gateway.py`` handles HTTP forwarding and fallback between chat targets.
+Shared logic for server-sent events (SSE), client disconnects, and stream cleanup lives in ``streaming.py``.
 
 Command Line
 ============
@@ -224,10 +228,9 @@ Code Walkthrough
 
 The main code is located in the `xinference/ <https://github.com/xorbitsai/inference/tree/main/xinference>`_:
 
-- `api/ <https://github.com/xorbitsai/inference/tree/main/xinference/api>`_: `restful_api.py <https://github.com/xorbitsai/inference/tree/main/xinference/api/restful_api.py>`_
-  is the core part that sets up and runs the RESTful APIs.
-  It integrates an authentication service (the specific code is located in `oauth2/ <https://github.com/xorbitsai/inference/tree/main/xinference/api/oauth2>`_),
-  as some or all endpointsrequire user authentication.
+- In `api/ <https://github.com/xorbitsai/inference/tree/main/xinference/api>`_, register paths and permissions
+  in ``routers/``, implement endpoints in ``handlers/``, and bind the handlers to ``RESTfulAPI`` in ``restful_api.py``.
+  Authentication code lives in `oauth2/ <https://github.com/xorbitsai/inference/tree/main/xinference/api/oauth2>`_.
 
 - `client/ <https://github.com/xorbitsai/inference/tree/main/xinference/client>`_: This is the client of Xinference.
 

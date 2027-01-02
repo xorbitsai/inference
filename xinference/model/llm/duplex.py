@@ -42,6 +42,7 @@ class FullDuplexModel(LLM):
     vision = False
     tools = False
     architecture: str
+    family_name: str | None = None
     format_name: str
 
     def __init__(self, model_uid, model_family, model_path, config=None):
@@ -54,6 +55,12 @@ class FullDuplexModel(LLM):
 
     @classmethod
     def match_json(cls, llm_family, llm_spec, quantization):
+        # Several MiniCPM-o generations share the same HF architecture.
+        if (
+            cls.family_name
+            and (llm_family.model_family or llm_family.model_name) != cls.family_name
+        ):
+            return False, f"Requires the {cls.family_name} model family"
         if (
             TASK not in llm_family.model_ability
             or not llm_family.has_architecture(cls.architecture)

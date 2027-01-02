@@ -31,7 +31,11 @@ import torch
 from ....device_utils import get_available_device
 from ..utils import MAX_IMAGE_SEED, handle_image_result, resolve_image_seed_list
 from .config import ImageBatchingConfig
-from .features import VAE_UPCAST_PIPELINES, _denoiser_attr
+from .features import (
+    SEQUENCE_FIRST_TEXT_ENCODER_PIPELINES,
+    VAE_UPCAST_PIPELINES,
+    _denoiser_attr,
+)
 from .fusion import BatchCoordinator, ForwardCoalescer
 from .scheduler import BatchingRequest, ImageBatchBackend, RequestCancelled
 
@@ -308,6 +312,8 @@ class DiffusersBatchBackend(ImageBatchBackend):
     # -- text encoder coalescing / prompt cache -------------------------
     def _install_text_encoder_coalescers(self) -> None:
         if not self._config.coalesce_text_encoder:
+            return
+        if type(self._pipeline).__name__ in SEQUENCE_FIRST_TEXT_ENCODER_PIPELINES:
             return
         # Text encoders are cheaper than the denoiser, but some pipelines issue
         # several encode calls per request.  Keep the text window small so a

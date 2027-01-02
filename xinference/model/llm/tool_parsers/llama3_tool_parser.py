@@ -11,6 +11,11 @@ from .abstract_tool_parser import ToolParser
 
 logger = logging.getLogger(__name__)
 
+# Llama 3.1 and 3.3 can start a tool call with this special token when the
+# system prompt says "Environment: ipython", as the chat template does for
+# tools. Engines that keep special tokens leave it in the text.
+PYTHON_TAG = "<|python_tag|>"
+
 
 @dataclass
 class Llama3StreamState:
@@ -84,9 +89,17 @@ class Llama3ToolParser(ToolParser):
                 return [(None, name, arguments)]
         return [(model_output, None, None)]
 
+    @staticmethod
+    def _may_start_call(text: str) -> bool:
+        """Return whether text can still turn out to be a tool call."""
+        stripped = text.strip()
+        return PYTHON_TAG.startswith(stripped) or stripped.removeprefix(
+            PYTHON_TAG
+        ).lstrip().startswith("{")
+
     def _leading_call(self, text: str) -> Tuple[int, List[Tuple]]:
-        leading = len(text) - len(text.lstrip())
-        candidate = text[leading:]
+        candidate = text.lstrip().removeprefix(PYTHON_TAG).lstrip()
+        leading = len(text) - len(candidate)
         if not candidate.startswith("{") or "}" not in candidate:
             return 0, []
         try:
@@ -126,9 +139,7 @@ class Llama3ToolParser(ToolParser):
         return 0, []
 
     def flush_streaming_content(self, text: str) -> Optional[str]:
-        if not text.strip():
-            return text
-        if text.lstrip().startswith("{") and not self._leading_call(text)[0]:
+        if self._may_start_call(text) and not self._leading_call(text)[0]:
             return text
         return None
 
@@ -144,15 +155,13 @@ class Llama3ToolParser(ToolParser):
             return None
         if state is not None and state.settled:
             return [(delta_text, None, None)]
-        candidate = current_text.lstrip()
-        if not candidate:
-            return None
-
         previous = previous_text[-1] if previous_text else ""
-        if not candidate.startswith("{"):
+        if not self._may_start_call(current_text):
             if state is not None:
                 state.settled = True
-            return [(delta_text if previous.strip() else current_text, None, None)]
+            # Nothing was sent while the text could still be a call.
+            held = self._may_start_call(previous)
+            return [(current_text if held else delta_text, None, None)]
 
         if state is None and self._leading_call(previous)[0]:
             return [(delta_text, None, None)]

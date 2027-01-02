@@ -176,6 +176,9 @@ class F5TTSMLXModel(MLXModelThreadMixin):
                 raise InvalidAudioInputError("`prompt_text` cannot be empty")
 
         audio, sr = sf.read(prompt_speech_path)
+        if audio.ndim > 1:
+            # F5-TTS expects mono audio.
+            audio = audio.mean(axis=1)
         audio = ensure_sample_rate(audio, sr, SAMPLE_RATE)
 
         audio = mx.array(audio)
@@ -184,7 +187,9 @@ class F5TTSMLXModel(MLXModelThreadMixin):
             f"Got reference audio with duration: {ref_audio_duration:.2f} seconds"
         )
 
-        rms = mx.sqrt(mx.mean(mx.square(audio)))
+        rms = mx.sqrt(mx.mean(mx.square(audio))).item()
+        if not np.isfinite(rms) or rms <= 0:
+            raise InvalidAudioInputError("Prompt audio must have finite, nonzero RMS")
         if rms < TARGET_RMS:
             audio = audio * TARGET_RMS / rms
 

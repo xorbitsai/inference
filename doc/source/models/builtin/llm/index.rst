@@ -491,6 +491,11 @@ The following is a list of built-in LLM in Xinference:
      - 40960
      - Full-duplex speech and visual interaction on a continuous audio clock. Use the realtime WebSocket endpoint.
 
+   * - :ref:`minicpm-o-5.5 <models_llm_minicpm-o-5.5>`
+     - full_duplex, audio, vision, omni
+     - 262144
+     - Native full-duplex audio and visual interaction with optional client-side function calls. Use the realtime WebSocket endpoint.
+
    * - :ref:`minicpm-v-2.6 <models_llm_minicpm-v-2.6>`
      - chat, vision
      - 32768
@@ -1120,6 +1125,8 @@ The following is a list of built-in LLM in Xinference:
    minicpm-2b-sft-fp32
   
    minicpm-o-4.5
+
+   minicpm-o-5.5
 
    minicpm-v-2.6
   

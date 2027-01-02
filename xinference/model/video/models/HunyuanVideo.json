@@ -12,7 +12,9 @@
       "transformer_torch_dtype": "bfloat16",
       "torch_dtype": "float16"
     },
-    "default_generate_config": {},
+    "default_generate_config": {
+      "fps": 24
+    },
     "virtualenv": {
       "packages": [
         "diffusers>=0.33.0 ; #engine# == \"diffusers\"",

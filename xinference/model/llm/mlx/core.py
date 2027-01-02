@@ -49,6 +49,7 @@ import xoscar as xo
 from .... import inference_diagnostics
 from ....cache_isolation import cache_scope, redact_cache_salt, validate_cache_salt
 from ....constants import XINFERENCE_MAX_TOKENS, XINFERENCE_TRUST_REMOTE_CODE
+from ....core.replica_capabilities import InferenceFeature
 from ....core.replica_load import EngineLoad
 from ....fields import max_tokens_field
 from ....types import (
@@ -64,7 +65,7 @@ from ...utils import check_dependency_available
 from ..context_length import ContextLengthExceeded
 from ..core import LLM, chat_context_var
 from ..llm_family import LLMFamilyV2, LLMSpecV1
-from ..media import validate_messages_media
+from ..media import upright_images, validate_messages_media
 from ..prefill import PrefillMixin
 from ..qwen4 import (
     QWEN4_MOE_ARCHITECTURE,
@@ -1093,9 +1094,21 @@ class MLXModel(PrefillMixin, LLM, ChatModelMixin):
 
     supports_cache_salt = True
     supports_tool_controls = True
+    supports_shared_prefix_budget = False
+    sampling_features: frozenset[InferenceFeature] = frozenset({"text_response_format"})
     _rank_to_addresses: Optional[Dict[int, str]]
     _context_length_limit: Optional[int] = None
     allow_batch: bool = False
+
+    def get_inference_capabilities(self) -> set[InferenceFeature]:
+        features = super().get_inference_capabilities()
+        if getattr(self, "_xavier", None) is None:
+            features.add("response_format")
+            if "tools" in features:
+                features.add("forced_tool_choice")
+        elif not self.supports_shared_prefix_budget:
+            features.discard("thinking_budget")
+        return features
 
     def __init__(
         self,
@@ -3791,7 +3804,7 @@ class MLXVisionModel(MLXModel, ChatModelMixin):
                 **full_context_kwargs,
             )
             prompt = self._prepare_reasoning_prompt(prompt, generate_config or {})
-            images, video_inputs = process_vision_info(messages)
+            images, video_inputs = process_vision_info(upright_images(messages))
             if video_inputs:
                 raise ValueError("Not support video input now.")
             if not images:

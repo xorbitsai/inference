@@ -154,6 +154,7 @@ def api_client(monkeypatch):
     api._set_trace_model_type = Mock()
     api._check_model_access = Mock()
     api._get_supervisor_ref = AsyncMock()
+    api._get_supervisor_ref.return_value.describe_model.return_value = {}
     api._report_error_event = AsyncMock()
     api._add_running_task = Mock()
     app = FastAPI()
@@ -1691,13 +1692,13 @@ async def test_diffusers_null_image_size(api_client):
 async def test_diffusers_streamed_image_edit_failure_origin(
     api_client, monkeypatch, size, model_error, origin, message
 ):
-    from .. import restful_api as restful_api_module
+    from ..handlers import images
     from ..streaming_outcome import FailureOrigin
 
     call_model = _stub_diffusers_model(api_client)
     call_model.side_effect = model_error
-    report = Mock(wraps=restful_api_module.report_stream_failure)
-    monkeypatch.setattr(restful_api_module, "report_stream_failure", report)
+    report = Mock(wraps=images.report_stream_failure)
+    monkeypatch.setattr(images, "report_stream_failure", report)
     body = {"model": "test", "prompt": "a fox", "size": size, "stream": "true"}
 
     async with api_client.client as client:
@@ -3048,7 +3049,7 @@ def vllm_audio_actor(api_client, request):
         (
             "asr",
             "/v1/audio/transcriptions",
-            {"response_format": "text"},
+            {"response_format": "invalid_format"},
             "Supported transcription formats are json and verbose_json",
         ),
         (
@@ -3965,7 +3966,7 @@ async def test_media_request_id_conflict_returns_409(
 async def test_streamed_image_edit_reports_replica_request_id_conflict(monkeypatch):
     """A shared replica can reject the request_id after the SSE headers are sent."""
     from ...core.utils import CancelMixin
-    from .. import restful_api as restful_api_module
+    from ..handlers import images
     from ..streaming_outcome import FailureOrigin
 
     model = SimpleNamespace(uid=b"test-rep0")
@@ -3984,8 +3985,8 @@ async def test_streamed_image_edit_reports_replica_request_id_conflict(monkeypat
     api._get_supervisor_ref = AsyncMock()
     supervisor = api._get_supervisor_ref.return_value
     supervisor.describe_model = AsyncMock(return_value={"model_name": "test"})
-    report = Mock(wraps=restful_api_module.report_stream_failure)
-    monkeypatch.setattr(restful_api_module, "report_stream_failure", report)
+    report = Mock(wraps=images.report_stream_failure)
+    monkeypatch.setattr(images, "report_stream_failure", report)
     app = _logging_app("/v1/images/edits", api.create_image_edits)
     with patch(
         "xinference.api.restful_api.require_model",
@@ -4144,6 +4145,57 @@ async def test_speech_defaults_omitted_or_null_response_format(api_client, optio
     assert response.status_code == 200, response.text
     api_client.model.speech.assert_awaited_once()
     assert api_client.model.speech.await_args.kwargs["response_format"] == "mp3"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "options,fmt",
+    [
+        ({"instruct": "piano", "cot": True}, "wav"),
+        ({"kwargs": '{"instruct":"piano","cot":true}', "response_format": None}, "wav"),
+        (
+            {"instruct": "piano", "kwargs": '{"cot":true}', "response_format": "mp3"},
+            "mp3",
+        ),
+    ],
+)
+async def test_groovamusic_speech_options_by_replica(api_client, options, fmt):
+    supervisor = api_client.api._get_supervisor_ref.return_value
+    supervisor.describe_model.return_value = {"model_family": "groovamusic"}
+    body = {"model": "test", "input": "[verse]\n明月", **options}
+    async with api_client.client as client:
+        response = await client.post("/v1/audio/speech", json=body)
+    assert response.status_code == 200, response.text
+    supervisor.describe_model.assert_awaited_once_with(
+        "test", selected_replica_uid="test-rep0"
+    )
+    call = api_client.model.speech.await_args.kwargs
+    assert call["instruct"] == "piano" and call["cot"] is True
+    assert call["response_format"] == fmt
+    assert (
+        response.headers["content-type"]
+        == {"wav": "audio/wav", "mp3": "audio/mpeg"}[fmt]
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"kwargs": '{"instruct":"jazz"}'},
+        {"kwargs": '{"cot":true}', "cot": False},
+        {"kwargs": '{"response_format":"wav"}'},
+        {"input": 123},
+        {"stream": "false"},
+    ],
+)
+async def test_groovamusic_speech_rejects_invalid_fields(api_client, options):
+    supervisor = api_client.api._get_supervisor_ref.return_value
+    supervisor.describe_model.return_value = {"model_family": "groovamusic"}
+    body = {"model": "test", "input": "lyrics", "instruct": "folk", **options}
+    async with api_client.client as client:
+        response = await client.post("/v1/audio/speech", json=body)
+    _assert_client_error(response, api_client)
 
 
 @pytest.mark.asyncio

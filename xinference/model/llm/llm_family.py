@@ -258,6 +258,7 @@ class LLMFamilyV2(BaseModel, ModelInstanceInfoMixin):
     is_builtin: bool = False
 
     _matched_chat_tools: Optional[bool] = None
+    _model_path_supplied: bool = False
 
     class Config:
         extra = "allow"
@@ -318,15 +319,18 @@ class LLMFamilyV2(BaseModel, ModelInstanceInfoMixin):
             return None
         return get_tool_parser_group(self.tool_parser)
 
-    def to_description(self):
+    @property
+    def supports_chat_tools(self) -> bool:
         from .utils import supports_chat_tools
 
+        if self._matched_chat_tools is not None:
+            return self._matched_chat_tools
+        return supports_chat_tools(self.model_family or self.model_name)
+
+    def to_description(self):
         spec = self.model_specs[0]
         effort = self.get_reasoning_effort()
         family = self.model_family or self.model_name
-        supports_tools = self._matched_chat_tools
-        if supports_tools is None:
-            supports_tools = supports_chat_tools(family)
         return {
             "model_type": "LLM",
             "address": getattr(self, "address", None),
@@ -339,7 +343,7 @@ class LLMFamilyV2(BaseModel, ModelInstanceInfoMixin):
             "model_format": spec.model_format,
             "model_size_in_billions": spec.model_size_in_billions,
             "model_family": family,
-            "supports_chat_tools": supports_tools,
+            "supports_chat_tools": self.supports_chat_tools,
             "quantization": spec.quantization,
             "multimodal_projector": getattr(self, "multimodal_projector", None),
             "model_hub": spec.model_hub,
@@ -842,6 +846,8 @@ def match_llm(
             if quantization and matched_quantization is None:
                 continue
             _llm_family = family.copy()
+            # A local launch still matches a hub spec for its metadata.
+            _llm_family._model_path_supplied = bool(model_path)
             if isinstance(spec, MLXLLMSpecV2) and spec.language_model_only:
                 _llm_family.model_ability = [
                     ability for ability in family.model_ability if ability != "vision"

@@ -92,7 +92,7 @@ def _parameters(body: Submission) -> dict:
         data = schema.parse_obj(body.parameters).dict(exclude_none=True)
         # Reject an invalid count like the direct media routes do, instead of
         # admitting a task that can only fail while it holds the active slot.
-        from ..restful_api import _check_media_count
+        from ..handlers.common import _check_media_count
 
         _check_media_count(data.get("n"), video=not image)
         kwargs = json.loads(data.get("kwargs") or "{}")

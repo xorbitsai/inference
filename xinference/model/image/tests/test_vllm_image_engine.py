@@ -146,7 +146,6 @@ def test_load_lets_omni_detect_the_pipeline(monkeypatch):
 def fake_vllm_omni_sampling_params():
     @dataclasses.dataclass
     class FakeSamplingParams:
-        negative_prompt: Optional[str] = None
         width: Optional[int] = None
         height: Optional[int] = None
         num_inference_steps: Optional[int] = None
@@ -210,6 +209,34 @@ def test_build_sampling_params_random_seed(fake_vllm_omni_sampling_params, seed)
     params = model._build_sampling_params(1, 512, 512, {"seed": seed})
     assert isinstance(params.seed, int)
     assert params.seed >= 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "model_name,options,expected",
+    [
+        ("FLUX.1-dev", {}, 3.5),
+        ("sd3.5-medium", {}, 7.0),
+        ("sd3.5-medium", {"guidance_scale": None}, 7.0),
+        ("sd3.5-medium", {"guidance_scale": 0}, 0),
+        ("Z-Image", {}, 4),
+    ],
+)
+async def test_default_guidance_scale(
+    fake_vllm_omni_sampling_params, model_name, options, expected
+):
+    """vLLM-Omni runs these pipelines with 1.0 when a request does not set it."""
+    calls = []
+
+    class _Omni:
+        def generate(self, prompt, sampling_params_list):
+            calls.extend(sampling_params_list)
+            return [types.SimpleNamespace(images=[Image.new("RGB", (4, 4))])]
+
+    model = VLLMDiffusionModel("uid", "/path", model_spec=_get_spec(model_name))
+    model._model = _Omni()
+    await model.text_to_image("a cat", response_format="b64_json", **options)
+    assert [params.guidance_scale for params in calls] == [expected]
 
 
 def test_extract_images():
@@ -606,6 +633,45 @@ async def test_serial_fallback_without_engine_internals(
     assert generate_calls == ["a cat"]
     assert len(result["data"]) == 1
     assert result["data"][0]["b64_json"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("has_prompt_builder", [True, False])
+@pytest.mark.parametrize("negative_prompt", ["blurry", "", None])
+async def test_negative_prompt_is_part_of_the_prompt(
+    monkeypatch, fake_vllm_omni_sampling_params, negative_prompt, has_prompt_builder
+):
+    # The signature since vllm-omni 0.28.
+    def build_text_to_image_prompt(model_class_name, prompt, height=None, width=None):
+        return {**prompt, "built_for": (model_class_name, width, height)}
+
+    prompts = []
+
+    def generate(prompt, sampling_params_list):
+        prompts.append(prompt)
+        return [types.SimpleNamespace(images=[Image.new("RGB", (4, 4))])]
+
+    expected = {"prompt": "a cat"}
+    if negative_prompt:
+        expected["negative_prompt"] = negative_prompt
+    if has_prompt_builder:
+        extras = types.ModuleType("vllm_omni.model_extras")
+        extras.get_model_class_name = lambda omni: "QwenImagePipeline"
+        extras.build_text_to_image_prompt = build_text_to_image_prompt
+        monkeypatch.setitem(sys.modules, "vllm_omni.model_extras", extras)
+        expected["built_for"] = ("QwenImagePipeline", 64, 32)
+    elif not negative_prompt:
+        expected = "a cat"
+
+    model = VLLMDiffusionModel("uid", "/path", model_spec=_get_spec("Qwen-Image"))
+    model._model = types.SimpleNamespace(generate=generate)
+    await model.text_to_image(
+        "a cat",
+        size="64*32",
+        response_format="b64_json",
+        negative_prompt=negative_prompt,
+    )
+    assert prompts == [expected]
 
 
 def test_builtin_specs_have_vllm_virtualenv_marker():

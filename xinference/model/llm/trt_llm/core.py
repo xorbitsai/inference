@@ -171,6 +171,13 @@ class TRTLLMModel(PrefillMixin, LLM, ChatModelMixin):
         )
 
         config = dict(self._model_config)
+        # Mixed deployments can disable Xinference weight retention for all
+        # replicas. Neither TRT's engine nor Xavier accepts this platform flag.
+        if "enable_weight_cache" in config:
+            from ..weight_cache import parse_weight_cache_option
+
+            if parse_weight_cache_option(config.pop("enable_weight_cache")):
+                raise ValueError("enable_weight_cache requires vLLM or SGLang")
         connector = config.get("kv_connector_config")
         if connector is not None:
             if (

@@ -13,6 +13,9 @@ Open **Performance Tests**, select a running chat model, and start a test. You c
 
    Configure a benchmark for a running chat model.
 
+Throughput and latency (default)
+--------------------------------
+
 Configure the approximate input token target, maximum output tokens, comma-separated concurrency points, requests per point, warmup requests, and random seed. When a separate token-count endpoint is unavailable, calibration uses single-token chat requests and their prompt usage; these probes are excluded from measurements. Actual input and output lengths come from response usage; models may stop before the output limit. Warmup is excluded, and each concurrency point uses independent synthetic prompts. Server caches are not flushed.
 
 Tests run sequentially in background processes on the API host and send requests through the Xinference chat API, including its replica routing. Closing the page does not stop a test. Stop a task before deleting it. Results, logs, and configuration snapshots are saved under ``XINFERENCE_HOME/benchmarks``. Restarting the API server interrupts active tasks and preserves their history.
@@ -41,3 +44,36 @@ API example::
 
     curl -H "Authorization: Bearer $TOKEN" \
       http://localhost:9997/v1/benchmarks
+
+Output consistency (experimental)
+---------------------------------
+
+To compare serial and concurrent replies, install KV Retrace 0.4.0 in the API
+server's Python environment. Throughput tests do not need it.
+
+.. code-block:: bash
+
+    python -m pip install 'git+https://github.com/nickfast2025/kvretrace.git@eb353729f811a4f1fcacfd7e5bfa47ce6d02c100'
+
+Start this test via REST. For each prompt and concurrency level (2 to 64 clients),
+the runner sends two serial requests at temperature zero. Only matching replies
+trigger concurrent requests. This example sends up to four requests to a live model.
+
+.. code-block:: bash
+
+    curl -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+      -d '{"model_uid":"my-model","runner":"kvretrace","case_ids":["water"],"concurrency":[2]}' \
+      http://localhost:9997/v1/benchmarks
+
+Omit ``case_ids`` to test all six prompts (``addition``, ``bicycle``, ``water``,
+``zh-summary``, ``extract`` and ``sequence``). Use a model that returns visible
+text. KV Retrace treats ``content: null`` as a failed request.
+
+In the test history, read the log summary, stop the job or export JSON.
+The model may finish requests it has already received. View consistency
+tests separately from throughput tests.
+
+In ``GET /v1/benchmarks/{id}``, ``comparisons`` counts comparable concurrent
+replies and ``changed`` counts those that differ from the serial reply.
+Append ``/export`` for individual comparisons without reply text.
+A different reply can still be correct.
