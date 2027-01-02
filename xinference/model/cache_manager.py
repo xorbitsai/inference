@@ -59,10 +59,12 @@ class CacheManager:
             os.unlink(cache_dir)
         return link_model_uri(src_root, cache_dir)
 
-    def _link_snapshot(self, download_dir: str, cache_dir: str) -> None:
+    def _link_snapshot(
+        self, download_dir: str, cache_dir: str, ignore_patterns=None
+    ) -> None:
         from .utils import create_symlink
 
-        create_symlink(download_dir, cache_dir)
+        create_symlink(download_dir, cache_dir, ignore_patterns=ignore_patterns)
 
     def _cache(self, *, use_shared_hf_snapshot: bool = False) -> str:
         from .utils import IS_NEW_HUGGINGFACE_HUB, retry_snapshot_download
@@ -123,8 +125,11 @@ class CacheManager:
                 revision=self._model_family.model_revision,
                 **use_symlinks,
             )
+        ignore_patterns = cache_config.get("ignore_patterns") if cache_config else None
         if link_snapshot:
-            self._link_snapshot(download_dir, cache_dir)
+            self._link_snapshot(
+                download_dir, cache_dir, ignore_patterns=ignore_patterns
+            )
         return cache_dir
 
     def cache(self) -> str:
