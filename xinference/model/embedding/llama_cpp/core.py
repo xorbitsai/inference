@@ -25,7 +25,7 @@ from packaging import version
 from ....core.replica_load import EngineLoad
 from ....types import Embedding
 from ....utils import dependency_import_guard
-from ..._llamacpp import configure_gpu_layers, context_length_error
+from ..._llamacpp import configure_gpu_layers, rejected_input_error
 from ...batch import BatchMixin
 from ...llama_cpp_load import LlamaCppSchedulerLoad
 from ...utils import check_dependency_available
@@ -251,8 +251,8 @@ class XllamaCppEmbeddingModel(EmbeddingModel, BatchMixin):
                 result = self._llm.handle_embeddings(data)
             error = _get_error_payload(result)
             if error:
-                if context_error := context_length_error(error):
-                    raise context_error
+                if input_error := rejected_input_error(error):
+                    raise input_error
                 raise RuntimeError(_error_message(error))
             result["model_replica"] = self._model_uid
             return Embedding(**result)
@@ -273,8 +273,8 @@ class XllamaCppEmbeddingModel(EmbeddingModel, BatchMixin):
 
         r = q.get()
         if type(r) is _Error:
-            if context_error := context_length_error(r.msg):
-                raise context_error
+            if input_error := rejected_input_error(r.msg):
+                raise input_error
             raise Exception(_error_message(r.msg))
         r["model_replica"] = self._model_uid
         return Embedding(**r)  # type: ignore

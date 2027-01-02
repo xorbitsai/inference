@@ -17,6 +17,7 @@ import logging
 import pprint
 from typing import Any, List, Optional
 
+from ..core.exceptions import InvalidModelRequestError
 from .llm.context_length import ContextLengthExceeded
 
 logger = logging.getLogger(__name__)
@@ -31,6 +32,15 @@ def context_length_error(error: Any) -> Optional[ContextLengthExceeded]:
             max_model_len=error.get("n_ctx"),
             diagnostic_code="LLAMA_CPP_PROMPT_LENGTH_REJECTED",
         )
+    return None
+
+
+def rejected_input_error(error: Any) -> Optional[ValueError]:
+    """Convert llama.cpp's rejection of an input (code 400), if ``error`` is one."""
+    if context_error := context_length_error(error):
+        return context_error
+    if isinstance(error, dict) and error.get("code") == 400:
+        return InvalidModelRequestError(str(error.get("message") or error))
     return None
 
 

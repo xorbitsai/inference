@@ -18,6 +18,8 @@ import shutil
 
 import pytest
 
+from .....core.exceptions import InvalidModelRequestError
+from ....llm.context_length import ContextLengthExceeded
 from ...cache_manager import RerankCacheManager as CacheManager
 from ...core import (
     LlamaCppRerankSpecV1,
@@ -76,25 +78,29 @@ def test_rerank_model_returns_document_objects(return_documents, top_n):
 
 
 @pytest.mark.parametrize("nested", [False, True])
-def test_rerank_model_raises_xllamacpp_error(nested):
-    message = "Field 'documents': documents must not be empty"
-    error = {
-        "code": 400,
-        "message": message,
-        "type": "invalid_request_error",
-    }
+@pytest.mark.parametrize(
+    "code,error_type,expected",
+    [
+        # The API answers 400 to the first two.
+        (400, "invalid_request_error", InvalidModelRequestError),
+        (400, "exceed_context_size_error", ContextLengthExceeded),
+        (500, "server_error", Exception),
+    ],
+)
+def test_rerank_model_raises_xllamacpp_error(nested, code, error_type, expected):
+    message = "input (605 tokens) is too large to process."
+    error = {"code": code, "message": message, "type": error_type}
     model = XllamaCppRerankModel.__new__(XllamaCppRerankModel)
     model._llm = _FakeLlamaCppServer({"error": error} if nested else error)
 
-    with pytest.raises(Exception, match="documents must not be empty") as exc_info:
-        model.rerank([], "query", None, None, False, False)
+    with pytest.raises(Exception) as exc_info:
+        model.rerank(["document"], "query", None, None, False, False)
 
+    assert type(exc_info.value) is expected
     assert str(exc_info.value) == message
 
 
 def test_rerank_model_rejects_max_chunks_per_doc():
-    from .....core.exceptions import InvalidModelRequestError
-
     model = XllamaCppRerankModel.__new__(XllamaCppRerankModel)
     model._llm = _FakeLlamaCppServer(
         {

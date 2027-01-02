@@ -255,6 +255,46 @@ class _RecordingLlamaCppServer:
         }
 
 
+@pytest.mark.parametrize("report_load", [False, True])
+def test_rejected_input_fails_only_its_own_request(report_load):
+    from xoscar.batch import _ExtensibleWrapper
+
+    from .....core.exceptions import InvalidModelRequestError
+    from ....batch import BatchRequestError
+
+    message = (
+        "input (602 tokens) is too large to process. increase the physical batch "
+        "size (current batch size: 512)"
+    )
+
+    class Server(_RecordingLlamaCppServer):
+        def handle_embeddings(self, data):
+            if "long" in data["input"]:
+                return {
+                    "error": {
+                        "code": 400,
+                        "message": message,
+                        "type": "invalid_request_error",
+                    }
+                }
+            return super().handle_embeddings(data)
+
+    model = XllamaCppEmbeddingModel("mock", "/unused", TEST_MODEL_SPEC)
+    if report_load:
+        model.enable_engine_load_reporting()
+    model._llm = Server()
+    model._executor = _InlineExecutor()
+
+    short, long = model._func.batch(
+        _ExtensibleWrapper.delay("short"), _ExtensibleWrapper.delay("long")
+    )
+
+    assert len(short["data"]) == 1
+    assert isinstance(long, BatchRequestError)
+    assert isinstance(long.error, InvalidModelRequestError)
+    assert long.error.client_message == message
+
+
 @pytest.mark.parametrize("dimensions", [256, 2048, 0, "1024", 1024.0, True])
 def test_embedding_model_rejects_unsupported_request_dimensions(dimensions):
     from xoscar.batch import _ExtensibleWrapper
