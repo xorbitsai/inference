@@ -257,6 +257,46 @@ def test_inpainting_converts_image_to_rgb(mode):
     assert kwargs["mask_image"] is mask
 
 
+@pytest.mark.parametrize("size", ["100*75", ""])
+@pytest.mark.parametrize("mask_size", [(100, 75), (50, 38)])
+@pytest.mark.parametrize("unet, padded", [(Mock(), (104, 80)), (None, (112, 80))])
+def test_inpainting_pads_an_image_of_any_size(size, mask_size, unet, padded):
+    spec = SimpleNamespace(model_ability=["inpainting"], default_generate_config={})
+    model = DiffusionModel("test", model_spec=spec)
+    model._model = SimpleNamespace(unet=unet)
+    model._patch_prepare_latents = Mock(return_value=contextlib.nullcontext())
+    model._call_model = Mock(return_value={"data": ["image"]})
+    mask = Image.new("L", mask_size, 255)
+
+    model.inpainting(Image.new("RGB", (100, 75)), mask, prompt="a cat", size=size)
+
+    kwargs = model._call_model.call_args.kwargs
+    assert kwargs["image"].size == kwargs["mask_image"].size == padded
+    assert (kwargs["width"], kwargs["height"]) == padded
+    # The mask still covers the image, and the result is cropped back to it.
+    assert kwargs["mask_image"].getbbox() == (0, 0, 100, 75)
+    assert kwargs["is_padded"] and kwargs["origin_size"] == (100, 75)
+
+
+def test_inpainting_does_not_pad_for_a_requested_size():
+    spec = SimpleNamespace(model_ability=["inpainting"], default_generate_config={})
+    model = DiffusionModel("test", model_spec=spec)
+    model._model = SimpleNamespace(unet=Mock())
+    model._patch_prepare_latents = Mock(return_value=contextlib.nullcontext())
+    model._call_model = Mock(return_value={"data": ["image"]})
+    image, mask = Image.new("RGB", (100, 75)), Image.new("L", (100, 75))
+
+    model.inpainting(image, mask, prompt="a cat", size="64*48")
+
+    kwargs = model._call_model.call_args.kwargs
+    assert (kwargs["image"].size, kwargs["width"], kwargs["height"]) == (
+        (100, 75),
+        64,
+        48,
+    )
+    assert "is_padded" not in kwargs
+
+
 @pytest.mark.parametrize(
     "name",
     [
