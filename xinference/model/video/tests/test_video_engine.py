@@ -135,6 +135,47 @@ def test_video_engine_lookup_is_case_insensitive():
     ) == ("Wan2.1-1.3B", "MLX")
 
 
+@pytest.mark.parametrize("enable_virtual_env", [False, True])
+@pytest.mark.parametrize(
+    ("model_format", "quantization"),
+    [("MLX", "NONE"), ("mlx", "none"), ("Mlx", None), (None, "None")],
+)
+def test_create_video_model_matches_format_and_quantization_case_insensitively(
+    enable_virtual_env, model_format, quantization
+):
+    model = create_video_model_instance(
+        "uid",
+        "LTX-2-distilled",
+        model_path="/fake/path",
+        model_engine="mlx",
+        model_format=model_format,
+        quantization=quantization,
+        enable_virtual_env=enable_virtual_env,
+    )
+    assert isinstance(model, MLXVideoEngineModel)
+
+
+@pytest.mark.parametrize("enable_virtual_env", [False, True])
+@pytest.mark.parametrize(
+    ("model_format", "quantization"),
+    [("DIFFUSERS", "NONE"), ("MLX", "Q8_0")],
+)
+def test_video_model_still_rejects_unsupported_format_or_quantization(
+    enable_virtual_env, model_format, quantization
+):
+    with patch.object(VideoCacheManager, "cache") as cache:
+        with pytest.raises(ValueError, match="cannot be run on engine"):
+            create_video_model_instance(
+                "uid",
+                "LTX-2-distilled",
+                model_engine="mlx",
+                model_format=model_format,
+                quantization=quantization,
+                enable_virtual_env=enable_virtual_env,
+            )
+    cache.assert_not_called()
+
+
 def test_create_video_model_instance_records_default_engine():
     model = create_video_model_instance(
         "uid",

@@ -27,6 +27,7 @@ from contextvars import ContextVar
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any, Dict, List, Literal, Optional, Tuple, Union
 
+from ...core.replica_capabilities import InferenceFeature
 from ...core.utils import parse_replica_model_uid
 from ...types import PeftModelConfig
 from .reasoning_controls import (
@@ -70,6 +71,10 @@ class LLM(abc.ABC):
     supports_full_duplex = False
     allow_batch = False
     supports_tool_controls = False
+    # Forced selection needs extra decoding support beyond ordinary tool calls.
+    supports_forced_tool_choice = False
+    supports_shared_prefix_budget = True
+    sampling_features: frozenset[InferenceFeature] = frozenset()
     supports_parallel_tool_controls = True
     supports_native_request_priority = False
     supports_request_priority_fallback = True
@@ -163,7 +168,9 @@ class LLM(abc.ABC):
         prepare_prompt = getattr(self, "_prepare_reasoning_prompt", None)
         if prepare_prompt is not None:
             prompt = prepare_prompt(prompt, config)
-        return len(tokenizer.encode(prompt))
+        from .utils import drop_repeated_bos
+
+        return len(tokenizer.encode(drop_repeated_bos(prompt, tokenizer)))
 
     def _reasoning_effort_capability(self):
         resolver = getattr(self.model_family, "get_reasoning_effort", None)
@@ -171,6 +178,46 @@ class LLM(abc.ABC):
             resolver()
             if resolver
             else getattr(self.model_family, "reasoning_effort", None)
+        )
+
+    @classmethod
+    def declared_inference_capabilities(
+        cls,
+        *,
+        tools: bool,
+        forced: bool,
+        cache_salt: bool,
+        zero_priority: bool,
+        priority: bool,
+        thinking_budget: bool,
+    ) -> set[InferenceFeature]:
+        """Combine adapter declarations and loaded-model checks at lifecycle boundaries."""
+        features = set(cls.sampling_features)
+        if tools:
+            features.add("tools")
+            if forced:
+                features.add("forced_tool_choice")
+        if cache_salt:
+            features.add("cache_salt")
+        if zero_priority or priority:
+            features.add("zero_priority")
+        if priority:
+            features.add("priority")
+        if thinking_budget:
+            features.add("thinking_budget")
+        return features
+
+    def get_inference_capabilities(self) -> set[InferenceFeature]:
+        return self.declared_inference_capabilities(
+            tools=self.supports_tool_controls and self.model_family.supports_chat_tools,
+            forced=self.supports_forced_tool_choice,
+            cache_salt=self.supports_cache_salt,
+            zero_priority=self.supports_native_request_priority
+            or self.supports_request_priority_fallback,
+            priority=self.supports_chat_priority(),
+            thinking_budget=self.get_reasoning_capabilities()[
+                "supports_thinking_budget"
+            ],
         )
 
     def get_reasoning_capabilities(self) -> Dict[str, bool]:
@@ -541,7 +588,10 @@ class LLM(abc.ABC):
         # Seed-OSS writes its own start tag, and thinking_budget=0 closes reasoning
         # in the prompt, so a missing tag means there is no reasoning.
         seed_oss = self.model_family.reasoning_start_tag == "<seed:think>"
-        auto_insert_start_tag = "hybrid" not in abilities and not seed_oss
+        auto_insert_start_tag = (
+            "hybrid" not in abilities
+            or getattr(self.model_family, "tool_parser", None) == "hy4"
+        ) and not seed_oss
         # Initialize reasoning parser if model has reasoning ability
         parser_class = SeedOssReasoningParser if seed_oss else ReasoningParser
         self.reasoning_parser = parser_class(

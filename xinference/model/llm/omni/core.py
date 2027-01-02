@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import importlib.util
 import json
+import re
 import sys
 from abc import abstractmethod
 from pathlib import Path
@@ -36,6 +37,8 @@ class OmniModel(FullDuplexModel):
     native_module: str
     text = True
     interrupt = True
+    client_tools = False
+    update_instructions = False
     tool_names: tuple[str, ...] = ()
     capacity = 128
     python_max = (3, 15)
@@ -105,9 +108,11 @@ class OmniModel(FullDuplexModel):
             task = capabilities["tasks"][TASK]
             task.update(
                 interrupt=self.interrupt,
-                instructions=False,
+                instructions=self.update_instructions,
                 tool_names=list(self.tool_names),
             )
+            if self.client_tools:
+                task["accepts_session_tools"] = True
             if not self.text:
                 task["input"].remove("text")
                 del task["text_trigger"], task["initial_text_silence_ms"]
@@ -143,9 +148,18 @@ class OmniSession(DuplexInputSession):
     """Read native output independently of audio submission and tool results."""
 
     clear_event: str
+    parameters = DuplexInputSession.parameters | {"session_tools"}
 
     def __init__(self, model: OmniModel, config: dict, runtime: Any):
         super().__init__(model, config, runtime)
+        params = config.get("parameters", {})
+        self.session_tools: list[dict] = []
+        if "session_tools" in params:
+            if not model.client_tools:
+                raise RealtimeError("invalid_config", "Session tools are unavailable")
+            self.session_tools = self._parse_tools(params["session_tools"])
+            self.capabilities["tools"] = bool(self.session_tools)
+            self.capabilities["tool_names"] = [t["name"] for t in self.session_tools]
         self.native: Any = None
         self._reader: asyncio.Task | None = None
         self._drained = asyncio.Event()
@@ -157,6 +171,29 @@ class OmniSession(DuplexInputSession):
         self._ending = False
         self._needs_clock = False
         self._error: Exception | None = None
+
+    @staticmethod
+    def _parse_tools(tools: Any) -> list[dict]:
+        # Both engines accept flat Realtime function schemas. Keep the
+        # allowlist local to this connection, including for shared replicas.
+        if not isinstance(tools, list) or len(tools) > 16:
+            raise RealtimeError("invalid_config", "Expected at most 16 session tools")
+        functions: dict[str, dict] = {}
+        for tool in tools:
+            if (
+                not isinstance(tool, dict)
+                or tool.keys() - {"name", "description", "parameters", "type"}
+                or tool.get("type", "function") != "function"
+                or not isinstance(tool.get("name"), str)
+                or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", tool["name"])
+                or tool["name"] in functions
+                or not isinstance(tool.get("description", ""), str)
+                or not isinstance(tool.get("parameters"), dict)
+                or tool["parameters"].get("type") != "object"
+            ):
+                raise RealtimeError("invalid_config", "Invalid session tool definition")
+            functions[tool["name"]] = {"type": "function", **tool}
+        return list(functions.values())
 
     async def start(self) -> None:
         await self._open()
@@ -324,9 +361,13 @@ class OmniSession(DuplexInputSession):
                 arguments = json.loads(event.get("arguments", ""))
                 if not isinstance(arguments, dict):
                     raise ValueError
-                if name == "delegate" and (
-                    not isinstance(arguments.get("task"), str)
-                    or not arguments["task"].strip()
+                if (
+                    not self.session_tools
+                    and name == "delegate"
+                    and (
+                        not isinstance(arguments.get("task"), str)
+                        or not arguments["task"].strip()
+                    )
                 ):
                     raise ValueError
             except (TypeError, ValueError) as exc:

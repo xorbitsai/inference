@@ -359,7 +359,7 @@ def _convert_tools(
 
 
 def _apply_tool_choice(
-    tools: List[Dict[str, Any]], choice: Any
+    tools: List[Dict[str, Any]], choice: Any, custom_tools: Set[str]
 ) -> tuple[List[Dict[str, Any]], Any]:
     """Convert tool_choice, narrowing tools to the allowed_tools subset."""
     if choice == "required" and not tools:
@@ -377,6 +377,13 @@ def _apply_tool_choice(
         if name not in names:
             raise ResponsesProtocolError(
                 f"tool_choice names a tool that is not in tools: {name}",
+                param="tool_choice",
+            )
+        declared_type = "custom" if name in custom_tools else "function"
+        if entry["type"] != declared_type:
+            raise ResponsesProtocolError(
+                f"tool_choice selects {name} as {entry['type']}, "
+                f"but it is declared as {declared_type}",
                 param="tool_choice",
             )
         return name
@@ -457,6 +464,27 @@ def _chat_template_kwargs(raw: Dict[str, Any]) -> Dict[str, Any]:
     return kwargs
 
 
+_RESPONSES_PARAM_NAMES = {"max_tokens": "max_output_tokens"}
+
+
+def _validate_chat_body(body: Dict[str, Any]) -> None:
+    """Check the converted sampling parameters the way /v1/chat/completions does."""
+    from ..._compat import ValidationError
+    from ...types import CreateChatCompletion
+
+    try:
+        parsed = CreateChatCompletion.parse_obj(body)
+        for key in ("max_tokens", "temperature", "top_p"):
+            if key in body:
+                body[key] = getattr(parsed, key)
+    except ValidationError as exc:
+        error = exc.errors()[0]
+        name = str(error["loc"][0]) if error["loc"] else ""
+        param = _RESPONSES_PARAM_NAMES.get(name, name) or None
+        message = f"{param}: {error['msg']}" if param else error["msg"]
+        raise ResponsesProtocolError(message, param=param) from exc
+
+
 def parse_responses_request(raw: Any) -> ResponsesRequest:
     if not isinstance(raw, dict):
         raise ResponsesProtocolError("Request body must be a JSON object")
@@ -497,7 +525,7 @@ def parse_responses_request(raw: Any) -> ResponsesRequest:
                 "reasoning.effort must be a string", param="reasoning.effort"
             )
         body["reasoning_effort"] = effort
-    tools, choice = _apply_tool_choice(tools, raw.get("tool_choice"))
+    tools, choice = _apply_tool_choice(tools, raw.get("tool_choice"), custom_tools)
     if tools:
         body["tools"] = tools
         if choice is not None:
@@ -512,6 +540,8 @@ def parse_responses_request(raw: Any) -> ResponsesRequest:
         body["chat_template_kwargs"] = template_kwargs
     if stream:
         body["stream_options"] = {"include_usage": True}
+
+    _validate_chat_body(body)
 
     echo = {key: raw[key] for key in _ECHO_FIELDS if key in raw}
     return ResponsesRequest(

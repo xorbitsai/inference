@@ -2653,7 +2653,7 @@ def register_routes(api: "RESTfulAPI") -> None:
     )
 
     router.add_api_route(
-        "/v1/requests/{request_id}/progress",
+        "/v1/requests/{request_id:path}/progress",
         get_progress,
         methods=["GET"],
         dependencies=([Security(auth, scopes=["models:read"])] if is_auth else None),

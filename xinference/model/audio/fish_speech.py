@@ -224,7 +224,6 @@ class FishSpeechModel:
                 ),
                 temperature=kwargs.get("temperature", default_temperature),
                 streaming=stream,
-                format=response_format,
             )
         )
 

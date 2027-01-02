@@ -175,6 +175,7 @@ from .numa import (
     discover_gpu_topology,
     topology_probe_needed,
 )
+from .replica_capabilities import InferenceFeature, read_actor_capabilities
 from .resource import gather_node_info
 from .scheduler_recovery import read_recovery, valid_devices, write_recovery
 from .status_guard import StatusGuardActor
@@ -642,7 +643,7 @@ def _exclusive_venv_path_lock(
                 check_cancelled()
             stack.callback(venv_lock.release)
             check_cancelled()
-        if os.name == "nt":
+        if sys.platform == "win32":
             yield
             return
 
@@ -1272,7 +1273,10 @@ def _nvml_init_with_timeout(timeout: int = _NVML_INIT_TIMEOUT) -> bool:
     """
     import threading
 
-    if os.name == "nt" or threading.current_thread() is not threading.main_thread():
+    if (
+        sys.platform == "win32"
+        or threading.current_thread() is not threading.main_thread()
+    ):
         try:
             import pynvml
 
@@ -1400,6 +1404,9 @@ class ModelStatus:
     scale_in_owner: Optional[ControllerSession] = None
     scale_in_ticket: Optional[Tuple[str, int]] = None
     settled_scale_in_ticket: Optional[Tuple[str, int]] = None
+    inference_capabilities: Optional[frozenset[InferenceFeature]] = None
+    capability_revision: int = 0
+    capability_refresh_pending: bool = False
 
 
 @dataclass
@@ -3792,6 +3799,11 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 # The Supervisor checks the claim before it publishes the route,
                 # every time: its answer can be outdated when it arrives here.
                 replica_states[-1]["claimed"] = True
+            if self._uses_capability_routing(replica_model_uid):
+                status = self._model_uid_to_model_status.get(replica_model_uid)
+                replica_states[-1]["inference_capabilities"] = getattr(
+                    status, "inference_capabilities", None
+                )
             if prefill_routing_enabled(
                 launch_args.get("model_engine"), launch_args.get("prefill_admission")
             ):
@@ -3856,7 +3868,11 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 continue
             matched[uid] = args
             previous = record.get("_scheduler_last_gpus")
-            if args.get("gpu_idx") is None and valid_devices(previous):
+            if (
+                args.get("gpu_idx") is None
+                and previous is not None
+                and valid_devices(previous)
+            ):
                 devices = sorted(
                     d for d, owners in self._gpu_to_model_uids.items() if uid in owners
                 )
@@ -4337,7 +4353,8 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             previous = previous or args.get("_scheduler_last_gpus")
         preferred = None
         if (
-            valid_devices(previous)
+            previous is not None
+            and valid_devices(previous)
             and len(previous) == n_gpu
             and all(
                 dev in self._total_gpu_devices
@@ -6779,6 +6796,17 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             for package in setup_packages
             if not is_model_find_links_only_requirement(model_name, package)
         ]
+        # The upstream 5.5 vocoder distribution also pins incompatible
+        # Pillow/librosa versions. Resolve its runtime deps in the model spec
+        # and install just the vocoder code under the same setup lock.
+        vocoder = "minicpmo-utils==2.0.2"
+        install_vocoder = (
+            (model_engine or "").lower() == "vllm-omni"
+            and vocoder in active_packages
+            and (model_name == "MiniCPM-o-5.5" or "MiniCPMO" in (architectures or []))
+        )
+        if install_vocoder:
+            regular_packages.remove(vocoder)
         flash_attn_cuda_available = bool(flash_attn_packages) and (
             cls._is_cuda_device_available()
         )
@@ -6880,6 +6908,12 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                             stopped.set()
                             thread.join(timeout=1)
                     check_install_cancelled()
+                    if install_vocoder:
+                        from .virtual_env_manager import install_minicpmo_vocoder
+
+                        install_minicpmo_vocoder(
+                            virtual_env_manager, vocoder, conf, cancel_event
+                        )
                     if plan is not None and report_install_progress is not None:
                         report_install_progress(len(plan), len(plan), plan_labels)
 
@@ -8655,16 +8689,42 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             if current is None or (fence is None and current is model_ref):
                 self._model_uid_to_model_status.pop(model_uid, None)
 
+    def _uses_capability_routing(self, model_uid: str) -> bool:
+        args = getattr(self, "_model_uid_to_launch_args", {}).get(model_uid, {})
+        return bool((args.get("_xavier_cache_config") or {}).get("shared_prefix"))
+
+    async def _read_inference_capabilities(
+        self, model_uid: str, model_ref
+    ) -> frozenset[InferenceFeature]:
+        status = self._model_uid_to_model_status[model_uid]
+        revision = status.capability_revision
+        features = await read_actor_capabilities(
+            model_ref, getattr(self, "_model_uid_to_model_spec", {}).get(model_uid, {})
+        )
+        if (
+            status.capability_revision != revision
+            or self._model_uid_to_model.get(model_uid) is not model_ref
+            or self._model_uid_to_model_status.get(model_uid) is not status
+        ):
+            raise RuntimeError("Model changed while reading inference capabilities")
+        status.inference_capabilities = frozenset(features)
+        return status.inference_capabilities
+
     @log_async(logger=logger, level=logging.INFO)
     @management_operation
     async def wait_for_load(self, model_uid: str):
         model_ref = self._model_uid_to_model[model_uid]
+        capabilities = None
         progressor = getattr(self, "_launch_progressors", {}).get(model_uid)
         owner = weight_owners(self).get(model_uid)
         try:
             supports_decision = await model_ref.wait_for_load()
             if self._model_uid_to_model.get(model_uid) is not model_ref:
                 raise RuntimeError("Model changed while waiting for load")
+            if WorkerActor._uses_capability_routing(self, model_uid):
+                capabilities = await self._read_inference_capabilities(
+                    model_uid, model_ref
+                )
             if owner is not None:
                 if not owner.directory or not await owner.reusable(model_uid):
                     raise RuntimeError("Weight cache changed during engine startup")
@@ -8709,6 +8769,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             raise
         if progressor is not None:
             await WorkerActor._finish_launch_progress(self, model_uid, True, progressor)
+        return capabilities
 
     @log_sync(logger=logger, level=logging.INFO)
     @management_operation
@@ -8940,6 +9001,11 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
 
         if model_type == "llm":
             from ..model.llm.core import parse_bool_launch_arg
+
+            if model_name == "MiniCPM-o-5.5":
+                from ..model.llm.omni.minicpmo55 import rtn_processor_spec
+
+                add_spec(rtn_processor_spec(family, payload.get("processor_path")))
 
             if parse_bool_launch_arg(
                 payload.get("enable_mtp", False)
@@ -10251,7 +10317,84 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             launch_args.pop("model_python_executable", None)
         self._persist_launch_args()
         supervisor = await self.get_supervisor_ref()
+        if self._uses_capability_routing(model_uid):
+            await self._invalidate_capabilities(supervisor, model_uid)
+            await self._publish_reloaded_capabilities(supervisor, model_uid, ref)
         await supervisor.restore_model_reload_config(model_uid, config, status)
+
+    async def _invalidate_capabilities(self, supervisor, uid: str) -> None:
+        status = self._model_uid_to_model_status[uid]
+        status.capability_revision += 1
+        status.inference_capabilities = None
+        await self._notify_capabilities(supervisor, uid, invalidating=True)
+
+    async def _notify_capabilities(
+        self, supervisor, uid: str, *, invalidating: bool = False
+    ) -> None:
+        status = self._model_uid_to_model_status[uid]
+        revision = status.capability_revision
+        if not invalidating:
+            status.capability_refresh_pending = True
+        for attempt in range(2):
+            if (
+                self._model_uid_to_model_status.get(uid) is not status
+                or status.capability_revision != revision
+            ):
+                return
+            try:
+                async with asyncio.timeout(5):
+                    accepted = await supervisor.update_replica_capabilities(
+                        uid, self.address, status.registration_id
+                    )
+            except AttributeError as exc:
+                # During a rolling upgrade the old Supervisor still routes
+                # without snapshots. Its replacement rebuilds from live actors.
+                if "update_replica_capabilities" not in str(exc):
+                    raise
+                accepted = True
+            except Exception:
+                if attempt == 0:
+                    await asyncio.sleep(0.05)
+                    continue
+                if invalidating:
+                    raise
+                logger.warning(
+                    "Will retry capability publication for %s", uid, exc_info=True
+                )
+                return
+            if accepted and status.capability_revision == revision:
+                status.capability_refresh_pending = False
+            return
+
+    async def _publish_reloaded_capabilities(self, supervisor, model_uid, model_ref):
+        status = self._model_uid_to_model_status[model_uid]
+        status.capability_refresh_pending = True
+        try:
+            if status.inference_capabilities is None:
+                await self._read_inference_capabilities(model_uid, model_ref)
+            await self._notify_capabilities(supervisor, model_uid)
+        except Exception:
+            # A committed reload remains committed. Retry on the next report.
+            logger.warning(
+                "Cannot refresh capabilities for %s", model_uid, exc_info=True
+            )
+
+    async def _retry_pending_capabilities(self) -> None:
+        for uid, status in list(
+            getattr(self, "_model_uid_to_model_status", {}).items()
+        ):
+            if (
+                not getattr(status, "capability_refresh_pending", False)
+                or status.model_state != "ready"
+            ):
+                continue
+            if uid in getattr(self, "_model_reload_active", set()):
+                continue
+            ref = self._model_uid_to_model.get(uid)
+            if ref is not None:
+                supervisor = await self.get_supervisor_ref(add_worker=False)
+                if self._model_uid_to_model_status.get(uid) is status:
+                    await self._publish_reloaded_capabilities(supervisor, uid, ref)
 
     async def get_model_reload_status(self, model_uid: str) -> Dict[str, Any]:
         return await self._model_uid_to_model[model_uid].get_reload_status()
@@ -10320,7 +10463,11 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         if model_uid in active:
             raise ModelReloadInProgress("This model already has a reload in progress")
         active.add(model_uid)
+        capability_supervisor = None
         try:
+            if self._uses_capability_routing(model_uid):
+                capability_supervisor = await self.get_supervisor_ref(add_worker=False)
+                await self._invalidate_capabilities(capability_supervisor, model_uid)
             replacing = (
                 python_executable is not None
                 or not set(config) <= HOT_RELOAD_FIELDS.keys()
@@ -10401,7 +10548,18 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                     await self._update_model_state(model_uid, "error")
             raise
         finally:
-            active.discard(model_uid)
+            try:
+                if (
+                    capability_supervisor is not None
+                    and self._model_uid_to_model.get(model_uid) is model_ref
+                    and self._model_uid_to_model_status[model_uid].model_state
+                    == "ready"
+                ):
+                    await self._publish_reloaded_capabilities(
+                        capability_supervisor, model_uid, model_ref
+                    )
+            finally:
+                active.discard(model_uid)
 
     @log_sync(logger=logger)
     def get_model_for_abort(self, model_uid: str) -> xo.ActorRefType["ModelActor"]:
@@ -10651,6 +10809,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             and not self._startup_recovery_lock.locked()
         ):
             await WorkerActor._resume_pending_recovery(self)
+        await WorkerActor._retry_pending_capabilities(self)
 
     async def ping(self) -> bool:
         """Lightweight liveness probe for supervisor reverse-channel check."""
@@ -11701,11 +11860,12 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         self, rep_model_uid: str, xavier_config: Dict[str, Any]
     ) -> Tuple[str, int]:
         from ..model.llm.vllm.xavier.collective_manager import Rank0ModelActor
+        from ..model.llm.xavier.transport import get_transport_host
 
         subpool_address = await self._append_sub_pool_protected(model_uid=rep_model_uid)
         await self._ensure_subpool_monitor()
 
-        store_address = subpool_address.split(":")[0]
+        store_address = get_transport_host(subpool_address)
         # Note that `store_port` needs to be generated on the worker,
         # as the TCP store is on rank 0, not on the supervisor.
         store_port = xo.utils.get_next_port()
@@ -11771,6 +11931,8 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                     address=cache_config["address"], uid=cache_config["uid"]
                 )
                 await directory.unregister_peer(cache_config["rank"])
+        if cache_config.get("shared_prefix"):
+            await self._invalidate_capabilities(supervisor_ref, rep_model_uid)
         subpool_address = await WorkerActor._launch_recovered_model(self, launch_args)
         if uses_xavier_collective:
             model_ref = self._model_uid_to_model[rep_model_uid]
@@ -11786,6 +11948,8 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         # permanent "loading" zombie -- the original 33% symptom. launch_builtin_model
         # already awaited model_ref.load(), so wait_for_load is near-instant here.
         await self.wait_for_load(rep_model_uid)
+        if cache_config.get("shared_prefix"):
+            await self._notify_capabilities(supervisor_ref, rep_model_uid)
         if (
             (
                 uses_xavier_collective

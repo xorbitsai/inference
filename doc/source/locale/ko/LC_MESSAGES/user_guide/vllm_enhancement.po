@@ -310,16 +310,29 @@ msgid ""
 "rank stores and loads its own shard of a block; a block is shared once all "
 "of its shards are stored. Blocks that cover image placeholders are keyed by "
 "the image content. Only the cache groups that vLLM itself reuses for prefix "
-"hits are shared; vLLM rebuilds per-request state such as sliding windows. "
-"These cache groups must use one block size, so models that mix block sizes "
-"are rejected with TP>1 or multimodal inputs."
+"hits are shared. Shared groups must use the same block size when TP or PP "
+"exceeds one or inputs are multimodal. On vLLM 0.35 and 0.36, this rule also "
+"applies to single-GPU text models with prefix-cacheable sliding windows."
 msgstr ""
 "CPU 스냅샷을 공유하는 일반 복제본(``xavier_cache_bytes`` 미설정)은 텐서 병렬로 여러 GPU에 걸쳐 실행할 수 있고"
 " 멀티모달 모델을 서빙할 수 있습니다. 모든 복제본에 동일한 ``tensor_parallel_size`` 와 ``n_gpu`` 를 "
 "지정하세요. 각 TP 랭크는 블록의 자기 샤드를 저장하고 로드하며, 모든 샤드가 저장된 뒤에 블록이 공유됩니다. 이미지 자리표시자를 "
-"포함하는 블록은 이미지 내용을 키에 포함합니다. vLLM 자체가 프리픽스 적중에 재사용하는 캐시 그룹만 공유되며, 슬라이딩 윈도우와 같은"
-" 요청별 상태는 vLLM이 다시 만듭니다. 이 캐시 그룹들은 하나의 블록 크기를 사용해야 하므로, 블록 크기가 섞인 모델은 TP>1 또는"
-" 멀티모달 입력에서 거부됩니다."
+"포함하는 블록은 이미지 내용을 키에 포함합니다. vLLM 자체가 프리픽스 적중에 재사용하는 캐시 그룹만 공유됩니다. TP 또는 PP가 "
+"1보다 크거나 입력이 멀티모달인 경우 모든 공유 그룹의 블록 크기가 같아야 합니다. vLLM 0.35와 0.36에서는 접두사 캐싱을 "
+"지원하는 슬라이딩 윈도우가 있는 텍스트 모델을 단일 GPU에서 실행할 때도 이 규칙이 적용됩니다."
+
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid ""
+"On vLLM 0.35 and 0.36, prefix-cacheable sliding windows require Xavier CPU "
+"snapshots on ordinary replicas (``hybrid`` role). Omit "
+"``xavier_gpu_cache_bytes``. You can also set it to ``0`` for a single "
+"replica or when TP or PP exceeds 1. Xavier rejects P/D roles, positive GPU "
+"budgets and ``0`` on multiple unsharded replicas at launch."
+msgstr ""
+"vLLM 0.35와 0.36에서 접두사 캐싱을 지원하는 슬라이딩 윈도우를 사용하려면 일반 복제본(``hybrid`` 역할)에서 "
+"Xavier CPU 스냅샷을 사용해야 합니다. ``xavier_gpu_cache_bytes`` 설정은 생략하세요. 복제본이 하나이거나 "
+"TP 또는 PP가 1보다 크면 ``0`` 으로 설정할 수도 있습니다. Xavier는 시작 시 P/D 역할, 양수인 GPU 예산, 분할되지"
+" 않은 여러 복제본에서의 ``0`` 설정을 거부합니다."
 
 #: ../../source/user_guide/vllm_enhancement.rst
 msgid ""
@@ -562,8 +575,12 @@ msgid "Measure repeated-prefix TTFT against local prefill on the receiving engin
 msgstr "수신 엔진의 로컬 prefill과 비교하여 반복 접두사의 TTFT를 측정하세요. 짧은 접두사에서는 CPU 복사와 네트워크 전송 비용이 prefill 비용보다 클 수 있습니다. 모든 엔진에서 캐시된 토큰 사용량으로 재사용을 확인하세요. ``imported_pages`` 카운터는 vLLM 및 TRT-LLM 수신 엔진의 완료된 가져오기만 집계하며, SGLang 및 MLX 수신 엔진에서는 대신 캐시된 토큰 사용량을 확인해야 합니다. 응답이 정확하다는 사실만으로는 캐시 적중을 입증할 수 없습니다."
 
 #: user_guide/vllm_enhancement.rst
-msgid "Requests must use options supported by every engine in the deployment. TRT-LLM rejects tools, ``response_format``, log probabilities, ``echo`` and ``n>1``. MLX Xavier rejects structured ``response_format``, forced tool choice and thinking budgets. Otherwise, success can depend on which replica receives the request."
-msgstr "요청은 배포의 모든 엔진이 지원하는 옵션을 사용해야 합니다. TRT-LLM은 도구, ``response_format``, 로그 확률, ``echo``, ``n>1`` 을 거부합니다. MLX Xavier는 구조화된 ``response_format``, 강제 도구 선택 및 사고 예산을 거부합니다. 그렇지 않으면 요청을 받는 복제본에 따라 성공 여부가 달라질 수 있습니다."
+msgid "The router uses the capabilities reported by each loaded replica. Automatic tool calls and forced tool choice are checked separately. For prompt token scores, use ``prompt_logprobs`` with a non-negative integer on a compatible vLLM replica. If a compatible replica is temporarily unavailable, retry after HTTP 503."
+msgstr "라우터는 로드된 각 복제본이 보고한 기능을 사용합니다. 자동 도구 호출과 강제 도구 선택을 별도로 확인합니다. 프롬프트 토큰의 로그 확률을 얻으려면 호환되는 vLLM 복제본에서 ``prompt_logprobs`` 값을 0 이상의 정수로 지정하세요. 호환되는 복제본을 일시적으로 사용할 수 없어 HTTP 503이 반환되면 잠시 후 다시 시도하세요."
+
+#: user_guide/vllm_enhancement.rst
+msgid "For ordinary replicas with different engines, Xinference filters out incompatible engines before balancing load. For example, ``tools`` excludes TRT-LLM, ``logprobs`` requires vLLM or SGLang, and ``n>1`` requires vLLM. If no engine supports the requested combination, the API returns HTTP 400. Model and engine restrictions still apply. P/D routing is unchanged."
+msgstr "서로 다른 엔진을 사용하는 일반 복제본에서는 Xinference가 부하를 분산하기 전에 요청을 처리할 수 없는 엔진을 제외합니다. 예를 들어 ``tools`` 를 지정하면 TRT-LLM이 제외되고, ``logprobs`` 에는 vLLM 또는 SGLang이, ``n>1`` 에는 vLLM이 필요합니다. 요청한 조합을 지원하는 엔진이 없으면 API는 HTTP 400을 반환합니다. 모델 및 엔진의 제한 사항은 계속 적용됩니다. P/D 라우팅은 변경되지 않습니다."
 
 #: ../user_guide/vllm_enhancement.rst:270
 msgid "Ordinary tensor-parallel TRT-LLM replicas require ``tensorrt-llm>=1.4.0rc3,<1.5``. With LMCache, Xavier reuses the longest leading sequence of pages it can stage in CPU memory with the shards from every TP rank. TRT-LLM recomputes the remaining suffix."
@@ -720,3 +737,11 @@ msgstr "축소 시 두 백엔드 모두에서 vLLM 0.34.x, 0.35.0 또는 0.36.0�
 
 msgid "For scale-in with either backend, use vLLM 0.34.x, 0.35.0 or 0.36.0 for Qwen3.5, Qwen3.6 and Qwen3.8 (including Flash-Next), and vLLM 0.36.0 for Qwen4-35B-A3B. Check the model environment version before launch. Enable hybrid KV cache management and prefix caching. Set ``language_model_only=True`` for multimodal checkpoints. Xavier preserves attention KV and aligned recurrent states, including the convolution state and indexer data where present. A missing state prevents reuse at that boundary."
 msgstr "두 백엔드 모두 스케일 인 시 Qwen3.5, Qwen3.6, Qwen3.8(Flash-Next 포함)에는 vLLM 0.34.x, 0.35.0 또는 0.36.0을, Qwen4-35B-A3B에는 vLLM 0.36.0을 사용하세요. 실행 전에 모델 환경의 버전을 확인하세요. 하이브리드 KV 캐시 관리와 접두사 캐싱을 활성화하세요. 멀티모달 체크포인트에는 ``language_model_only=True`` 를 설정하세요. Xavier는 어텐션 KV와 경계에 맞춘 순환 상태를 보존하며, 합성곱 상태와 인덱서 데이터가 있으면 함께 보존합니다. 상태가 누락된 경계에서는 재사용할 수 없습니다."
+
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid "For MLX replica policies with Xavier handoff, use ``enable_xavier=True`` and native storage. Before removing a replica, Xavier reserves space in the shared CPU cache for all prefixes still in its local prompt cache and copies missing pages. Surviving and new replicas can reuse matching prefixes on demand. If capacity is insufficient or the transfer fails, the replica keeps serving. MLX handoff during scale-in does not support LMCache or P/D."
+msgstr "Xavier 인계를 지원하는 MLX 복제본 정책에서는 ``enable_xavier=True`` 를 설정하고 기본 스토리지를 사용하세요. 복제본을 제거하기 전에 Xavier는 해당 복제본의 로컬 프롬프트 캐시에 남아 있는 모든 접두사를 위한 공간을 공유 CPU 캐시에 확보하고 누락된 페이지를 복사합니다. 기존 복제본과 새 복제본은 일치하는 접두사를 필요할 때 재사용할 수 있습니다. 용량이 부족하거나 전송이 실패하면 원래 복제본이 계속 요청을 처리합니다. MLX의 스케일 인 시 인계는 LMCache와 P/D를 지원하지 않습니다."
+
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid "Size ``xavier_cache_bytes`` for the distinct pages of all resident prompt prefixes on the departing replica and any pages reserved by other handoffs. Each 64-token page costs ``256 * num_layers * num_kv_heads * head_dim`` bytes, even for a partial page. Limit each replica's local cache with ``prompt_cache_size`` (default 2 entries) and ``prompt_cache_bytes`` (no byte limit by default)."
+msgstr "``xavier_cache_bytes`` 를 설정할 때 제거할 복제본의 로컬 캐시에 남은 모든 프롬프트 접두사 페이지와 다른 인계에서 예약한 페이지를 중복 없이 계산하세요. 각 페이지는 64개 토큰을 담으며 일부만 사용해도 ``256 * num_layers * num_kv_heads * head_dim`` 바이트를 차지합니다. 각 복제본의 로컬 캐시는 ``prompt_cache_size`` (기본값 2개 항목)와 ``prompt_cache_bytes`` (기본값은 바이트 제한 없음)로 제한할 수 있습니다."

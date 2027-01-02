@@ -149,3 +149,31 @@ msgstr ""
 #: user_guide/benchmarks.rst
 msgid "Benchmark tests can be started from the Web UI."
 msgstr "Benchmark-Tests können über die Weboberfläche gestartet werden."
+
+#: user_guide/benchmarks.rst
+msgid "Throughput and latency (default)"
+msgstr "Durchsatz und Latenz (Standard)"
+
+#: user_guide/benchmarks.rst
+msgid "Output consistency (experimental)"
+msgstr "Konsistenz der Ausgaben (experimentell)"
+
+#: user_guide/benchmarks.rst
+msgid "To compare serial and concurrent replies, install KV Retrace 0.4.0 in the API server's Python environment. Throughput tests do not need it."
+msgstr "Um Antworten auf aufeinanderfolgende und parallele Anfragen zu vergleichen, installieren Sie KV Retrace 0.4.0 in der Python-Umgebung des API-Servers. Für Durchsatztests ist es nicht erforderlich."
+
+#: user_guide/benchmarks.rst
+msgid "Start this test via REST. For each prompt and concurrency level (2 to 64 clients), the runner sends two serial requests at temperature zero. Only matching replies trigger concurrent requests. This example sends up to four requests to a live model."
+msgstr "Starten Sie diesen Test über die REST-API. Für jede Eingabe und jede Parallelitätsstufe (2 bis 64 Clients) sendet der Test zuerst zwei Anfragen nacheinander mit Temperatur null. Nur bei identischen Antworten folgen parallele Anfragen. Dieses Beispiel sendet bis zu vier Anfragen an ein laufendes Modell."
+
+#: user_guide/benchmarks.rst
+msgid "Omit ``case_ids`` to test all six prompts (``addition``, ``bicycle``, ``water``, ``zh-summary``, ``extract`` and ``sequence``). Use a model that returns visible text. KV Retrace treats ``content: null`` as a failed request."
+msgstr "Lassen Sie ``case_ids`` weg, um alle sechs Eingaben zu testen (``addition``, ``bicycle``, ``water``, ``zh-summary``, ``extract`` und ``sequence``). Verwenden Sie ein Modell, das sichtbaren Text zurückgibt. Bei ``content: null`` wertet KV Retrace die Anfrage als fehlgeschlagen."
+
+#: user_guide/benchmarks.rst
+msgid "In the test history, read the log summary, stop the job or export JSON. The model may finish requests it has already received. View consistency tests separately from throughput tests."
+msgstr "Im Testverlauf können Sie die Protokollübersicht lesen, den Auftrag stoppen oder JSON exportieren. Das Modell kann bereits empfangene Anfragen noch abschließen. Betrachten Sie Konsistenz- und Durchsatztests getrennt."
+
+#: user_guide/benchmarks.rst
+msgid "In ``GET /v1/benchmarks/{id}``, ``comparisons`` counts comparable concurrent replies and ``changed`` counts those that differ from the serial reply. Append ``/export`` for individual comparisons without reply text. A different reply can still be correct."
+msgstr "Im Ergebnis von ``GET /v1/benchmarks/{id}`` zählt ``comparisons`` die vergleichbaren Antworten auf parallele Anfragen und ``changed`` die davon abweichenden Antworten im Vergleich zur seriellen Anfrage. Hängen Sie ``/export`` an den Pfad an, um einzelne Vergleiche ohne Antworttext abzurufen. Auch eine abweichende Antwort kann richtig sein."

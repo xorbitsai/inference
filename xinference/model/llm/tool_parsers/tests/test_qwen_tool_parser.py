@@ -1415,3 +1415,51 @@ def test_streaming_without_tools_defers_json_name_until_argument_object(split):
 
     assert deltas == []
     assert reason == "stop"
+
+
+# The chat template writes a parameter name exactly as the tool schema spells it.
+PARAMETER_NAMES = ["城市", "Größe", "max tokens", "$filter", "page[size]", "user:id"]
+
+
+def _xml_call_with_parameter(name):
+    return (
+        "<tool_call>\n<function=search>\n"
+        "<parameter=query>\nhotels\n</parameter>\n"
+        f"<parameter={name}>\n北京\n</parameter>\n"
+        "<parameter=limit>\n3\n</parameter>\n"
+        "</function>\n</tool_call>"
+    )
+
+
+@pytest.mark.parametrize("name", PARAMETER_NAMES)
+def test_xml_parameter_name_can_be_any_text(name):
+    text = _xml_call_with_parameter(name)
+    assert QwenToolParser().extract_tool_calls(text) == [
+        (None, "search", {"query": "hotels", name: "北京", "limit": 3})
+    ]
+
+
+@pytest.mark.parametrize("split", [False, True])
+@pytest.mark.parametrize("name", PARAMETER_NAMES)
+def test_streaming_xml_parameter_name_can_be_any_text(name, split):
+    properties = {
+        "query": {"type": "string"},
+        name: {"type": "string"},
+        "limit": {"type": "integer"},
+    }
+    tools = [
+        {
+            "type": "function",
+            "function": {
+                "name": "search",
+                "parameters": {"type": "object", "properties": properties},
+            },
+        }
+    ]
+    deltas, reason = _stream_qwen_chunks(
+        _xml_call_with_parameter(name), split=split, tools=tools
+    )
+
+    arguments = "".join(delta["function"]["arguments"] for delta in deltas)
+    assert json.loads(arguments) == {"query": "hotels", name: "北京", "limit": 3}
+    assert reason == "tool_calls"

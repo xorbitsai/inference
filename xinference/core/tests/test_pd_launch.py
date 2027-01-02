@@ -715,6 +715,17 @@ async def test_pd_launch_routes_and_terminates(launch_runtime):
 
 
 @pytest.mark.asyncio
+async def test_pd_launch_keeps_ipv6_store_address(launch_runtime):
+    supervisor, workers, _, _ = launch_runtime
+    workers[0].launch_rank0_model.return_value = ("[fd00::1]:4321", 9876)
+    await supervisor.launch_builtin_model(**launch_kwargs())
+    for worker in workers:
+        config = worker.launch_builtin_model.call_args.kwargs["xavier_config"]
+        assert config["store_address"] == "fd00::1"
+        assert config["store_port"] == 9876
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("stage", ["load", "transfer", "register"])
 async def test_failed_launch_rolls_back(launch_runtime, stage):
     supervisor, workers, actors, destroy = launch_runtime
@@ -1900,8 +1911,9 @@ async def test_sharded_launch_rejects_unsupported_options_before_dispatch(
     "engines",
     [("vLLM", "SGLang"), ("SGLang", "MLX"), ("vLLM", "TRT-LLM"), ("TRT-LLM", "MLX")],
 )
+@pytest.mark.parametrize("legacy_worker", [False, True])
 async def test_cross_engine_ordinary_replicas_use_shared_canonical_store(
-    launch_runtime, engines
+    launch_runtime, engines, legacy_worker
 ):
     supervisor, workers, actors, destroy = launch_runtime
     kwargs = launch_kwargs()
@@ -1910,8 +1922,16 @@ async def test_cross_engine_ordinary_replicas_use_shared_canonical_store(
         cfg.role = "hybrid"
         cfg.model_engine = engine
         cfg.engine_config = {"model_format": "mlx" if engine == "MLX" else "pytorch"}
+    reported = {0: frozenset(), 1: frozenset({"tools"})}
+    for idx, worker in enumerate(workers):
+        worker.wait_for_load.return_value = None if legacy_worker else reported[idx]
+        worker.describe_model = AsyncMock(return_value={"model_engine": engines[idx]})
+        worker.get_model.return_value.get_inference_capabilities = AsyncMock(
+            return_value=reported[idx]
+        )
     await supervisor.launch_builtin_model(**kwargs)
     assert set(actors) == {"XavierBytesCacheActor"}
+    assert supervisor._model_uid_to_replica_info["pd"].replica_capabilities == reported
     for worker, engine in zip(workers, engines):
         launch = worker.launch_builtin_model.call_args.kwargs
         config = launch["_xavier_cache_config"]
@@ -2323,6 +2343,7 @@ async def test_single_vllm_lmcache_replica_uses_sharded_snapshots(
         ("vLLM", 2, {"xavier_cache_backend": "native", "xavier_cache_bytes": 8192}),
         ("SGLang", 1, {}),
         ("TRT-LLM", 2, {"xavier_cache_bytes": 16384}),
+        ("MLX", 2, {"model_format": "mlx"}),
     ]
     + [
         (
@@ -2364,6 +2385,17 @@ async def test_xavier_replica_handoff(
         await supervisor.launch_builtin_model(**kwargs)
     assert not actors
     provider.SUPPORTS_XAVIER_SCALE_IN = True
+    if engine == "MLX":
+        with pytest.raises(ValueError, match="native Xavier storage"):
+            await supervisor.launch_builtin_model(
+                **kwargs,
+                xavier_cache_backend="lmcache",
+                xavier_cache_backend_config={
+                    "disk_bytes": 32768,
+                    "disk_path": "/cache",
+                },
+            )
+        assert not actors
     if engine == "TRT-LLM" and options.get("xavier_cache_backend") == "lmcache":
         invalid = dict(
             kwargs,
@@ -2406,6 +2438,9 @@ async def test_xavier_replica_handoff(
         assert cache.constructor_kwargs["capacity_bytes"] == expected
     for worker in workers:
         worker.launch_rank0_model.assert_not_awaited()
+        assert (
+            "_xavier_cache_config" not in worker.launch_builtin_model.call_args.kwargs
+        )
         assert worker.launch_builtin_model.call_args.kwargs["xavier_config"] == {
             ("autoscaling_lmcache" if lmcache else "native_scale_in"): True,
             "cpu_prefix_cache": {

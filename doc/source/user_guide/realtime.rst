@@ -7,7 +7,7 @@ Use ``WS /v1/models/{model_uid}/realtime`` for continuous media input. When auth
 
 The configured ``XINFERENCE_ALLOWED_IPS`` allowlist also applies before WebSocket upgrade.
 
-The initial adapter is opt-in segmental transcription for PyTorch ``Fun-ASR-Nano-2512``. Launch with ``realtime=True`` and a FunASR version providing ``DynamicStreamingVAD``. It reuses loaded ASR and FSMN VAD weights; it does not load vLLM or promise incremental acoustic encoding. Other instances remain unchanged.
+For segmental transcription on PyTorch, launch ``Fun-ASR-Nano-2512`` or ``Fun-ASR-MLT-Nano-2512`` with ``realtime=True``. Both reuse the loaded ASR and FSMN VAD weights without vLLM. The model environment needs FunASR with ``DynamicStreamingVAD``.
 
 .. code-block:: python
 
@@ -21,6 +21,13 @@ The initial adapter is opt-in segmental transcription for PyTorch ``Fun-ASR-Nano
        realtime=True,
    )
 
+For MLT-Nano, omit ``--model-engine``. This command uses the worker's FunASR installation. Set ``language`` to ``auto`` in the session to transcribe without a language hint.
+
+.. code-block:: bash
+
+   xinference launch --model-type audio --model-name Fun-ASR-MLT-Nano-2512 \
+     --disable-virtual-env --realtime true
+
 Send the configuration below, wait for ``session.started``, then send binary mono 16 kHz PCM16 little-endian audio without a WAV header. Send ``input.end`` to flush accepted audio, or ``session.cancel`` to cancel. Results use increasing ``seq`` values; replace cumulative ``sentences`` and mutable ``partial`` snapshots instead of appending them. Success requires one final output and ``session.closed`` with reason ``completed``.
 
 .. code-block:: json
@@ -32,7 +39,7 @@ Send the configuration below, wait for ``session.started``, then send binary mon
      "input": {
        "audio": {"encoding": "pcm_s16le", "sample_rate": 16000, "channels": 1}
      },
-     "parameters": {"language": "zh", "hotwords": []}
+     "parameters": {"language": "auto", "hotwords": []}
    }
 
 Only connection initialization uses Actor routing. Media and results use an authenticated persistent connection to the model process. Configure ``XINFERENCE_REALTIME_BIND_HOST`` and ``XINFERENCE_REALTIME_ADVERTISE_HOST`` when the Worker address is unsuitable. Keep internal ports on a trusted private network or encrypted tunnel; this endpoint does not provide TLS itself. The Web UI uses the same origin by default. Set ``XINFERENCE_REALTIME_ALLOWED_ORIGINS`` to restrict browsers to an explicit list of origins.
@@ -54,7 +61,7 @@ Run the repository probe with a mono PCM16 WAV, using ``XINFERENCE_API_KEY`` fro
    python benchmark/realtime_ws_probe.py \
      --url "ws://localhost:9997/v1/models/<MODEL_UID>/realtime" \
      --audio ./samples/zh_60s.wav \
-     --chunk-ms 100 --require-interim \
+     --language auto --chunk-ms 100 --require-interim \
      --report ./reports/nano_realtime.json
 
 VibeVoice streaming ASR
@@ -234,6 +241,56 @@ Linux GPU deployment
 Use Python 3.12 and a CUDA worker. Choose one engine per replica. Xinference starts the native scheduler and shares it across sessions. Scale with replicas. Sharding a session across workers and disaggregated prefill/decode are unsupported.
 
 SGLang-Omni and vLLM-Omni use the native session capacity by default. Set ``max_sessions`` per replica at launch. SGLang-Omni sizes its pipeline for that count. vLLM-Omni requires a compatible preset. For example, ``replica=2, max_sessions=8`` allows up to 16 sessions if both GPUs sustain the load and no lower request or worker limit applies. New calls skip full replicas. Each call stays on its original replica.
+
+MiniCPM-o 5.5
+^^^^^^^^^^^^^
+
+Use two GPUs on the same CUDA worker for the 35B-A3B BF16 model (for example, two H100 80 GB GPUs). Both engines split the Thinker across both GPUs and accept audio, images, video frames and interruptions.
+
+vLLM-Omni supports up to eight sessions with this preset. It accepts tools at session start. SGLang-Omni defaults to two sessions and supports ``input.text`` and ``session.update`` in chat mode. For tools, launch SGLang-Omni with ``sampling={"duplex_protocol": "fc"}`` instead. Neither tool mode accepts typed input. The fixed SGLang-Omni TP2 profile requires ``mps="off"`` and rejects ``stage_gpus``, ``cuda_ipc_pool_size_mb`` and ``stage_kv_cache_bytes``.
+
+.. code-block:: python
+
+   uid = client.launch_model(
+       model_name="MiniCPM-o-5.5", model_engine="vLLM-Omni",
+       model_format="pytorch", model_size_in_billions=35,
+       n_gpu=2, enable_virtual_env=True,
+   )
+
+For W4A16 on the same two GPUs, set ``quantization="Int4"`` and choose ``model_format="gptq"`` (GPTQ), ``model_format="awq"`` (AWQ) or ``model_format="pytorch"`` (RTN). Only the routed experts are quantized. For legacy vision weights, vLLM-Omni needs about 4 GB of temporary disk space per replica until the model stops.
+
+The original RTN tokenizer lacks 24 duplex tokens. Xinference loads the processor and configuration from the official GPTQ repository on the same hub, keeping the RTN weights. Download-only mode also caches these files for offline use. When using ``model_path``, set ``processor_path`` to a local copy of that processor and configuration. Include ``fc_protocol.py`` for vLLM-Omni tool calls.
+
+This GPTQ configuration ran a voice session on two RTX 3090 Ti GPUs with a 512 MiB Thinker KV cache. Test concurrency and call duration on your hardware.
+
+.. code-block:: python
+
+   uid = client.launch_model(
+       model_name="MiniCPM-o-5.5", model_engine="vLLM-Omni",
+       model_format="gptq", model_size_in_billions=35, quantization="Int4",
+       n_gpu=2, enable_virtual_env=True, max_sessions=2,
+       stage_overrides={
+           "0": {
+               "max_model_len": 8192, "max_num_batched_tokens": 4096,
+               "kv_cache_memory_bytes": 536870912,
+           },
+       },
+   )
+
+Declare up to 16 functions with ``session_tools``. Validate each call and return ``tool.result`` with its ``call_id``. Keep streaming audio so the model can read the result on a later unit.
+
+.. code-block:: python
+
+   clock = {
+       "name": "get_time",
+       "description": "Get the current UTC time.",
+       "parameters": {"type": "object", "properties": {}},
+   }
+   with client.get_model(uid).connect(session_tools=[clock]) as ws:
+       print(json.loads(ws.recv())["capabilities"]["tool_names"])
+
+MiniCPM-o 4.5 / AmphionLive
+^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 * **vLLM-Omni** + **MiniCPM-o-4.5** — audio, text, images, video, ``response.interrupt``.
 * **SGLang-Omni** + **MiniCPM-o-4.5** — audio, images, video, ``response.interrupt``.

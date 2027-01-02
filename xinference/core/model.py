@@ -1040,6 +1040,10 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
             from ..model.llm.trt_llm.core import TRTLLMModel
 
             cast(TRTLLMModel, self._model).set_xavier_config(xavier_config)
+        elif xavier_config and _is_backend(self._model, "llm.mlx.core", "MLXModel"):
+            from ..model.llm.mlx.core import MLXModel
+
+            cast(MLXModel, self._model).set_xavier_config(xavier_config)
 
         if "_engine_load_reporter" in self.__dict__:
             self._engine_load_reporter.enable_engine_load_reporting()
@@ -1384,6 +1388,12 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
 
     def is_sglang_backend(self) -> bool:
         return _is_backend(self._model, "llm.sglang.core", "SGLANGModel")
+
+    def check_lora_name(self, lora_name: str) -> None:
+        """Let the API reject an unknown LoRA before it queues the request."""
+        check = getattr(self._model, "check_lora_name", None)
+        if check is not None:
+            check(lora_name)
 
     def get_limit_mm_per_prompt(self) -> Optional[Dict[str, int]]:
         from ..model.llm.vllm.core import VLLMModel
@@ -2595,6 +2605,15 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
             if not getattr(self._model, "supports_cache_salt", False):
                 raise ValueError("cache_salt is not supported by this model engine")
 
+    def _warn_ignored_params(self, args, kwargs) -> None:
+        warn = getattr(self._model, "warn_ignored_params", None)
+        if warn is not None:
+            config = dict((args[0] if args else kwargs.get("generate_config")) or {})
+            # The completions schema drops response_format, so check the raw value.
+            raw_params = kwargs.get("raw_params") or {}
+            config.setdefault("response_format", raw_params.get("response_format"))
+            warn(config)
+
     def _get_async_request_id(self, args: tuple, kwargs: dict) -> str:
         if "request_id" in kwargs:
             return str(kwargs["request_id"])
@@ -2659,6 +2678,7 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
     async def generate(self, prompt: str, *args, **kwargs):
         self._require_ready()
         self._validate_cache_salt(args, kwargs)
+        self._warn_ignored_params(args, kwargs)
         args, kwargs = self._prepare_request_priority(args, kwargs)
         start_time = time.time()
         # Directly delegate to model, let model decide how to handle (batching or not)
@@ -2736,6 +2756,7 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
             if issue:
                 raise AssistantModelUnavailableError(issue)
         self._validate_cache_salt(args, kwargs)
+        self._warn_ignored_params(args, kwargs)
         raw_params = kwargs.get("raw_params")
         args, kwargs = self._prepare_request_priority(
             args,
@@ -3336,6 +3357,10 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
             )
         except Exception as exc:
             return self._safe_model_operation_error(exc, "token_count")
+
+    def get_inference_capabilities(self) -> frozenset[str]:
+        self._require_ready()
+        return frozenset(self._model.get_inference_capabilities())
 
     @log_async(logger=logger)
     async def get_reasoning_capabilities(self):

@@ -20,6 +20,7 @@ import inspect
 import ipaddress
 import json
 import logging
+import math
 import multiprocessing
 import os
 import pprint
@@ -40,6 +41,7 @@ from typing import (
     Callable,
     Dict,
     List,
+    Mapping,
     Optional,
     Tuple,
     Union,
@@ -64,12 +66,16 @@ from fastapi import (
     Response,
     UploadFile,
 )
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.utils import is_body_allowed_for_status_code
 from PIL import Image
 from python_multipart.exceptions import MultipartParseError
 from sse_starlette.sse import EventSourceResponse
 from starlette.background import BackgroundTask
 from starlette.datastructures import UploadFile as StarletteUploadFile
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.formparsers import MultiPartException, MultiPartParser
 from starlette.requests import ClientDisconnect
 from starlette.responses import PlainTextResponse, StreamingResponse
@@ -117,6 +123,7 @@ from ..core.exceptions import (
 )
 from ..core.http_protocol import create_hardened_http_protocol
 from ..core.model_runtime import check_assistant_chat_admission
+from ..core.replica_capabilities import routing_options
 from ..core.replica_config import ReplicaConfig
 from ..core.rpc_context import actor_call, correlate_model_ref
 from ..core.supervisor import (
@@ -202,6 +209,7 @@ from .streaming_outcome import (
     report_client_disconnect,
     report_stream_failure,
 )
+from .transcription import model_response_format, transcription_response
 from .utils import get_request_route_path, require_chat_model, require_model
 
 try:
@@ -361,6 +369,15 @@ def _open_upload_image(fp: Any, field: str) -> Image.Image:
     return image
 
 
+def _has_transparency(image: Image.Image) -> bool:
+    # Pillow before 10.1 has no has_transparency_data.
+    return getattr(
+        image,
+        "has_transparency_data",
+        "A" in image.getbands() or "transparency" in image.info,
+    )
+
+
 def _check_animated_image_support(description: Dict[str, Any]) -> None:
     if (
         description.get("model_name", "").lower() == "minimax-h3-image"
@@ -449,6 +466,25 @@ async def _read_json(request: Request) -> Any:
         raise ValueError("Request body must be valid JSON") from None
 
 
+def _json_safe_errors(value: Any) -> Any:
+    """Replace NaN and Infinity so a validation error can be sent as JSON.
+
+    Python's JSON decoder accepts ``NaN`` and ``Infinity``, and validation
+    errors repeat the rejected value. Serializing that error failed with
+    "Out of range float values are not JSON compliant", so the client got a
+    500 instead of the 422.
+    """
+    if isinstance(value, float) and not math.isfinite(value):
+        if math.isnan(value):
+            return "NaN"
+        return "Infinity" if value > 0 else "-Infinity"
+    if isinstance(value, dict):
+        return {key: _json_safe_errors(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe_errors(item) for item in value]
+    return value
+
+
 async def _read_json_object(request: Request) -> dict:
     """Read a JSON object body, answering 400 for anything else."""
     try:
@@ -475,6 +511,20 @@ def _reject_duplex_only_completion(desc: Dict[str, Any]) -> None:
             "This model requires a full-duplex session. Use WS /v1/models/{model_uid}/realtime.",
             reason="full_duplex_only",
         )
+
+
+async def _reject_unknown_lora(model: Any, lora_name: Optional[str]) -> None:
+    """Return 400 for an unknown LoRA before the request is queued."""
+    if not lora_name:
+        return
+    try:
+        await model.check_lora_name(lora_name)
+    except InvalidModelRequestError as exc:
+        raise InferenceRequestRejected(
+            400, exc.client_message, reason="invalid_model_request"
+        ) from exc
+    except AttributeError:
+        pass  # Model actors of an older release do not have this check.
 
 
 async def _read_llm_request_body(request: Request) -> dict:
@@ -523,9 +573,11 @@ def _parse_llm_request(schema, raw_body: dict):
     _drop_null_openai_params(raw_body)
     # Resolve/validate the raw salt after authorization, allowing provider overrides.
     try:
-        return schema.parse_obj(
-            {key: value for key, value in raw_body.items() if key != "cache_salt"}
-        )
+        params = {key: value for key, value in raw_body.items() if key != "cache_salt"}
+        extra = params.get("extra_body")
+        if isinstance(extra, dict) and "prompt_logprobs" in extra:
+            params.setdefault("prompt_logprobs", extra["prompt_logprobs"])
+        return schema.parse_obj(params)
     except ValidationError as exc:
         errors = exc.errors()
         raise InferenceRequestRejected(
@@ -1644,6 +1696,25 @@ def _audio_response_media_type(response_format: Optional[str]) -> str:
     )
 
 
+def _apply_groovamusic_options(
+    body: SpeechRequest, fields: Mapping[str, Any], kwargs: Dict[str, Any]
+) -> None:
+    # SpeechRequest accepts coerced strings and booleans for legacy TTS clients.
+    if not isinstance(fields["input"], str):
+        raise InvalidModelRequestError("GroovaMusic input must be a lyrics string.")
+    if not isinstance(fields.get("stream", False), bool):
+        raise InvalidModelRequestError("GroovaMusic stream must be a boolean.")
+    if fields.get("response_format") is None:
+        body.response_format = "wav"
+    for name in ("instruct", "cot"):
+        if name in fields:
+            if name in kwargs:
+                raise InvalidModelRequestError(
+                    f"Provide {name} either at the top level or in kwargs, only once."
+                )
+            kwargs[name] = fields[name]
+
+
 def _encode_embeddings_base64(embedding: Union[bytes, str]) -> str:
     """Encode dense vectors as base64 little-endian float32, as OpenAI does.
 
@@ -1672,6 +1743,21 @@ def _encode_embeddings_base64(embedding: Union[bytes, str]) -> str:
             else:
                 item["embedding"] = encode_row(vector)
     return json.dumps(result)
+
+
+def _validate_launch_string_fields(payload: dict) -> None:
+    """Answer 400 when a launch field that must be a string is something else.
+
+    A non-string ``model_uid`` reached ``strip()`` or a dict lookup and failed
+    with a 500 that repeated the Python error.
+    """
+    for name in ("model_uid", "model_name", "model_type", "model_engine"):
+        value = payload.get(name)
+        if value is not None and not isinstance(value, str):
+            raise HTTPException(
+                status_code=400,
+                detail=f"Invalid input. The `{name}` field must be a string.",
+            )
 
 
 def _validate_replica(value: Any) -> int:
@@ -3056,6 +3142,26 @@ class RESTfulAPI(CancelMixin):
                     "Failed to initialise OpenTelemetry — continuing without OTEL."
                 )
 
+        @self._app.exception_handler(RequestValidationError)
+        async def validation_exception_handler(
+            request: Request, exc: RequestValidationError
+        ):
+            return JSONResponse(
+                status_code=422,
+                content={"detail": _json_safe_errors(jsonable_encoder(exc.errors()))},
+            )
+
+        @self._app.exception_handler(StarletteHTTPException)
+        async def http_exception_handler(request: Request, exc: StarletteHTTPException):
+            headers = getattr(exc, "headers", None)
+            if not is_body_allowed_for_status_code(exc.status_code):
+                return Response(status_code=exc.status_code, headers=headers)
+            return JSONResponse(
+                status_code=exc.status_code,
+                content={"detail": _json_safe_errors(exc.detail)},
+                headers=headers,
+            )
+
         @self._app.exception_handler(500)
         async def internal_exception_handler(request: Request, exc: Exception):
             logger.exception("Handling request %s failed: %s", request.url, exc)
@@ -3500,6 +3606,7 @@ class RESTfulAPI(CancelMixin):
         self, request: Request, wait_ready: bool = Query(True)
     ) -> JSONResponse:
         payload = await _read_json_object(request)
+        _validate_launch_string_fields(payload)
         requested_uid = payload.get("model_uid")
         model_name = payload.get("model_name")
         model_engine = payload.get("model_engine")
@@ -3923,6 +4030,7 @@ class RESTfulAPI(CancelMixin):
         self, request: Request, wait_ready: bool = Query(True)
     ) -> JSONResponse:
         payload = await _read_json_object(request)
+        _validate_launch_string_fields(payload)
         requested_uid = payload.get("model_uid")
         model_engine = payload.get("model_engine")
         model_type = payload.get("model_type")
@@ -4458,7 +4566,10 @@ class RESTfulAPI(CancelMixin):
         if admission_response is not None:
             return admission_response
         model = await require_model(
-            self._get_supervisor_ref, model_uid, self._report_error_event
+            self._get_supervisor_ref,
+            model_uid,
+            self._report_error_event,
+            **routing_options(kwargs, n=body.n),
         )
         is_vllm_backend = await model.is_vllm_backend()
         model_desc = await (await self._get_supervisor_ref()).describe_model(
@@ -4471,7 +4582,9 @@ class RESTfulAPI(CancelMixin):
             model_desc.get("model_engine"),
             is_vllm_backend,
             stream=bool(body.stream),
+            supports_multiple_choices=model_desc.get("supports_multiple_choices"),
         )
+        await _reject_unknown_lora(model, kwargs.get("lora_name"))
         model_call_kwargs: Dict[str, Any] = {
             "raw_params": raw_kwargs,
             "request_id": request_id,
@@ -4715,7 +4828,7 @@ class RESTfulAPI(CancelMixin):
                 request_id,
                 error_type="invalid_request_error",
             )
-        if kind == "multimodal_limit_exceeded":
+        if kind in ("multimodal_limit_exceeded", "invalid_model_request"):
             message = error.get("message")
             if not isinstance(message, str):
                 message = INVALID_MULTIMODAL_INPUT_DETAIL
@@ -4791,12 +4904,13 @@ class RESTfulAPI(CancelMixin):
                 raise NotImplementedError(
                     "Token counting for Token Router virtual models is not available"
                 )
+            config = canonical.to_openai_body()
             model = await require_model(
                 self._get_supervisor_ref,
                 canonical.requested_model,
                 self._report_error_event,
+                **routing_options(config, messages=canonical.messages),
             )
-            config = canonical.to_openai_body()
             config.pop("model", None)
             config.pop("messages", None)
             # Use the identical backend preparation as generation (including effort).
@@ -5063,7 +5177,10 @@ class RESTfulAPI(CancelMixin):
 
         try:
             model = await require_model(
-                self._get_supervisor_ref, model_uid, self._report_error_event
+                self._get_supervisor_ref,
+                model_uid,
+                self._report_error_event,
+                **routing_options(openai_body, messages=canonical.messages),
             )
             is_vllm_backend = (
                 hasattr(model, "is_vllm_backend") and await model.is_vllm_backend()
@@ -5509,7 +5626,10 @@ class RESTfulAPI(CancelMixin):
 
         try:
             model = await require_model(
-                self._get_supervisor_ref, model_uid, self._report_error_event
+                self._get_supervisor_ref,
+                model_uid,
+                self._report_error_event,
+                **routing_options(req.chat_body, messages=req.chat_body["messages"]),
             )
         except HTTPException as exc:
             mark_inference_rejection(request, getattr(exc, "reason", "untagged"))
@@ -6145,12 +6265,14 @@ class RESTfulAPI(CancelMixin):
                 audio=await file.read(),
                 language=language,
                 prompt=prompt,
-                response_format=response_format,
+                response_format=model_response_format(
+                    response_format, timestamp_granularities
+                ),
                 temperature=temperature,
                 timestamp_granularities=timestamp_granularities,
                 **parsed_kwargs,
             )
-            return Response(content=transcription, media_type="application/json")
+            return transcription_response(transcription, response_format)
         except (InvalidAudioInputError, InvalidModelRequestError) as e:
             logger.warning(
                 "Invalid transcription request for model %s: %s", model_uid, e
@@ -6190,12 +6312,14 @@ class RESTfulAPI(CancelMixin):
                 audio=await file.read(),
                 language=language,
                 prompt=prompt,
-                response_format=response_format,
+                response_format=model_response_format(
+                    response_format, timestamp_granularities
+                ),
                 temperature=temperature,
                 timestamp_granularities=timestamp_granularities,
                 **parsed_kwargs,
             )
-            return Response(content=translation, media_type="application/json")
+            return transcription_response(translation, response_format)
         except (InvalidAudioInputError, InvalidModelRequestError) as e:
             logger.warning("Invalid translation request for model %s: %s", model_uid, e)
             raise HTTPException(status_code=400, detail=e.client_message) from e
@@ -6264,6 +6388,11 @@ class RESTfulAPI(CancelMixin):
                     raise HTTPException(status_code=400, detail="Invalid seed") from exc
             parsed_kwargs["seed"] = seed
         parsed_kwargs.pop("_speech_call_id", None)
+        for name in ("input", "voice", "speed", "stream", "response_format"):
+            if name in parsed_kwargs:
+                raise HTTPException(
+                    status_code=400, detail=f"Provide {name} at the top level."
+                )
         for field in ("source_audio_path", "prompt_audio_path"):
             if field in f or field in parsed_kwargs:
                 raise HTTPException(
@@ -6278,6 +6407,23 @@ class RESTfulAPI(CancelMixin):
         )
 
         try:
+            if (
+                "instruct" in f
+                or "cot" in f
+                or (
+                    "instruct" in parsed_kwargs
+                    and (
+                        f.get("response_format") is None
+                        or not isinstance(f["input"], str)
+                        or not isinstance(f.get("stream", False), bool)
+                    )
+                )
+            ):
+                description = await (await self._get_supervisor_ref()).describe_model(
+                    model_uid, selected_replica_uid=model.uid.decode()
+                )
+                if description.get("model_family") == "groovamusic":
+                    _apply_groovamusic_options(body, f, parsed_kwargs)
             if prompt_speech is not None:
                 parsed_kwargs["prompt_speech"] = await prompt_speech.read()
             if prompt_latent is not None:
@@ -6987,7 +7133,9 @@ class RESTfulAPI(CancelMixin):
                     _check_animated_image_support(description)
                 if preserve_alpha:
                     pil_image = pil_image.convert("RGBA")
-                elif pil_image.mode == "RGBA":
+                elif _has_transparency(pil_image):
+                    # Palette and grayscale images can be transparent as well.
+                    pil_image = pil_image.convert("RGBA")
                     background = Image.new("RGB", pil_image.size, (255, 255, 255))
                     background.paste(pil_image, mask=pil_image.split()[3])
                     pil_image = background
@@ -7815,6 +7963,7 @@ class RESTfulAPI(CancelMixin):
             _PREFILL_CLEANUPS.add(task)
             task.add_done_callback(_PREFILL_CLEANUPS.discard)
 
+        constraints = routing_options(kwargs, n=body.n, messages=messages)
         placement = routing_key is not None or interactive or prefix is not None
         prefix_hint = prefix
         reservation_id = ""
@@ -7830,7 +7979,10 @@ class RESTfulAPI(CancelMixin):
                 allow_fallback and route is not None and route.fallback_on_overload
             )
             routed_metadata = None
-            routing_request: Dict[str, Any] = {"interactive": interactive}
+            routing_request: Dict[str, Any] = {
+                "interactive": interactive,
+                **constraints,
+            }
             if inference_diagnostics.ENABLED:
                 routing_request["diagnostic_id"] = (
                     inference_diagnostics.chat_inference_id(request_id)
@@ -7873,6 +8025,7 @@ class RESTfulAPI(CancelMixin):
                         routing_request=(
                             routing_request
                             if interactive
+                            or constraints
                             or allow_fallback
                             or "messages" in routing_request
                             else None
@@ -8006,7 +8159,10 @@ class RESTfulAPI(CancelMixin):
                 model_uid = target
         else:
             model = await require_model(
-                self._get_supervisor_ref, model_uid, self._report_error_event
+                self._get_supervisor_ref,
+                model_uid,
+                self._report_error_event,
+                **constraints,
             )
         if (
             minimum_context_window is not None
@@ -8145,7 +8301,9 @@ class RESTfulAPI(CancelMixin):
             is_vllm_backend,
             stream=bool(body.stream),
             tools=has_tools,
+            supports_multiple_choices=desc.get("supports_multiple_choices"),
         )
+        await _reject_unknown_lora(model, kwargs.get("lora_name"))
 
         supports_tools = desc.get("supports_chat_tools")
         if supports_tools is None:
@@ -8310,8 +8468,20 @@ class RESTfulAPI(CancelMixin):
                     media_counts,
                 )
 
+        from ..model.llm.tool_controls import is_forced_tool_choice
+
+        hy4_sglang = (
+            (model_family or desc.get("model_name")) == "Hy4"
+            and (desc.get("model_engine") or "").lower() == "sglang"
+            and (
+                is_forced_tool_choice(kwargs)
+                or (kwargs.get("response_format") or {}).get("type")
+                in ("json_object", "json_schema")
+            )
+        )
         if (
-            self._needs_vllm_forced_tool_preflight(desc, kwargs, is_vllm_backend)
+            hy4_sglang
+            or self._needs_vllm_forced_tool_preflight(desc, kwargs, is_vllm_backend)
             or (
                 controls_requested
                 and (kwargs.get("chat_template_kwargs") or {}).get("thinking_budget")
@@ -8319,16 +8489,29 @@ class RESTfulAPI(CancelMixin):
             )
             or (
                 self._is_vllm_reasoning_backend(desc, is_vllm_backend)
-                and ChatModelMixin.get_deepseek_v41_json_thinking_context(
+                and ChatModelMixin.get_json_schema_thinking_context(
                     kwargs, model_family
                 )
                 is not None
             )
         ):
             try:
+                preflight_config = kwargs
+                if hy4_sglang:
+                    # Only an assistant continuation can override the template default.
+                    assistant = (
+                        messages[-1]
+                        if messages and messages[-1].get("role") == "assistant"
+                        else None
+                    )
+                    preflight_config = {**kwargs, "_hy4_preflight_assistant": assistant}
                 prepared = self._load_reasoning_preflight(
-                    await model.prepare_reasoning_request(kwargs, **reservation_options)
+                    await model.prepare_reasoning_request(
+                        preflight_config, **reservation_options
+                    )
                 )
+                if hy4_sglang:
+                    prepared.pop("_hy4_preflight_assistant", None)
                 if "error" in prepared:
                     error = prepared["error"]
                     raise InferenceRequestRejected(
@@ -8589,6 +8772,7 @@ class RESTfulAPI(CancelMixin):
         is_vllm_backend: bool,
         stream: bool = False,
         tools: bool = False,
+        supports_multiple_choices: Optional[bool] = None,
     ) -> None:
         if n is None or n == 1:
             return
@@ -8604,7 +8788,17 @@ class RESTfulAPI(CancelMixin):
             raise InferenceRequestRejected(
                 400, "n > 1 is not supported with tools", reason="invalid_n"
             )
-        if not (is_vllm_backend or model_engine in {"llama.cpp", "llama_cpp"}):
+        if is_vllm_backend and kwargs.get("temperature") == 0:
+            raise InferenceRequestRejected(
+                400, "vLLM requires temperature > 0 for n > 1", reason="invalid_n"
+            )
+        if supports_multiple_choices is None:
+            # Homogeneous deployments and retained Supervisors have no snapshot.
+            supports_multiple_choices = is_vllm_backend or model_engine in {
+                "llama.cpp",
+                "llama_cpp",
+            }
+        if not supports_multiple_choices:
             raise InferenceRequestRejected(
                 400,
                 "n > 1 is not supported by this model backend",
@@ -8915,7 +9109,7 @@ class RESTfulAPI(CancelMixin):
     def extract_guided_params(raw_body: dict) -> dict:
         kwargs = {}
         raw_extra_body: dict = raw_body.get("extra_body")  # type: ignore
-        if raw_body.get("guided_json"):
+        if raw_body.get("guided_json") is not None:
             kwargs["guided_json"] = raw_body.get("guided_json")
         if raw_body.get("guided_regex") is not None:
             kwargs["guided_regex"] = raw_body.get("guided_regex")
@@ -8937,7 +9131,7 @@ class RESTfulAPI(CancelMixin):
                 400, "extra_body must be an object", reason="extra_body"
             )
         if raw_extra_body is not None:
-            if raw_extra_body.get("guided_json"):
+            if raw_extra_body.get("guided_json") is not None:
                 kwargs["guided_json"] = raw_extra_body.get("guided_json")
             if raw_extra_body.get("guided_regex") is not None:
                 kwargs["guided_regex"] = raw_extra_body.get("guided_regex")

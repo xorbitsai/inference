@@ -53,7 +53,9 @@ def classified_test(path, content):
 
 
 class TestPythonWorkflow(unittest.TestCase):
-    def commands(self, platform, version="3.11", suite="platform"):
+    def commands(
+        self, platform, version="3.11", suite="platform", *, shard="", fail_call=0
+    ):
         step = next(
             step
             for step in JOBS["build_test_job"]["steps"]
@@ -68,10 +70,13 @@ class TestPythonWorkflow(unittest.TestCase):
                 "import json, os, sys\n"
                 "with open(os.environ['TRACE'], 'a') as trace:\n"
                 "    trace.write(json.dumps(sys.argv[1:]) + '\\n')\n"
+                "with open(os.environ['TRACE']) as trace:\n"
+                "    if len(trace.readlines()) == int(os.environ['FAIL_CALL']):\n"
+                "        sys.exit(1)\n"
             )
             fake_pytest.chmod(0o755)
             trace = work / "trace"
-            subprocess.run(
+            result = subprocess.run(
                 [
                     "bash",
                     "-e",
@@ -85,16 +90,20 @@ class TestPythonWorkflow(unittest.TestCase):
                     **os.environ,
                     "PATH": str(work / "bin") + os.pathsep + os.environ["PATH"],
                     "TRACE": str(trace),
+                    "FAIL_CALL": str(fail_call),
+                    "LINUX_SHARD": shard,
                     "MODULE": "xinference",
                     "SUITE": suite,
                     "PLATFORM_TEST_PATHS": step["env"]["PLATFORM_TEST_PATHS"],
                     "LINUX_TEST_PATHS": step["env"]["LINUX_TEST_PATHS"],
                     "TEST_PLATFORM": platform,
                 },
-                check=True,
                 capture_output=True,
                 text=True,
             )
+            self.assertEqual(result.returncode, 1 if fail_call else 0, result.stderr)
+            if shard == "remaining" and fail_call == 1:
+                self.assertIn("::error::Linux supplemental tests failed", result.stdout)
             return [json.loads(line) for line in trace.read_text().splitlines()]
 
     def select(
@@ -138,6 +147,9 @@ class TestPythonWorkflow(unittest.TestCase):
         linux = JOBS["build_test_job"]["strategy"]["matrix"]
         self.assertEqual(linux["os"], ["ubuntu-latest"])
         self.assertEqual(linux["python-version"], ["3.14"])
+        self.assertEqual(linux["shard"], ["core-deploy", "remaining"])
+        self.assertIs(JOBS["build_test_job"]["strategy"]["fail-fast"], False)
+        self.assertIn("${{ matrix.shard }}", JOBS["build_test_job"]["name"])
         platform = JOBS["platform_test_job"]["strategy"]["matrix"]
         self.assertEqual(platform["os"], ["macos-latest", "windows-latest"])
         self.assertEqual(platform["python-version"], ["3.14"])
@@ -481,8 +493,21 @@ class TestPythonWorkflow(unittest.TestCase):
                 job, base = JOBS[name], JOBS[base_name]
                 matrix = job["strategy"]["matrix"]
                 self.assertEqual(matrix["python-version"], versions)
-                for key in ("name", "runs-on", "needs", "env", "defaults", "steps"):
+                for key in ("runs-on", "needs", "defaults", "steps"):
                     self.assertEqual(job[key], base[key], key)
+                if base_name == "build_test_job":
+                    self.assertNotIn("shard", matrix)
+                    self.assertNotIn("LINUX_SHARD", job["env"])
+                    self.assertEqual(
+                        base["env"],
+                        {**job["env"], "LINUX_SHARD": "${{ matrix.shard }}"},
+                    )
+                    self.assertEqual(
+                        base["name"].replace(", ${{ matrix.shard }}", ""), job["name"]
+                    )
+                else:
+                    self.assertEqual(job["name"], base["name"])
+                    self.assertEqual(job["env"], base["env"])
                 for key in ("os", "module"):
                     self.assertEqual(matrix[key], base["strategy"]["matrix"][key])
                 self.assertIs(job["strategy"]["fail-fast"], False)
@@ -974,7 +999,7 @@ class TestPythonWorkflow(unittest.TestCase):
             self.assertNotIn("-m", command)
 
     def test_linux_explicit_targets_are_passed_unchanged(self):
-        for version in ("3.11", "3.14"):
+        for version in ("3.11", "3.12", "3.13"):
             for suite in ("platform", "full"):
                 with self.subTest(version=version, suite=suite):
                     linux = self.commands("ubuntu-latest", version, suite)
@@ -983,6 +1008,48 @@ class TestPythonWorkflow(unittest.TestCase):
                     self.assertEqual(linux[1][-len(LINUX_PATHS) :], LINUX_PATHS)
         for target in LINUX_PATHS:
             self.assertTrue((ROOT / target.split("::", 1)[0]).exists(), target)
+
+    def test_linux_shards_partition_the_full_suite_and_run_explicit_targets_first(self):
+        main, extra = self.commands("ubuntu-latest", "3.13", "full")
+        core = self.commands("ubuntu-latest", "3.14", "full", shard="core-deploy")
+        remaining = self.commands("ubuntu-latest", "3.14", "full", shard="remaining")
+        self.assertEqual(main[-1], "xinference")
+        self.assertEqual(core, [[*main[:-1], "xinference/core", "xinference/deploy"]])
+        self.assertEqual(
+            remaining,
+            [
+                extra,
+                [*main, "--ignore", "xinference/core", "--ignore", "xinference/deploy"],
+            ],
+        )
+
+    def test_linux_shards_report_failures_without_skipping_remaining_tests(self):
+        for shard, fail_call in (
+            ("core-deploy", 1),
+            ("remaining", 1),
+            ("remaining", 2),
+        ):
+            with self.subTest(shard=shard, fail_call=fail_call):
+                calls = self.commands(
+                    "ubuntu-latest", "3.14", "full", shard=shard, fail_call=fail_call
+                )
+                self.assertEqual(len(calls), 1 if shard == "core-deploy" else 2)
+
+    def test_linux_result_preserves_check_name_and_propagates_matrix_failure(self):
+        job = JOBS["linux_test_result"]
+        self.assertEqual(
+            job["name"], "build_test_job (ubuntu-latest, 3.14, xinference)"
+        )
+        self.assertEqual(job["needs"], "build_test_job")
+        self.assertEqual(
+            job["if"], "${{ !cancelled() && needs.build_test_job.result != 'skipped' }}"
+        )
+        for result in ("success", "failure", "cancelled"):
+            script = job["steps"][0]["run"].replace(
+                "${{ needs.build_test_job.result }}", result
+            )
+            status = subprocess.run(["bash", "-c", script]).returncode
+            self.assertEqual(status == 0, result == "success")
 
     def test_new_engine_test_directories_require_platform_classification(self):
         # Shared directories discover new tests automatically. A new engine

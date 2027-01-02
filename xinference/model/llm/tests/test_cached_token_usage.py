@@ -277,6 +277,50 @@ async def test_unreported_cached_tokens_remain_optional(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["sync", "async"])
+@pytest.mark.parametrize("reasoning", [False, True])
+async def test_tool_prompt_scores_survive_parser_boundaries(mode, reasoning):
+    from ..reasoning_parser import ReasoningParser
+    from ..tool_parsers.qwen_tool_parser import QwenToolParser
+
+    model = ChatModelMixin()
+    model.model_family = "qwen3"
+    model.model_uid = "test-model"
+    model.reasoning_parser = (
+        ReasoningParser(True, "<think>", "</think>") if reasoning else None
+    )
+    model.tool_parser = QwenToolParser()
+    tools = [{"type": "function", "function": {"name": "weather"}}]
+    # One input can produce reasoning and text, or no visible delta before EOF.
+    text = "<think>plan</think>Hello" if reasoning else "<tool_ca"
+    first = generate_completion_chunk(text, None, "id", "test-model", 2, 1, 3)
+    scores = [None, {"42": {"logprob": -0.25, "rank": 1, "decoded_token": "hi"}}]
+    first["prompt_logprobs"] = scores
+    raw = [first, {"choices": []}]
+    if mode == "sync":
+        result = list(model._to_tool_completion_chunks(iter(raw), tools=tools))
+    else:
+
+        async def source():
+            for chunk in raw:
+                yield chunk
+
+        result = [
+            c
+            async for c in model._async_to_tool_completion_chunks(source(), tools=tools)
+        ]
+
+    assert result[0]["prompt_logprobs"] == scores
+    assert all("prompt_logprobs" not in chunk for chunk in result[1:])
+    assert first["prompt_logprobs"] == scores
+    assert result[-1]["choices"][0]["finish_reason"] == "stop"
+    if reasoning:
+        assert result[0]["choices"][0]["delta"]["reasoning_content"] == "plan"
+    else:
+        assert len(result) == 1
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("cached_tokens", [0, 64])
 async def test_tool_stream_preserves_cached_tokens_in_usage_chunk(
     model_factory, cached_tokens

@@ -1307,3 +1307,103 @@ msgstr ""
 #: ../../source/models/model_abilities/audio.rst:1376
 msgid "Use Python 3.11 for IndexTTS-2.5. A GPU is strongly recommended. Enable ``use_bf16`` at launch to reduce GPU memory use. Text-based emotion guidance additionally requires ``use_qwen_emo=True``."
 msgstr "运行 IndexTTS-2.5 请使用 Python 3.11。强烈建议使用 GPU。启动时启用 ``use_bf16`` 可减少显存占用。通过文本控制情感还需设置 ``use_qwen_emo=True``。"
+
+#: ../../source/models/model_abilities/audio.rst:165
+msgid ""
+":ref:`GroovaMusic <models_builtin_groovamusic>` (non-commercial academic "
+"research only)"
+msgstr ":ref:`GroovaMusic <models_builtin_groovamusic>` （仅限非商业学术研究）"
+
+#: ../../source/models/model_abilities/audio.rst:772
+msgid "GroovaMusic Usage"
+msgstr "GroovaMusic 使用说明"
+
+#: ../../source/models/model_abilities/audio.rst:776
+msgid ""
+"The `GroovaMusic Academic Research License "
+"<https://github.com/inclusionAI/GroovaMusic/blob/main/LICENSE.txt>`__ "
+"permits only non-commercial academic research. Run these examples in an "
+"isolated environment. Production deployment and services that generate music"
+" or audio for others are prohibited."
+msgstr ""
+"`GroovaMusic Academic Research License "
+"<https://github.com/inclusionAI/GroovaMusic/blob/main/LICENSE.txt>`__ "
+"仅允许非商业学术研究。请在隔离环境中运行以下示例。禁止生产部署，禁止为他人提供音乐或音频生成服务。"
+
+#: ../../source/models/model_abilities/audio.rst:781
+msgid ""
+"Run Producer on Linux with an NVIDIA CUDA GPU. Choose native PyTorch or "
+"SGLang. SGLang requires FlashAttention 2 compatible with PyTorch and CUDA. "
+"On first launch, the worker downloads the weights from `Hugging Face "
+"<https://huggingface.co/inclusionAI/GroovaMusic>`__ at ``main`` and caches a"
+" verified version of the official inference code from "
+"``codeload.github.com``."
+msgstr ""
+"在配备 NVIDIA CUDA GPU 的 Linux 系统上运行 Producer，可选择原生 PyTorch 或 SGLang。SGLang 需要与"
+" PyTorch 和 CUDA 兼容的 FlashAttention 2。首次启动时，工作节点会从 `Hugging Face "
+"<https://huggingface.co/inclusionAI/GroovaMusic>`__ 的 ``main`` 分支下载权重，并从 "
+"``codeload.github.com`` 下载官方推理代码，校验后缓存。"
+
+#: ../../source/models/model_abilities/audio.rst:802
+#, python-brace-format
+msgid ""
+"The ARM64 test on an NVIDIA GB10 used PyTorch ``2.11.0+cu130``, SGLang "
+"``0.5.13.post1``, Transformers ``5.8.1``, ``sglang-kernel==0.4.3`` and "
+"``flash-attn==2.8.3.post1``. Choose a FlashAttention 2 wheel that matches "
+"the worker's CPU and GPU architectures, Python ABI, PyTorch and CUDA. To use"
+" a local wheel, append ``--virtual-env-find-link /root/.xinference/wheels`` "
+"to the SGLang command. Replace the example path with an absolute directory "
+"readable by the worker. The default allowed directory is "
+"``${XINFERENCE_HOME}/wheels``."
+msgstr ""
+"在 ARM64 架构的 NVIDIA GB10 上，测试使用了 PyTorch ``2.11.0+cu130``、SGLang "
+"``0.5.13.post1``、Transformers ``5.8.1``、``sglang-kernel==0.4.3`` 和 ``flash-"
+"attn==2.8.3.post1``。请选择与工作节点的 CPU 和 GPU 架构、Python ABI、PyTorch 及 CUDA 版本匹配的 "
+"FlashAttention 2 wheel 包。要使用本地 wheel 包，请在 SGLang 启动命令末尾添加 ``--virtual-env-"
+"find-link /root/.xinference/wheels``，将示例路径替换为工作节点可读的目录绝对路径。默认允许的目录为 "
+"``${XINFERENCE_HOME}/wheels``。"
+
+#: ../../source/models/model_abilities/audio.rst:810
+msgid ""
+"With virtual environments enabled, GroovaMusic SGLang installs the "
+"FlashAttention 2 wheel through Find Links. The offline package mirror does "
+"not include this wheel. Configure the worker-local directory for both online "
+"and offline launches, or install a compatible wheel in the model virtual "
+"environment beforehand."
+msgstr ""
+"启用虚拟环境时，GroovaMusic 的 SGLang 引擎通过 Find Links 安装 FlashAttention 2 "
+"wheel。离线包镜像不包含这个 wheel。在线和离线启动都需指定工作节点的本地目录，或提前在模型虚拟环境中安装兼容的 wheel。"
+
+#: ../../source/models/model_abilities/audio.rst:815
+msgid ""
+"Put lyrics in ``input`` and describe the music in ``instruct``. Producer "
+"receives these as ``lyrics`` and ``style_prompt``. Put section tags on "
+"separate lines. Set ``cot`` to ``true`` to plan an internal ABC score before"
+" synthesis. Planning is off by default."
+msgstr ""
+"将歌词填入 ``input``，将音乐风格描述填入 ``instruct``。两者分别对应 Producer 的 ``lyrics`` 和 "
+"``style_prompt``。每个段落标记单独占一行。将 ``cot`` 设为 ``true`` 可让模型在合成前规划内部 ABC 乐谱，默认关闭。"
+
+#: ../../source/models/model_abilities/audio.rst:815
+msgid ""
+"In REST requests, pass ``instruct`` and ``cot`` at the top level or encode "
+"them in the ``kwargs`` JSON string as shown below. Supply each option only "
+"once."
+msgstr ""
+"REST 请求可直接在顶层传入 ``instruct`` 和 ``cot``，也可以像下例一样将它们编码为 ``kwargs`` 中的 JSON "
+"字符串。每个参数只传一次。"
+
+#: ../../source/models/model_abilities/audio.rst:846
+msgid ""
+"The REST endpoint defaults to ``wav`` and also accepts ``flac``, ``mp3`` and"
+" ``pcm``. All formats preserve 48 kHz stereo. PCM uses interleaved signed "
+"16-bit little-endian samples. With ``stream=true``, Producer decodes audio "
+"as it generates the song. Write the chunks in order to a single file."
+msgstr ""
+"REST 接口默认返回 ``wav``，也支持 ``flac``、``mp3`` 和 ``pcm``。所有格式均保留 48 kHz 立体声。PCM "
+"使用有符号的 16 位小端采样，左右声道交错排列。设置 ``stream=true`` 后，Producer "
+"在生成歌曲的同时解码音频。请按顺序将各数据块写入同一个文件。"
+
+#: ../../source/models/model_abilities/audio.rst:52
+msgid "The transcription and translation APIs also accept the ``text``, ``srt`` and ``vtt`` response formats, and return plain text or subtitles for them. Subtitles need segment timestamps. If the model doesn't return any, the request fails with HTTP 400."
+msgstr "转录和翻译 API 还支持 ``text``、``srt`` 和 ``vtt`` 响应格式，可返回纯文本或字幕。生成字幕需要分段时间戳。如果模型未返回分段时间戳，请求将失败并返回 HTTP 400。"

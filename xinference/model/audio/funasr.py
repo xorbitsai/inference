@@ -92,14 +92,9 @@ class FunASRModel:
         except TypeError:
             has_timestamps = False
 
+        # VAD can provide sentence boundaries even without word timestamps.
         if not has_timestamps:
-            return {
-                "task": "transcribe",
-                "text": text,
-                "duration": 0,
-                "words": [],
-                "segments": [],
-            }
+            timestamps = []
 
         try:
             normalized_timestamps = [
@@ -110,22 +105,17 @@ class FunASRModel:
         except (TypeError, ValueError):
             normalized_timestamps = []
 
-        if not normalized_timestamps:
+        if has_timestamps and not normalized_timestamps:
             logger.warning(
                 "FunASR returned invalid or empty timestamps for model_uid=%s",
                 self._model_uid,
             )
-            return {
-                "task": "transcribe",
-                "text": text,
-                "duration": 0,
-                "words": [],
-                "segments": [],
-            }
 
-        start_time = normalized_timestamps[0][0] / 1000
-        end_time = normalized_timestamps[-1][1] / 1000
-        duration = end_time - start_time
+        duration = 0.0
+        if normalized_timestamps:
+            start_time = normalized_timestamps[0][0] / 1000
+            end_time = normalized_timestamps[-1][1] / 1000
+            duration = end_time - start_time
         word_timestamps = [
             {"start": start / 1000, "end": end / 1000}
             for start, end in normalized_timestamps
@@ -170,8 +160,13 @@ class FunASRModel:
         )
         kwargs.update(self._kwargs)
         if self._realtime_enabled:
-            if self._model_spec.model_name != "Fun-ASR-Nano-2512":
-                raise ValueError("Realtime FunASR adapter currently supports Nano only")
+            if self._model_spec.model_name not in (
+                "Fun-ASR-Nano-2512",
+                "Fun-ASR-MLT-Nano-2512",
+            ):
+                raise ValueError(
+                    "Realtime FunASR requires Fun-ASR-Nano or Fun-ASR-MLT-Nano"
+                )
             try:
                 from funasr.models.fsmn_vad_streaming.dynamic_vad import (  # noqa: F401
                     DynamicStreamingVAD,

@@ -112,7 +112,12 @@ from .download_task_store import (
     RESUMABLE_DOWNLOAD_STATUSES,
     DownloadTaskStore,
 )
-from .exceptions import DrainReplicaChanged, ModelNotReadyError, ScaleInNotStarted
+from .exceptions import (
+    DrainReplicaChanged,
+    InvalidModelRequestError,
+    ModelNotReadyError,
+    ScaleInNotStarted,
+)
 from .large_prefill import LargePrefillGroup, PrefillRoute
 from .launch_strategy import (
     IdleFirstLaunchStrategy,
@@ -124,6 +129,12 @@ from .metrics import record_metrics
 from .model_reload import ModelReloadMixin
 from .numa import GPU_RESERVATION_VERSION, can_use_numa_topology
 from .realtime.protocol import RealtimeError
+from .replica_capabilities import (
+    ReplicaCapabilities,
+    eligible_replicas,
+    retained_capabilities,
+    supports_thinking_budget,
+)
 from .replica_config import (
     ReplicaConfig,
     normalize_replica_configs,
@@ -322,16 +333,18 @@ def callback_for_async_launch(
     logger.debug(f"Model uid: {model_uid} async launch completes.")
 
 
-def _is_expected_chat_miss(
+def _is_expected_lookup_error(
     exc: BaseException,
     supervisor: Any,
     model_uid: str,
-    routing_key: Optional[str],
-    reservation_id: str,
+    routing_key: Optional[str] = None,
+    reservation_id: Optional[str] = None,
     routing_request: Optional[dict] = None,
     **_kwargs: Any,
 ) -> bool:
-    """A local-first route may intentionally point to an offline deployment."""
+    """Option mismatches and expected local-first misses are client outcomes."""
+    if isinstance(exc, InvalidModelRequestError):
+        return True
     if not routing_request or not routing_request.get("allow_missing"):
         return False
     if isinstance(exc, ModelNotReadyError):
@@ -428,6 +441,31 @@ class ReplicaInfo:
     large_prefill_events: Counter[str] = field(
         default_factory=Counter, repr=False, compare=False
     )
+    # Populated only for ordinary cross-engine deployments, including offline ranks.
+    replica_capabilities: ReplicaCapabilities = field(default_factory=dict)
+    capability_refresh_lock: asyncio.Lock = field(
+        default_factory=asyncio.Lock, repr=False, compare=False
+    )
+
+    def supports_request(self, replica: int, request: Optional[dict]) -> bool:
+        if (
+            not self.replica_capabilities
+            or not request
+            or not request.get("required_features")
+        ):
+            return True
+        supported = self.replica_capabilities.get(replica)
+        return supported is not None and supported.issuperset(
+            request["required_features"]
+        )
+
+    def next_eligible(self, eligible: Optional[set[int]]) -> int:
+        if eligible is None:
+            return next(self.scheduler)
+        for replica in itertools.islice(self.scheduler, len(self.active_replica_ids)):
+            if replica in eligible:
+                return replica
+        raise ModelNotReadyError("No compatible replica is currently ready")
 
 
 def _invalidate_replica_capabilities(info: ReplicaInfo) -> None:
@@ -1602,6 +1640,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             return
 
         replica_groups: DefaultDict[str, Dict[int, Dict[str, int]]] = defaultdict(dict)
+        capabilities: DefaultDict[str, ReplicaCapabilities] = defaultdict(dict)
         for replica_state in replica_states:
             replica_model_uid = replica_state.get("replica_model_uid")
             if not isinstance(replica_model_uid, str):
@@ -1625,6 +1664,11 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 )
                 continue
 
+            if "inference_capabilities" in replica_state:
+                reported = replica_state["inference_capabilities"]
+                capabilities[model_uid][replica_idx] = (
+                    frozenset(reported) if reported is not None else None
+                )
             replica_groups[model_uid][replica_idx] = {
                 "n_worker": n_worker,
                 "shard": shard,
@@ -1687,7 +1731,11 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 replica_info.active_replica_ids = sorted(
                     set(replica_info.active_replica_ids) | set(replica_indexes)
                 )
-            # A legacy worker omitting this field cannot disable a known route.
+            if capabilities[model_uid] or replica_info.replica_capabilities:
+                for idx in replica_indexes:
+                    replica_info.replica_capabilities[idx] = capabilities[
+                        model_uid
+                    ].get(idx)
             if any(state["prefill_routing"] for state in replica_metadata.values()):
                 replica_info.prefill_routing = True
             self._refresh_replica_scheduler(replica_info)
@@ -2429,10 +2477,12 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         requested_ips = [item for item in requested_ips if item]
         if not requested_ips:
             return False
-        current_ips = {
-            address.split(":")[0] for address in self._worker_address_to_worker
-        }
-        return not any(item in current_ips for item in requested_ips)
+        # Accept both a bare host and a full worker address, the same as
+        # _resolve_worker_addresses does for regular launches. Keep waiting
+        # until every entry resolves, since the launch fails if one is missing.
+        addresses = set(self._worker_address_to_worker)
+        hosts = {SupervisorActor._get_worker_host(address) for address in addresses}
+        return not all(item in addresses or item in hosts for item in requested_ips)
 
     async def _launch_autostart_model(self, launch: Dict[str, Any]) -> str:
         payload = dict(launch)
@@ -5289,10 +5339,13 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 or quantization not in (None, "none", "fp16", "bf16")
             ):
                 raise ValueError("MLX Xavier requires unquantized MLX text weights")
-            kwargs["_xavier_cache_config"] = {
-                "address": (service_address or model_service_address(self)),
-                "uid": f"xavier-cache-{model_uid}",
-            }
+            if policy is None:
+                kwargs["_xavier_cache_config"] = {
+                    "address": (service_address or model_service_address(self)),
+                    "uid": f"xavier-cache-{model_uid}",
+                }
+            elif cache_backend != "native":
+                raise ValueError("MLX replica handoff requires native Xavier storage")
         sglang_xavier = (
             (requested_xavier or pd_enabled)
             and transport_backend == "xavier"
@@ -5346,13 +5399,13 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             and not heterogeneous_cache
         )
         policy_xavier = policy is not None and (
-            enable_xavier or sglang_xavier or trt_xavier
+            enable_xavier or sglang_xavier or trt_xavier or mlx_xavier
         )
         replica_handoff = policy_xavier and not pd_enabled and n_worker == 1
         if policy_xavier and not replica_handoff:
             raise ValueError(
                 "Xavier with replica autoscaling requires ordinary single-worker "
-                "vLLM, SGLang or TRT-LLM replicas"
+                "vLLM, SGLang, TRT-LLM or MLX replicas"
             )
         if replica_handoff:
             control = self._controller_control
@@ -5560,6 +5613,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             replica_n_gpu=None,
             replica_uid=None,
         ):
+            assert model_uid is not None
             if _replica_model_uid in self._replica_model_uid_to_worker:
                 raise ValueError(
                     f"Model is already in the model list, uid: {_replica_model_uid}"
@@ -5663,7 +5717,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 rank0_address, _port = await worker_ref.launch_rank0_model(
                     _replica_model_uid, xavier_config
                 )
-                store_address = rank0_address.split(":")[0]
+                store_address = self._get_worker_host(rank0_address)
                 store_port = _port
 
                 self._replica_model_uid_to_worker[_replica_model_uid] = worker_ref
@@ -5853,7 +5907,13 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 # Track the worker before waiting so a failed load is cleaned up.
                 # Worker.get_model rejects requests until wait_for_load completes.
                 self._replica_model_uid_to_worker[_replica_model_uid] = worker_ref
-                await worker_ref.wait_for_load(_replica_model_uid)
+                capabilities = await worker_ref.wait_for_load(_replica_model_uid)
+                if heterogeneous_cache:
+                    if capabilities is None:  # Retained Worker predating snapshots.
+                        capabilities = await retained_capabilities(
+                            worker_ref, _replica_model_uid
+                        )
+                    replica_info.replica_capabilities[replica_id] = capabilities
 
                 # Update replica status to READY
                 await self._status_guard_ref.update_replica_status(
@@ -6453,6 +6513,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         SupervisorActor._check_model_not_recovering(self, model_uid)
         # Set replica info first for exception handler to terminate model.
         replica_info = self._build_replica_info(replica)
+        if heterogeneous_cache:
+            replica_info.replica_capabilities = dict.fromkeys(range(replica))
         replica_info.prefill_routing = prefill_routing_enabled(
             model_engine, kwargs.get("prefill_admission")
         )
@@ -8233,9 +8295,9 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                     "Adding replicas to Xavier-distributed models is not supported."
                 )
             engine = launch_args.get("model_engine") or ""
-            if engine.lower() not in ("vllm", "sglang", "trt-llm"):
+            if engine.lower() not in ("vllm", "sglang", "trt-llm", "mlx"):
                 raise ValueError(
-                    "Xavier scale-out requires a vLLM, SGLang or TRT-LLM source"
+                    "Xavier scale-out requires a vLLM, SGLang, TRT-LLM or MLX source"
                 )
             if model_engine and model_engine.lower() != engine.lower():
                 raise ValueError(f"Xavier scale-out requires the same {engine} engine")
@@ -10377,23 +10439,29 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             finally:
                 self._upgrade_state.maintenance.end()
 
-    @log_async(logger=logger)
+    @log_async(logger=logger, is_expected_exception=_is_expected_lookup_error)
     async def get_model(
         self,
         model_uid: str,
         routing_key: Optional[str] = None,
         *,
         for_inference: bool = True,
+        required_features: tuple[str, ...] = (),
     ) -> xo.ActorRefType["ModelActor"]:
         model, _ = await self._select_model(
-            model_uid, routing_key, for_inference=for_inference
+            model_uid,
+            routing_key,
+            for_inference=for_inference,
+            routing_request=(
+                {"required_features": required_features} if required_features else None
+            ),
         )
         return model
 
     @log_async(
         logger=logger,
         ignore_kwargs=["routing_request"],
-        is_expected_exception=_is_expected_chat_miss,
+        is_expected_exception=_is_expected_lookup_error,
     )
     async def get_chat_model(
         self,
@@ -10700,7 +10768,14 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         if not replica_info.active_replica_ids:
             raise ValueError(f"Model not found in the model list, uid: {model_uid}")
 
+        eligible = None
         if for_inference:
+            if routing_request and routing_request.get("required_features"):
+                eligible = eligible_replicas(
+                    replica_info.replica_capabilities,
+                    replica_info.active_replica_ids,
+                    routing_request["required_features"],
+                )
             multi = len(replica_info.active_replica_ids) > 1
             interactive = routing_request and routing_request.get("interactive")
             prefix = None
@@ -10738,7 +10813,15 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                     routing_key,
                     reservation_id,
                     routing_request,
-                    prefix=prefix,
+                    # A prefix flight may have been started by a request with
+                    # different constraints. Never join it across candidate sets.
+                    prefix=(
+                        prefix
+                        if eligible is None
+                        or len(eligible) == len(replica_info.active_replica_ids)
+                        else None
+                    ),
+                    eligible=eligible,
                 )
         state = getattr(self, "_replica_autoscalers", {}).get(model_uid)
         if not for_inference:
@@ -10782,12 +10865,14 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                     ):
                         return model, False
             raise stopping if stopping is not None else last_error
-        first = next(replica_info.scheduler)
-        # Advance round robin once per request. Replaced instances get one
+        first = replica_info.next_eligible(eligible)
+        # Advance round robin once per eligible turn. Replaced instances get one
         # retry after the other candidates.
         ids = replica_info.active_replica_ids
         start = ids.index(first) if first in ids else 0
         candidates = ids[start:] + ids[:start]
+        if eligible is not None:
+            candidates = [idx for idx in candidates if idx in eligible]
         if state is not None:
             candidates = sorted(candidates, key=state.should_avoid)
         if getattr(replica_info, "large_prefill", None) is not None:
@@ -10802,7 +10887,9 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         def routable(
             replica_id: int, topology: Optional[ReplicaInfo], instance: Optional[int]
         ) -> bool:
-            return SupervisorActor._replica_is_routable(
+            return replica_info.supports_request(
+                replica_id, routing_request
+            ) and SupervisorActor._replica_is_routable(
                 self, model_uid, replica_id, topology, instance
             )
 
@@ -10818,6 +10905,12 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
 
         for replica_id in candidates:
             topology = self._model_uid_to_replica_info.get(model_uid)
+            if (
+                topology is not replica_info
+                and routing_request
+                and routing_request.get("required_features")
+            ):
+                raise ModelNotReadyError("Deployment changed during replica selection")
             instance = instances.get((model_uid, replica_id))
             uid = build_replica_model_uid(model_uid, replica_id)
             # A replica without a route yet is still asked: it reports launching.
@@ -10900,8 +10993,16 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         reservation_id: Optional[str] = None,
         unbound: bool = False,
         reroutable: Optional[dict[int, PrefillRoute]] = None,
+        eligible: Optional[set[int]] = None,
     ) -> tuple[list[int], dict[int, Any]]:
-        replicas = (preferred, *(r for r in info.active_replica_ids if r != preferred))
+        replicas = (
+            preferred,
+            *(
+                r
+                for r in info.active_replica_ids
+                if r != preferred and (eligible is None or r in eligible)
+            ),
+        )
 
         timings: Dict[int, Tuple[float, float]] = {}
         pressure: dict[int, float] = {}
@@ -11158,15 +11259,24 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         routing_request: Optional[dict] = None,
         *,
         prefix: Optional[str] = None,
+        eligible: Optional[set[int]] = None,
     ) -> Tuple[xo.ActorRefType["ModelActor"], bool]:
         routes = info.routing_keys
 
-        def is_draining(replica: int) -> bool:
-            return SupervisorActor._replica_is_draining(self, model_uid, replica)
+        def unavailable(replica: int) -> bool:
+            return (
+                (eligible is not None and replica not in eligible)
+                or not info.supports_request(replica, routing_request)
+                or SupervisorActor._replica_is_draining(self, model_uid, replica)
+            )
 
         preferred = routes.get(routing_key) if routing_key is not None else None
-        if preferred is None or preferred not in info.active_replica_ids:
-            preferred = next(info.scheduler)
+        if (
+            preferred is None
+            or preferred not in info.active_replica_ids
+            or (eligible is not None and preferred not in eligible)
+        ):
+            preferred = info.next_eligible(eligible)
             # Publish the first choice before awaiting a worker so concurrent
             # requests for a new key start with the same replica.
             if routing_key is not None:
@@ -11198,6 +11308,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         reroutable: Optional[dict[int, PrefillRoute]] = None
         if (
             routing_request
+            and eligible is None
             and routing_request.get("allow_prefill_reselect") is True
             and routing_request.get("prefix_hint")
             and not routing_request.get("interactive")
@@ -11207,7 +11318,22 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             and xl_prefill_reselect_enabled()
         ):
             reroutable = {}
-        if routing_request and len(info.active_replica_ids) > 1:
+        # A constraint by itself must not turn sticky placement (in particular
+        # an explicit priority) into a fan-out of load probes. A single
+        # compatible replica also needs no ranking.
+        if (
+            routing_request
+            and len(info.active_replica_ids) > 1
+            and (eligible is None or len(eligible) > 1)
+            and (
+                not routing_request.get("required_features")
+                or routing_request.get("interactive")
+                or routing_request.get("allow_missing")
+                or routing_request.get("check_capacity")
+                or routing_request.get("prefix_hint")
+                or "messages" in routing_request
+            )
+        ):
             try:
                 ranked, models = await self._rank_chat_replicas(
                     model_uid,
@@ -11218,6 +11344,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                     reservation_id=reservation_id,
                     unbound=routing_key is None,
                     reroutable=reroutable,
+                    eligible=eligible,
                 )
                 candidates = iter(ranked)
             except asyncio.TimeoutError:
@@ -11278,7 +11405,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 if replica not in models
                 and replica not in tried
                 and replica in info.active_replica_ids
-                and not is_draining(replica)
+                and not unavailable(replica)
             }
             pending = set(tasks)
             try:
@@ -11297,7 +11424,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
 
         async with reservation_guard(), aclosing(lookup_candidates()) as lookups:
             async for replica, lookup in lookups:
-                if replica in tried or is_draining(replica):
+                if replica in tried or unavailable(replica):
                     continue
                 tried.add(replica)
                 try:
@@ -11412,7 +11539,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 if (
                     current_info is not info
                     or replica not in info.active_replica_ids
-                    or is_draining(replica)
+                    or unavailable(replica)
                 ):
                     if reserved:
                         await release_reservation(model)
@@ -11437,7 +11564,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             busy is not None
             and self._model_uid_to_replica_info.get(model_uid) is info
             and busy[0] in info.active_replica_ids
-            and not is_draining(busy[0])
+            and not unavailable(busy[0])
         ):
             # Preserve the model's normal admission/error handling when every
             # reachable replica is at its limit or reloading.
@@ -11575,6 +11702,11 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             raise
         if model_uid in self._pd_model_mapping:
             SupervisorActor._strip_pd_decision_ability(info)
+        elif selected_replica_uid is not None and replica_info.replica_capabilities:
+            # Only the internal selected-replica lookup needs the adapter's
+            # declaration. A public model description may cover other engines.
+            features = replica_info.replica_capabilities.get(replica_id)
+            info["supports_multiple_choices"] = features is not None and "n" in features
         info["replica"] = replica_info.replica
         return info
 
@@ -12383,6 +12515,19 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 self, worker_ref, normalized
             )
 
+        # A retained Worker can replay a known mixed route without the new
+        # inventory field. Recover it before publishing the route.
+        for row in normalized:
+            uid = row.get("replica_model_uid")
+            if not isinstance(uid, str) or "inference_capabilities" in row:
+                continue
+            parsed = self._get_model_uid_and_replica_index(uid)
+            info = self._model_uid_to_replica_info.get(parsed[0]) if parsed else None
+            if info is not None and info.replica_capabilities:
+                row["inference_capabilities"] = await retained_capabilities(
+                    worker_ref, uid
+                )
+
         # Re-registration reconciliation: a worker restarting and reusing the
         # same address never trips dead-node detection (its fresh heartbeat
         # refreshes _worker_status before the failure threshold is hit), so the
@@ -13141,17 +13286,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         return any(results)
 
     async def _supports_thinking_budget(self, model_uid: str) -> bool:
-        async def probe(model: Any) -> bool:
-            result = await actor_call(model, "get_reasoning_capabilities")
-            if isinstance(result, (str, bytes)):
-                result = json.loads(result)
-            return (
-                isinstance(result, dict)
-                and result.get("supports_thinking_budget") is True
-            )
-
         return await self._cached_replica_capability(
-            model_uid, "thinking_budget", probe, timeout=3
+            model_uid, "thinking_budget", supports_thinking_budget, timeout=3
         )
 
     async def _cached_replica_capability(
@@ -13166,6 +13302,14 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         # Launch publishes routes incrementally. Like P/D and rolling reload,
         # probe it directly without caching or detaching work.
         info = getattr(self, "_model_uid_to_replica_info", {}).get(model_uid)
+        if info is not None and info.replica_capabilities:
+            # A mixed deployment can serve a single-feature request if any
+            # active replica accepts it. Reuse the routing snapshot here too.
+            feature = "priority" if capability == "chat_priority" else capability
+            return any(
+                feature in (info.replica_capabilities.get(idx) or ())
+                for idx in info.active_replica_ids
+            )
         reload_tasks = getattr(self, "_model_reload_tasks", None)
         launches = getattr(self, "_initial_model_launches", {})
         if (
@@ -14640,6 +14784,42 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             request_id,
             _rpc_operation_request_id=request_id,
         )
+
+    async def update_replica_capabilities(
+        self,
+        replica_uid: str,
+        worker_address: str,
+        registration_id: str,
+    ) -> bool:
+        """A callback is just a notification. Read the current registration's
+        snapshot from the routed Worker, never trust a delayed feature payload.
+        Serialize these control-plane reads without locking inference.
+        """
+        model_uid, idx = parse_replica_model_uid(replica_uid)
+        info = self._model_uid_to_replica_info.get(model_uid)
+        if info is None or idx not in info.replica_capabilities:
+            return False
+        async with info.capability_refresh_lock:
+            worker = self._replica_model_uid_to_worker.get(replica_uid)
+            if (
+                worker is None
+                or isinstance(worker, (tuple, list))
+                or worker.address != worker_address
+            ):
+                return False
+            instance = getattr(self, "_replica_instances", {}).get((model_uid, idx))
+            status = await worker.get_model_status(replica_uid)
+            if (
+                self._model_uid_to_replica_info.get(model_uid) is not info
+                or self._replica_model_uid_to_worker.get(replica_uid) is not worker
+                or getattr(self, "_replica_instances", {}).get((model_uid, idx))
+                != instance
+                or not registration_id
+                or getattr(status, "registration_id", None) != registration_id
+            ):
+                return False
+            info.replica_capabilities[idx] = status.inference_capabilities
+            return True
 
     async def call_collective_manager(
         self, model_uid: str, func_name: str, *args, **kwargs

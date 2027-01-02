@@ -187,6 +187,45 @@ def test_base_diffusers_video_invalid_default_fps_is_a_server_error(
     assert model._output_to_video.call_args.args[1] == 8
 
 
+@pytest.mark.parametrize(
+    ("model_name", "fps"),
+    [
+        ("CogVideoX-2b", 8),
+        ("CogVideoX-5b", 8),
+        ("HunyuanVideo", 24),
+        ("Wan2.1-1.3B", 16),
+        ("Wan2.1-14B", 16),
+        ("Wan2.1-i2v-14B-480p", 16),
+        ("Wan2.1-i2v-14B-720p", 16),
+        ("Wan2.1-flf2v-14B-720p", 16),
+        ("Wan2.2-A14B", 16),
+        ("Wan2.2-i2v-A14B", 16),
+        ("Wan2.2-ti2v-5B", 24),
+    ],
+)
+def test_builtin_diffusers_video_plays_at_the_native_speed(model_name, fps):
+    methods = {
+        "text2video": ("text_to_video", ()),
+        "image2video": ("image_to_video", ("image",)),
+        "firstlastframe2video": (
+            "firstlastframe_to_video",
+            ("first_frame", "last_frame"),
+        ),
+    }
+    specs = [s for s in BUILTIN_VIDEO_MODELS[model_name] if s.engine == "diffusers"]
+    assert specs
+    for spec in specs:
+        model = DiffusersVideoModel("video", "/tmp/video", spec)
+        model._model = MagicMock(return_value="result")
+        model._process_progressor = MagicMock()
+        model._output_to_video = MagicMock(return_value="video")
+        for ability in spec.model_ability:
+            method, image_args = methods[ability]
+            options = {name: Image.new("RGB", (32, 32)) for name in image_args}
+            getattr(model, method)(prompt="test", width=32, height=32, **options)
+            assert model._output_to_video.call_args.args[1] == fps
+
+
 def test_process_seed_builds_generator_or_ignores_it(monkeypatch):
     import torch
 
@@ -387,6 +426,36 @@ def test_wan_ti2v_routes_image_and_text_requests(monkeypatch, tmp_path):
     from_pipe.assert_called_once_with(text_pipe, torch_dtype=None)
 
 
+@pytest.mark.parametrize("gpus", [1, 2])
+@pytest.mark.parametrize("device_map", [None, "balanced"])
+def test_load_moves_the_pipeline_off_the_cpu(monkeypatch, tmp_path, gpus, device_map):
+    import diffusers
+
+    from .. import diffusers as diffusers_module
+
+    pipeline = MagicMock()
+    load = MagicMock(return_value=pipeline)
+    move = MagicMock(return_value=pipeline)
+    monkeypatch.setattr(diffusers.WanPipeline, "from_pretrained", load)
+    monkeypatch.setattr(diffusers_module, "gpu_count", lambda: gpus)
+    monkeypatch.setattr(diffusers_module, "move_model_to_available_device", move)
+    model = DiffusersVideoModel(
+        "mock",
+        str(tmp_path),
+        SimpleNamespace(  # type: ignore[arg-type]
+            model_family="Wan",
+            model_ability=["text2video"],
+            default_model_config={},
+        ),
+        **({"device_map": device_map} if device_map else {}),
+    )
+    model.load()
+
+    # from_pretrained places the components only when it gets a device map.
+    assert load.call_args.kwargs.get("device_map") == device_map
+    assert move.call_count == (0 if device_map else 1)
+
+
 def test_wan_dual_ability_without_expand_timesteps_skips_i2v_pipeline(
     monkeypatch, tmp_path
 ):
@@ -467,6 +536,34 @@ def test_wan_ti2v_image_request_releases_model_offload_hooks(monkeypatch, tmp_pa
     # from_pipe copies neither _all_hooks nor _offload_device, so the derived
     # pipeline cannot offload the last-used component on its own.
     text_pipe.maybe_free_model_hooks.assert_called_once_with()
+
+
+@pytest.mark.parametrize("use_stream", [None, False, True])
+def test_group_offload_uses_cuda_streams_only_on_request(
+    monkeypatch, tmp_path, use_stream
+):
+    import diffusers
+    from diffusers.hooks import group_offloading
+
+    pipeline = MagicMock()
+    load = MagicMock(return_value=pipeline)
+    monkeypatch.setattr(diffusers.WanPipeline, "from_pretrained", load)
+    monkeypatch.setattr(group_offloading, "apply_group_offloading", MagicMock())
+    model = DiffusersVideoModel(
+        "mock",
+        str(tmp_path),
+        SimpleNamespace(  # type: ignore[arg-type]
+            model_family="Wan",
+            model_ability=["text2video"],
+            default_model_config={},
+        ),
+        group_offload=True,
+        **({} if use_stream is None else {"use_stream": use_stream}),
+    )
+    model.load()
+
+    options = pipeline.transformer.enable_group_offload.call_args.kwargs
+    assert options.get("use_stream", False) is bool(use_stream)
 
 
 @pytest.mark.parametrize("has_image_encoder", [True, False])

@@ -117,3 +117,31 @@ msgstr "通过吞吐量和 P99 延迟曲线对比已保存的测试结果。"
 #: user_guide/benchmarks.rst
 msgid "Benchmark tests can be started from the Web UI."
 msgstr "支持从 Web UI 发起 benchmark 测试。"
+
+#: user_guide/benchmarks.rst
+msgid "Throughput and latency (default)"
+msgstr "吞吐与延迟（默认）"
+
+#: user_guide/benchmarks.rst
+msgid "Output consistency (experimental)"
+msgstr "输出一致性检测（实验性）"
+
+#: user_guide/benchmarks.rst
+msgid "To compare serial and concurrent replies, install KV Retrace 0.4.0 in the API server's Python environment. Throughput tests do not need it."
+msgstr "要比较串行和并发请求的回复，请在 API 服务的 Python 环境中安装 KV Retrace 0.4.0。吞吐测试无需安装。"
+
+#: user_guide/benchmarks.rst
+msgid "Start this test via REST. For each prompt and concurrency level (2 to 64 clients), the runner sends two serial requests at temperature zero. Only matching replies trigger concurrent requests. This example sends up to four requests to a live model."
+msgstr "通过 REST 接口启动这项测试。对每道题和每个并发档位（2 到 64 个客户端），测试程序会将温度设为零，先依次发送两次请求。只有两次回复一致才会并发请求。下面的示例最多向运行中的模型发送 4 次请求。"
+
+#: user_guide/benchmarks.rst
+msgid "Omit ``case_ids`` to test all six prompts (``addition``, ``bicycle``, ``water``, ``zh-summary``, ``extract`` and ``sequence``). Use a model that returns visible text. KV Retrace treats ``content: null`` as a failed request."
+msgstr "省略 ``case_ids`` 即可测试全部六道题（``addition``、``bicycle``、``water``、``zh-summary``、``extract`` 和 ``sequence``）。请选择能返回可见文本的模型。KV Retrace 会将 ``content: null`` 视为请求失败。"
+
+#: user_guide/benchmarks.rst
+msgid "In the test history, read the log summary, stop the job or export JSON. The model may finish requests it has already received. View consistency tests separately from throughput tests."
+msgstr "在测试历史中，可以查看日志摘要、停止任务或导出 JSON。模型仍可能处理完已收到的请求。一致性测试和吞吐测试需分开查看。"
+
+#: user_guide/benchmarks.rst
+msgid "In ``GET /v1/benchmarks/{id}``, ``comparisons`` counts comparable concurrent replies and ``changed`` counts those that differ from the serial reply. Append ``/export`` for individual comparisons without reply text. A different reply can still be correct."
+msgstr "在 ``GET /v1/benchmarks/{id}`` 的结果中，``comparisons`` 表示可比较的并发回复数，``changed`` 表示其中与串行回复不同的数量。在路径末尾加上 ``/export`` 可获取逐条对比结果，其中不含回复正文。回复不同也可能都答对。"

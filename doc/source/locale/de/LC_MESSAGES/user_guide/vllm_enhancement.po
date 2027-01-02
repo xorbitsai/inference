@@ -341,9 +341,9 @@ msgid ""
 "rank stores and loads its own shard of a block; a block is shared once all "
 "of its shards are stored. Blocks that cover image placeholders are keyed by "
 "the image content. Only the cache groups that vLLM itself reuses for prefix "
-"hits are shared; vLLM rebuilds per-request state such as sliding windows. "
-"These cache groups must use one block size, so models that mix block sizes "
-"are rejected with TP>1 or multimodal inputs."
+"hits are shared. Shared groups must use the same block size when TP or PP "
+"exceeds one or inputs are multimodal. On vLLM 0.35 and 0.36, this rule also "
+"applies to single-GPU text models with prefix-cacheable sliding windows."
 msgstr ""
 "Gewöhnliche Replikate, die CPU-Snapshots teilen (``xavier_cache_bytes`` "
 "nicht gesetzt), können sich per Tensor-Parallelität über mehrere GPUs "
@@ -354,9 +354,26 @@ msgstr ""
 "Bildplatzhalter enthalten, werden zusätzlich über den Bildinhalt adressiert."
 " Geteilt werden nur die Cache-Gruppen, die vLLM selbst für Präfix-Treffer "
 "wiederverwendet; anfragespezifischen Zustand wie gleitende Fenster baut vLLM"
-" neu auf. Diese Cache-Gruppen müssen dieselbe Blockgröße verwenden; Modelle "
-"mit gemischten Blockgrößen werden daher bei TP>1 oder multimodalen Eingaben "
-"abgelehnt."
+" neu auf. Diese Cache-Gruppen müssen dieselbe Blockgröße verwenden. Bei TP "
+"oder PP größer als eins oder bei multimodalen Eingaben müssen alle gemeinsam"
+" genutzten Gruppen dieselbe Blockgröße verwenden. Unter vLLM 0.35 und 0.36 "
+"gilt dies auch für Textmodelle auf einer einzelnen GPU, deren gleitende "
+"Fenster das Präfix-Caching unterstützen."
+
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid ""
+"On vLLM 0.35 and 0.36, prefix-cacheable sliding windows require Xavier CPU "
+"snapshots on ordinary replicas (``hybrid`` role). Omit "
+"``xavier_gpu_cache_bytes``. You can also set it to ``0`` for a single "
+"replica or when TP or PP exceeds 1. Xavier rejects P/D roles, positive GPU "
+"budgets and ``0`` on multiple unsharded replicas at launch."
+msgstr ""
+"Unter vLLM 0.35 und 0.36 erfordern gleitende Fenster mit Präfix-Caching CPU-"
+"Snapshots von Xavier auf regulären Replikaten (Rolle ``hybrid``). Lassen Sie"
+" ``xavier_gpu_cache_bytes`` weg. Bei einem einzelnen Replikat oder wenn TP "
+"oder PP größer als 1 ist, können Sie auch ``0`` setzen. Xavier lehnt beim "
+"Start P/D-Rollen, positive GPU-Budgets und den Wert ``0`` bei mehreren "
+"Replikaten ohne Sharding ab."
 
 #: ../../source/user_guide/vllm_enhancement.rst
 msgid ""
@@ -630,8 +647,12 @@ msgid "Measure repeated-prefix TTFT against local prefill on the receiving engin
 msgstr "Messen Sie die TTFT wiederholter Präfixe im Vergleich zum lokalen Prefill auf der empfangenden Engine. Bei kurzen Präfixen können CPU-Kopien und Netzwerkübertragung teurer sein als Prefill. Verwenden Sie bei jeder Engine die Zahl der aus dem Cache übernommenen Tokens, um die Wiederverwendung zu bestätigen. Der Zähler ``imported_pages`` erfasst abgeschlossene Importe nur für vLLM- und TRT-LLM-Empfänger; SGLang- und MLX-Empfänger verwenden stattdessen die Zahl der aus dem Cache übernommenen Tokens. Eine korrekte Antwort allein beweist keinen Cache-Treffer."
 
 #: user_guide/vllm_enhancement.rst
-msgid "Requests must use options supported by every engine in the deployment. TRT-LLM rejects tools, ``response_format``, log probabilities, ``echo`` and ``n>1``. MLX Xavier rejects structured ``response_format``, forced tool choice and thinking budgets. Otherwise, success can depend on which replica receives the request."
-msgstr "Anfragen müssen Optionen verwenden, die alle Engines der Bereitstellung unterstützen. TRT-LLM lehnt Tools, ``response_format``, Log-Wahrscheinlichkeiten, ``echo`` und ``n>1`` ab. MLX Xavier lehnt strukturierte ``response_format``-Ausgaben, erzwungene Tool-Auswahl und Denkbudgets ab. Andernfalls kann der Erfolg davon abhängen, welches Replikat die Anfrage erhält."
+msgid "The router uses the capabilities reported by each loaded replica. Automatic tool calls and forced tool choice are checked separately. For prompt token scores, use ``prompt_logprobs`` with a non-negative integer on a compatible vLLM replica. If a compatible replica is temporarily unavailable, retry after HTTP 503."
+msgstr "Der Router verwendet die von jeder geladenen Replik gemeldeten Funktionen. Er prüft automatische Werkzeugaufrufe und die erzwungene Werkzeugauswahl getrennt. Für die Logarithmen der Token-Wahrscheinlichkeiten im Prompt setzen Sie ``prompt_logprobs`` bei einer kompatiblen vLLM-Replik auf eine nicht negative ganze Zahl. Ist eine kompatible Replik vorübergehend nicht verfügbar, versuchen Sie es nach HTTP 503 erneut."
+
+#: user_guide/vllm_enhancement.rst
+msgid "For ordinary replicas with different engines, Xinference filters out incompatible engines before balancing load. For example, ``tools`` excludes TRT-LLM, ``logprobs`` requires vLLM or SGLang, and ``n>1`` requires vLLM. If no engine supports the requested combination, the API returns HTTP 400. Model and engine restrictions still apply. P/D routing is unchanged."
+msgstr "Bei normalen Replikaten mit unterschiedlichen Engines schließt Xinference vor der Lastverteilung inkompatible Engines aus. Beispielsweise schließt ``tools`` TRT-LLM aus, ``logprobs`` erfordert vLLM oder SGLang und ``n>1`` erfordert vLLM. Unterstützt keine Engine die angeforderte Kombination, gibt die API HTTP 400 zurück. Die Einschränkungen des Modells und der Engine gelten weiterhin. Das P/D-Routing bleibt unverändert."
 
 #: ../user_guide/vllm_enhancement.rst:270
 msgid "Ordinary tensor-parallel TRT-LLM replicas require ``tensorrt-llm>=1.4.0rc3,<1.5``. With LMCache, Xavier reuses the longest leading sequence of pages it can stage in CPU memory with the shards from every TP rank. TRT-LLM recomputes the remaining suffix."
@@ -796,3 +817,11 @@ msgstr "Beim Verkleinern mit beiden Backends kann vLLM 0.34.x, 0.35.0 oder 0.36.
 
 msgid "For scale-in with either backend, use vLLM 0.34.x, 0.35.0 or 0.36.0 for Qwen3.5, Qwen3.6 and Qwen3.8 (including Flash-Next), and vLLM 0.36.0 for Qwen4-35B-A3B. Check the model environment version before launch. Enable hybrid KV cache management and prefix caching. Set ``language_model_only=True`` for multimodal checkpoints. Xavier preserves attention KV and aligned recurrent states, including the convolution state and indexer data where present. A missing state prevents reuse at that boundary."
 msgstr "Verwenden Sie beim Verkleinern mit beiden Backends vLLM 0.34.x, 0.35.0 oder 0.36.0 für Qwen3.5, Qwen3.6 und Qwen3.8 (einschließlich Flash-Next) und vLLM 0.36.0 für Qwen4-35B-A3B. Prüfen Sie vor dem Start die Version in der Modellumgebung. Aktivieren Sie die hybride KV-Cache-Verwaltung und das Präfix-Caching. Setzen Sie bei multimodalen Checkpoints ``language_model_only=True``. Xavier erhält die Attention-KV-Daten und die ausgerichteten rekurrenten Zustände sowie gegebenenfalls den Faltungszustand und die Indexerdaten. Fehlt ein Zustand, ist an dieser Grenze keine Wiederverwendung möglich."
+
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid "For MLX replica policies with Xavier handoff, use ``enable_xavier=True`` and native storage. Before removing a replica, Xavier reserves space in the shared CPU cache for all prefixes still in its local prompt cache and copies missing pages. Surviving and new replicas can reuse matching prefixes on demand. If capacity is insufficient or the transfer fails, the replica keeps serving. MLX handoff during scale-in does not support LMCache or P/D."
+msgstr "Für MLX-Replikatrichtlinien mit Xavier-Übergabe setzen Sie ``enable_xavier=True`` und verwenden den nativen Speicher. Vor dem Entfernen eines Replikats reserviert Xavier im gemeinsamen CPU-Cache Platz für alle Präfixe, die noch im lokalen Prompt-Cache des Replikats liegen, und kopiert fehlende Seiten. Verbleibende und neue Replikate können passende Präfixe bei Bedarf wiederverwenden. Bei Platzmangel oder einem Übertragungsfehler bedient das Replikat weiterhin Anfragen. Die Übergabe beim Verkleinern einer MLX-Bereitstellung unterstützt weder LMCache noch P/D."
+
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid "Size ``xavier_cache_bytes`` for the distinct pages of all resident prompt prefixes on the departing replica and any pages reserved by other handoffs. Each 64-token page costs ``256 * num_layers * num_kv_heads * head_dim`` bytes, even for a partial page. Limit each replica's local cache with ``prompt_cache_size`` (default 2 entries) and ``prompt_cache_bytes`` (no byte limit by default)."
+msgstr "Bemessen Sie ``xavier_cache_bytes`` für alle Seiten der lokal gespeicherten Prompt-Präfixe des zu entfernenden Replikats sowie für die von anderen Übergaben reservierten Seiten. Zählen Sie jede Seite nur einmal. Eine Seite für 64 Tokens belegt auch bei teilweiser Nutzung ``256 * num_layers * num_kv_heads * head_dim`` Byte. Begrenzen Sie den lokalen Cache pro Replikat mit ``prompt_cache_size`` (standardmäßig 2 Einträge) und ``prompt_cache_bytes`` (standardmäßig kein Byte-Limit)."

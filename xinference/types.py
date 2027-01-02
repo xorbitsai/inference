@@ -265,6 +265,7 @@ class CompletionUsage(TypedDict):
 
 
 class CompletionChunk(TypedDict):
+    prompt_logprobs: NotRequired[List[Optional[Dict[str, Any]]]]
     id: str
     object: Literal["text_completion"]
     created: int
@@ -274,6 +275,7 @@ class CompletionChunk(TypedDict):
 
 
 class Completion(TypedDict):
+    prompt_logprobs: NotRequired[List[Optional[Dict[str, Any]]]]
     id: str
     object: Literal["text_completion"]
     created: int
@@ -307,6 +309,7 @@ class ChatCompletionChoice(TypedDict):
 
 
 class ChatCompletion(TypedDict):
+    prompt_logprobs: NotRequired[List[Optional[Dict[str, Any]]]]
     id: str
     object: Literal["chat.completion"]
     created: int
@@ -331,6 +334,7 @@ class ChatCompletionChunkChoice(TypedDict):
 
 
 class ChatCompletionChunk(TypedDict):
+    prompt_logprobs: NotRequired[List[Optional[Dict[str, Any]]]]
     id: str
     model: str
     object: Literal["chat.completion.chunk"]
@@ -373,6 +377,7 @@ class PytorchGenerateConfig(TypedDict, total=False):
     model: Optional[str]
     tools: Optional[List[Dict]]
     tool_choice: Optional[Union[str, Dict[str, Any]]]
+    parallel_tool_calls: bool
     chat_template_kwargs: Optional[Union[str, Dict[str, Any]]]
     lora_name: Optional[str]
     stream_options: Optional[Union[dict, None]]
@@ -496,6 +501,14 @@ class CreateCompletionTorch(BaseModel):
     )
 
     echo: bool = echo_field
+    prompt_logprobs: Optional[int] = Field(default=None, ge=0)
+
+    @validator("prompt_logprobs", pre=True)
+    def validate_prompt_logprobs(cls, value):
+        if value is not None and type(value) is not int:
+            raise ValueError("prompt_logprobs must be a non-negative integer")
+        return value
+
     ignore_eos: bool = False
     max_tokens: Optional[int] = max_tokens_field
     repetition_penalty: float = repeat_penalty_field

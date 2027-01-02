@@ -99,7 +99,7 @@ class MeloTTSModel:
         from .utils import apply_audio_seed, encode_soundfile_audio
 
         if stream:
-            raise Exception("MeloTTS does not support stream mode.")
+            raise InvalidModelRequestError("MeloTTS does not support stream mode.")
         apply_audio_seed(kwargs)
         assert self._model is not None
         speaker_ids = self._model.hps.data.spk2id

@@ -1249,6 +1249,69 @@ class DummyStatusGuardRef:
         return [] if info is None else info.replica_statuses
 
 
+@pytest.mark.parametrize("engine", ["vLLM-Omni", "SGLang-Omni"])
+def test_minicpmo55_vocoder_installation(tmp_path, monkeypatch, engine):
+    from ...model.llm.llm_family import match_llm
+    from .. import virtual_env_manager
+
+    family = match_llm("MiniCPM-o-5.5", "pytorch", 35, "none")
+    manager = DummyVirtualEnvManager()
+    manager.env_path = str(tmp_path / "venv")
+    monkeypatch.setattr(worker_module, "XINFERENCE_VIRTUAL_ENV_OFFLINE_INSTALL", False)
+    monkeypatch.setattr(
+        virtual_env_manager, "resolve_virtualenv_python_path", lambda _: "venv-python"
+    )
+    install = Mock(return_value=SimpleNamespace(returncode=0))
+    monkeypatch.setattr(virtual_env_manager, "_run_post_install_command", install)
+    WorkerActor._prepare_virtual_env(
+        manager,
+        family.virtualenv,
+        None,
+        model_engine=engine,
+        model_name=family.model_name,
+    )
+    packages, _ = manager.calls[0]
+    if engine == "vLLM-Omni":
+        assert not any(p.startswith("minicpmo-utils") for p in packages)
+        vocoder, tokenizer = [call.args[0] for call in install.call_args_list]
+        assert vocoder[-1] == "minicpmo-utils==2.0.2"
+        assert tokenizer[-2:] == ["--reinstall", "s3tokenizer==0.3.0"]
+        assert tokenizer[:-2] == vocoder[:-1]
+        assert "--no-deps" in vocoder and "venv-python" in vocoder
+    else:
+        install.assert_not_called()
+
+
+@pytest.mark.parametrize("failure", ["minicpmo-utils==2.0.2", "s3tokenizer==0.3.0"])
+def test_minicpmo55_vocoder_install_failure(monkeypatch, failure):
+    from .. import virtual_env_manager
+
+    def run(command, cancel_event):
+        assert (
+            command[command.index("--default-index") + 1]
+            == "https://mirror.test/simple"
+        )
+        assert command[command.index("--find-links") + 1] == "/wheels"
+        return subprocess.CompletedProcess(
+            command, int(command[-1] == failure), "build log", "failed token=private"
+        )
+
+    monkeypatch.setattr(
+        virtual_env_manager, "resolve_virtualenv_python_path", lambda _: "venv-python"
+    )
+    monkeypatch.setattr(virtual_env_manager, "_run_post_install_command", run)
+    with pytest.raises(RuntimeError) as exc:
+        virtual_env_manager.install_minicpmo_vocoder(
+            DummyVirtualEnvManager(),
+            "minicpmo-utils==2.0.2",
+            {"index_url": "https://mirror.test/simple", "find_links": ["/wheels"]},
+            None,
+        )
+    message = str(exc.value)
+    assert failure in message and "build log" in message and "failed" in message
+    assert "private" not in message
+
+
 def test_prepare_virtual_env_injects_engine_vars(tmp_path):
     manager = DummyVirtualEnvManager()
     manager.env_path = str(tmp_path / "venv")
@@ -3235,7 +3298,57 @@ def test_prepare_virtual_env_jina_flash_attn_uses_dedicated_hook_and_fingerprint
     assert os.path.exists(os.path.join(manager.env_path, ".xinference_setup_done"))
 
 
-def test_prepare_virtual_env_non_jina_keeps_flash_attn_in_regular_install(
+@pytest.mark.parametrize("engine", ["PyTorch", "SGLang"])
+def test_prepare_virtual_env_groovamusic_routes_only_sglang_flash_attn_to_hook(
+    tmp_path, monkeypatch, engine
+):
+    from xinference.core import virtual_env_manager
+
+    manager = DummyVirtualEnvManager()
+    manager.env_path = str(tmp_path / "groovamusic-venv")
+    os.makedirs(manager.env_path)
+    install_order = []
+    install = manager.install_packages
+
+    def install_packages(packages, **kwargs):
+        install_order.append("regular")
+        install(packages, **kwargs)
+
+    def install_wheel(model_name, packages, venv_manager, conf, cuda, **kwargs):
+        install_order.append("wheel")
+        assert model_name == "GroovaMusic"
+        assert venv_manager is manager
+        assert conf["find_links"] == ["/wheels/groovamusic"]
+        assert packages == (["flash-attn==2.8.3.post1"] if engine == "SGLang" else [])
+        assert cuda == (engine == "SGLang")
+
+    monkeypatch.setattr(manager, "install_packages", install_packages)
+    monkeypatch.setattr(
+        virtual_env_manager, "apply_flash_attn_wheel_post_install", install_wheel
+    )
+    monkeypatch.setattr(
+        WorkerActor, "_is_cuda_device_available", staticmethod(lambda: True)
+    )
+
+    WorkerActor._prepare_virtual_env(
+        manager,
+        VirtualEnvSettings(
+            packages=["pkgA==1.0.0", 'flash-attn==2.8.3.post1 ; #engine# == "SGLang"'],
+            inherit_pip_config=False,
+            find_links=["/wheels/groovamusic"],
+        ),
+        None,
+        model_engine=engine,
+        model_name="GroovaMusic",
+        model_format="pytorch",
+    )
+
+    assert "pkgA==1.0.0" in manager.calls[0][0]
+    assert not any(package.startswith("flash-attn") for package in manager.calls[0][0])
+    assert install_order == ["regular", "wheel"]
+
+
+def test_prepare_virtual_env_other_model_keeps_flash_attn_in_regular_install(
     tmp_path, monkeypatch
 ):
     import xinference.core.virtual_env_manager as virtual_env_manager_module
@@ -7069,6 +7182,26 @@ def test_resolve_llm_download_repositories_reports_spec_mismatch(
                 **overrides,
             }
         )
+
+
+@pytest.mark.parametrize("hub", ["huggingface", "modelscope"])
+def test_minicpmo55_processor_repositories(hub):
+    resolve = WorkerActor._resolve_model_download_repositories
+    payload = dict(
+        model_name="MiniCPM-o-5.5",
+        model_format="pytorch",
+        quantization="Int4",
+        download_hub=hub,
+    )
+    org = "openbmb" if hub == "huggingface" else "OpenBMB"
+    primary = {"model_hub": hub, "model_id": f"{org}/MiniCPM-o-5_5-int4"}
+    companion = {"model_hub": hub, "model_id": f"{org}/MiniCPM-o-5_5-GPTQ"}
+    assert resolve(payload) == [primary, companion]
+    assert resolve(dict(payload, processor_path="/processor")) == [primary]
+    assert resolve(dict(payload, model_path="/local")) == []
+    assert resolve(dict(payload, model_format="gptq")) == [companion]
+    assert len(resolve(dict(payload, model_format="awq"))) == 1
+    assert len(resolve(dict(payload, quantization="none"))) == 1
 
 
 def test_resolve_llm_download_repositories_includes_drafter(monkeypatch):

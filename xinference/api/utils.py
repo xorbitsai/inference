@@ -25,7 +25,7 @@ from typing import Any, Callable, Optional
 
 from fastapi import HTTPException, Request
 
-from ..core.exceptions import ModelNotReadyError
+from ..core.exceptions import InvalidModelRequestError, ModelNotReadyError
 from ..core.rpc_context import actor_call, correlate_model_ref
 from .model_request_logging import (
     InferenceRequestRejected,
@@ -106,6 +106,7 @@ async def require_model(
     report_error_event: Optional[Callable] = None,
     *,
     for_inference: bool = True,
+    required_features: tuple[str, ...] = (),
 ) -> Any:
     """
     Get a model with standardized error handling.
@@ -136,6 +137,7 @@ async def require_model(
         model_uid: Model unique identifier
         report_error_event: Optional async function to report error events
         for_inference: Whether to consume an inference routing turn
+        required_features: Request constraints for mixed-engine inference
 
     Returns:
         The model instance
@@ -143,6 +145,18 @@ async def require_model(
     Raises:
         HTTPException: With appropriate status code on error
     """
+    if for_inference and required_features:
+        # This existing RPC envelope also works with a pre-capability Supervisor.
+        # No key, placement hints or reservation: ordinary round-robin lookup.
+        model, _, _ = await require_chat_model(
+            get_supervisor_ref,
+            model_uid,
+            report_error_event,
+            routing_key=None,
+            reservation_id="",
+            routing_request={"required_features": required_features},
+        )
+        return model
     async with _model_lookup(
         get_supervisor_ref, model_uid, report_error_event
     ) as supervisor:
@@ -228,6 +242,12 @@ async def _model_lookup(
             detail=f"Model is loading, please retry later: {e}",
             headers={"Retry-After": "30"},
         ) from e
+    except InvalidModelRequestError as exc:
+        # A different request for this model can succeed. Do not poison the
+        # missing-model cache or permit routed requests to leave the host.
+        raise InferenceRequestRejected(
+            400, exc.client_message, reason="unsupported_replica_features"
+        ) from exc
     except ValueError as ve:
         if not allow_missing:
             logger.error(str(ve), exc_info=True)

@@ -31,6 +31,7 @@ from .....types import (
 from ....utils import allow_trust_remote_code, is_flash_attn_available, select_device
 from ...context_length import ContextLengthExceeded
 from ...llm_family import LLMFamilyV2, LLMSpecV1, register_transformer
+from ...media import upright_images
 from ..core import PytorchGenerateConfig, register_non_default_model
 from .core import PytorchMultiModalModel
 
@@ -164,7 +165,7 @@ class QwenOmniChatModel(PytorchMultiModalModel):
             messages, tokenize=False, add_generation_prompt=True
         )
         audios, images, videos = process_mm_info(
-            messages, use_audio_in_video=use_audio_in_video
+            upright_images(messages), use_audio_in_video=use_audio_in_video
         )
         logger.debug(
             "Text, audio, image, video: %s, %s, %s, %s", text, audios, images, videos

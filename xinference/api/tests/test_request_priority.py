@@ -153,8 +153,20 @@ async def test_api_forwards_priority(monkeypatch, engine, endpoint, stream, prio
         )
         supervisor.get_model.assert_not_awaited()
     else:
-        supervisor.get_chat_model.assert_not_awaited()
-        supervisor.get_model.assert_awaited_once_with("priority-model")
+        if priority == "omitted":
+            supervisor.get_chat_model.assert_not_awaited()
+            supervisor.get_model.assert_awaited_once_with("priority-model")
+        else:
+            feature = "priority" if priority else "zero_priority"
+            supervisor.get_model.assert_not_awaited()
+            supervisor.get_chat_model.assert_awaited_once_with(
+                "priority-model",
+                None,
+                "",
+                routing_request={"required_features": (feature,)},
+            )
+            assert "required_features" not in call.await_args.args[1]
+            assert "required_features" not in call.await_args.kwargs["raw_params"]
     api._report_error_event.assert_not_awaited()
 
 
@@ -183,6 +195,7 @@ async def test_streaming_priority_configuration_errors_use_sse(
     )
     supervisor = SimpleNamespace(
         get_model=AsyncMock(return_value=model),
+        get_chat_model=AsyncMock(return_value=(model, False)),
         describe_model=AsyncMock(return_value={"model_family": "test-family"}),
     )
     api = object.__new__(restful_api.RESTfulAPI)

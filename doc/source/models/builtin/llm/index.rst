@@ -361,6 +361,11 @@ The following is a list of built-in LLM in Xinference:
      - 8192
      - Hy-MT3-7B is a dense multilingual translation model from Tencent Hunyuan. It supports 102 languages and follows translation instructions.
 
+   * - :ref:`hy4 <models_llm_hy4>`
+     - chat, vision, tools, reasoning, hybrid
+     - 1048576
+     - Tencent Hy4 is a multimodal mixture-of-experts model with 774B total and 49B active parameters.
+
    * - :ref:`internlm3-instruct <models_llm_internlm3-instruct>`
      - chat, tools
      - 32768
@@ -485,6 +490,11 @@ The following is a list of built-in LLM in Xinference:
      - full_duplex, audio, vision, omni
      - 40960
      - Full-duplex speech and visual interaction on a continuous audio clock. Use the realtime WebSocket endpoint.
+
+   * - :ref:`minicpm-o-5.5 <models_llm_minicpm-o-5.5>`
+     - full_duplex, audio, vision, omni
+     - 262144
+     - Native full-duplex audio and visual interaction with optional client-side function calls. Use the realtime WebSocket endpoint.
 
    * - :ref:`minicpm-v-2.6 <models_llm_minicpm-v-2.6>`
      - chat, vision
@@ -1064,6 +1074,8 @@ The following is a list of built-in LLM in Xinference:
 
    hy-mt3-7b
 
+   hy4
+
    internlm3-instruct
   
    internvl3
@@ -1113,6 +1125,8 @@ The following is a list of built-in LLM in Xinference:
    minicpm-2b-sft-fp32
   
    minicpm-o-4.5
+
+   minicpm-o-5.5
 
    minicpm-v-2.6
   

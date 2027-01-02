@@ -899,3 +899,18 @@ msgstr "Dialogo vocale full-duplex con input di testo e chiamate asincrone agli 
 
 msgid "Full-duplex speech and visual interaction on a continuous audio clock. Use the realtime WebSocket endpoint."
 msgstr "Interazione vocale e visiva full-duplex al ritmo del flusso audio continuo. Usa l’endpoint WebSocket in tempo reale."
+
+#: doc/source/models/builtin/llm/index.rst:364
+msgid ":ref:`hy4 <models_llm_hy4>`"
+msgstr ":ref:`hy4 <models_llm_hy4>`"
+
+#: doc/source/models/builtin/llm/index.rst:367
+msgid ""
+"Tencent Hy4 is a multimodal mixture-of-experts model with 774B total and 49B"
+" active parameters."
+msgstr ""
+"Tencent Hy4 è un modello multimodale a miscela di esperti con 774 miliardi "
+"di parametri totali e 49 miliardi attivi."
+
+msgid "Native full-duplex audio and visual interaction with optional client-side function calls. Use the realtime WebSocket endpoint."
+msgstr "Interazione audiovisiva nativa full duplex con chiamate opzionali a funzioni lato client. Usa l’endpoint WebSocket in tempo reale."

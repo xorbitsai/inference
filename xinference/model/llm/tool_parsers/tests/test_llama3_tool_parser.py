@@ -254,3 +254,81 @@ def test_python_literal_tool_call_followed_by_heading_keeps_heading():
         (None, "write", {"append": True}),
         ("\n# Notes", None, None),
     ]
+
+
+def _stream(text, size):
+    from ...utils import ChatModelMixin
+
+    model = ChatModelMixin()
+    model.tool_parser = Llama3ToolParser()
+    model.reasoning_parser = None
+    model.model_family = None
+    model.model_uid = "test-model"
+
+    def chunks():
+        pieces = [text[i : i + size] for i in range(0, len(text), size)]
+        for piece, reason in [(piece, None) for piece in pieces] + [("", "stop")]:
+            yield {
+                "id": "test",
+                "object": "text_completion",
+                "created": 0,
+                "model": "test-model",
+                "choices": [{"index": 0, "text": piece, "finish_reason": reason}],
+            }
+
+    choices = [
+        chunk["choices"][0] for chunk in model._to_tool_completion_chunks(chunks())
+    ]
+    content = "".join(choice["delta"].get("content") or "" for choice in choices)
+    calls = [
+        (call["function"]["name"], call["function"]["arguments"])
+        for choice in choices
+        for call in choice["delta"].get("tool_calls") or []
+    ]
+    return content, calls, choices[-1]["finish_reason"]
+
+
+# The chat template writes "Environment: ipython" for a request with tools, and
+# Llama 3.1 and 3.3 can then start a call with this special token.
+PYTHON_TAG_CALL = """<|python_tag|>{
+    "type": "function",
+    "name": "trending_songs",
+    "parameters": {
+        "n": "10",
+        "genre": "all"
+    }
+}"""
+
+
+def test_tool_call_after_python_tag():
+    parser = Llama3ToolParser()
+    call = (None, "trending_songs", {"n": "10", "genre": "all"})
+    assert parser.extract_tool_calls(PYTHON_TAG_CALL) == [call]
+    assert parser.extract_tool_calls(PYTHON_TAG_CALL + " Done.") == [
+        call,
+        (" Done.", None, None),
+    ]
+
+
+@pytest.mark.parametrize("size", [1, 5, 14, 500])
+def test_streaming_tool_call_after_python_tag(size):
+    content, calls, finish_reason = _stream(PYTHON_TAG_CALL, size)
+    assert content == ""
+    assert calls == [("trending_songs", '{"n": "10", "genre": "all"}')]
+    assert finish_reason == "tool_calls"
+
+
+@pytest.mark.parametrize("size", [1, 5, 14, 500])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "<|python_tag|>print(7 * 6)",
+        '<|python_tag|>{"answer": 42}',
+        "<|python_tag|>",
+        "<|python",
+        " <b>Hi</b> there",
+    ],
+)
+def test_text_that_is_not_a_call_stays_content(text, size):
+    assert Llama3ToolParser().extract_tool_calls(text) == [(text, None, None)]
+    assert _stream(text, size) == (text, [], "stop")

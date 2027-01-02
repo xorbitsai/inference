@@ -35,17 +35,25 @@ msgstr ""
 "Bearer <API_KEY>``，並檢查模型權限與 ``models:read`` 範圍。這是 Xinference 協定，而非 OpenAI "
 "Realtime API。"
 
-#: user_guide/realtime.rst:8
+#: user_guide/realtime.rst:10
 msgid ""
-"The initial adapter is opt-in segmental transcription for PyTorch ``Fun-ASR-"
-"Nano-2512``. Launch with ``realtime=True`` and a FunASR version providing "
-"``DynamicStreamingVAD``. It reuses loaded ASR and FSMN VAD weights; it does "
-"not load vLLM or promise incremental acoustic encoding. Other instances "
-"remain unchanged."
+"For segmental transcription on PyTorch, launch ``Fun-ASR-Nano-2512`` or "
+"``Fun-ASR-MLT-Nano-2512`` with ``realtime=True``. Both reuse the loaded "
+"ASR and FSMN VAD weights without vLLM. The model environment needs FunASR "
+"with ``DynamicStreamingVAD``."
 msgstr ""
-"首個配接器為需明確啟用的 PyTorch ``Fun-ASR-Nano-2512`` 分段轉寫。啟動時設定 "
-"``realtime=True``，FunASR 版本須提供 ``DynamicStreamingVAD``。它重用已載入的 ASR 與 FSMN "
-"VAD 權重，不載入 vLLM，也不保證聲學編碼完全增量。其他執行個體維持不變。"
+"若要在 PyTorch 上依語音片段轉錄，請以 ``realtime=True`` 啟動 ``Fun-ASR-Nano-2512`` 或 "
+"``Fun-ASR-MLT-Nano-2512``。兩者都會重用已載入的 ASR 和 FSMN VAD 權重，無需 vLLM。模型執行環境中的 "
+"FunASR 必須支援 ``DynamicStreamingVAD``。"
+
+#: user_guide/realtime.rst:24
+msgid ""
+"For MLT-Nano, omit ``--model-engine``. This command uses the worker's "
+"FunASR installation. Set ``language`` to ``auto`` in the session to "
+"transcribe without a language hint."
+msgstr ""
+"啟動 MLT-Nano 時省略 ``--model-engine``。以下指令使用工作節點上已安裝的 FunASR。若不指定語言，請在工作階段中將 "
+"``language`` 設為 ``auto``。"
 
 #: user_guide/realtime.rst:22
 msgid ""
@@ -383,3 +391,21 @@ msgstr "在 vLLM-Omni 上，可以使用 ``stage_overrides`` 限制 Thinker（``
 
 msgid "This example shares a 1.25 GiB KV pool across all calls and disables CUDA graphs on the Thinker. On two RTX 3090 Ti GPUs, 16 simultaneous audio calls passed a 15-second probe but timed out in a 60-second probe. Test the target call duration before choosing a session limit."
 msgstr "此範例讓所有通話共用 1.25 GiB 的 KV 快取池，並停用 Thinker 的 CUDA Graph。在兩張 RTX 3090 Ti 上，16 路並行語音通話通過了 15 秒測試，但在 60 秒測試中逾時。請依實際通話時長測試後再設定並行上限。"
+
+msgid "Use two GPUs on the same CUDA worker for the 35B-A3B BF16 model (for example, two H100 80 GB GPUs). Both engines split the Thinker across both GPUs and accept audio, images, video frames and interruptions."
+msgstr "35B-A3B BF16 模型需要同一個 CUDA Worker 上的兩張 GPU，例如兩張 80 GB 的 H100。兩種引擎都將 Thinker 分配到兩張卡上，支援音訊、圖片、視訊影格和即時中斷。"
+
+msgid "vLLM-Omni supports up to eight sessions with this preset. It accepts tools at session start. SGLang-Omni defaults to two sessions and supports ``input.text`` and ``session.update`` in chat mode. For tools, launch SGLang-Omni with ``sampling={\"duplex_protocol\": \"fc\"}`` instead. Neither tool mode accepts typed input. The fixed SGLang-Omni TP2 profile requires ``mps=\"off\"`` and rejects ``stage_gpus``, ``cuda_ipc_pool_size_mb`` and ``stage_kv_cache_bytes``."
+msgstr "此設定下 vLLM-Omni 最多支援 8 個工作階段，啟動工作階段時可宣告工具。SGLang-Omni 預設支援 2 個工作階段，對話模式支援 ``input.text`` 和 ``session.update``。若要使用工具，請在啟動 SGLang-Omni 時設定 ``sampling={\"duplex_protocol\": \"fc\"}``。兩種引擎的工具模式都不接受鍵盤輸入。SGLang-Omni 的固定 TP2 設定要求 ``mps=\"off\"``，不接受 ``stage_gpus``、``cuda_ipc_pool_size_mb`` 和 ``stage_kv_cache_bytes``。"
+
+msgid "Declare up to 16 functions with ``session_tools``. Validate each call and return ``tool.result`` with its ``call_id``. Keep streaming audio so the model can read the result on a later unit."
+msgstr "透過 ``session_tools`` 最多可宣告 16 個函式。請驗證每次呼叫，並在回傳的 ``tool.result`` 中帶入原始 ``call_id``。持續傳送音訊，讓模型在後續單元讀取結果。"
+
+msgid "For W4A16 on the same two GPUs, set ``quantization=\"Int4\"`` and choose ``model_format=\"gptq\"`` (GPTQ), ``model_format=\"awq\"`` (AWQ) or ``model_format=\"pytorch\"`` (RTN). Only the routed experts are quantized. For legacy vision weights, vLLM-Omni needs about 4 GB of temporary disk space per replica until the model stops."
+msgstr "在相同的兩張 GPU 上使用 W4A16 時，設定 ``quantization=\"Int4\"``，並選擇 ``model_format=\"gptq\"``（GPTQ）、``model_format=\"awq\"``（AWQ）或 ``model_format=\"pytorch\"``（RTN）。只有路由專家經過量化。載入舊版視覺權重時，vLLM-Omni 每個副本需要約 4 GB 暫存磁碟空間，模型停止後釋放。"
+
+msgid "The original RTN tokenizer lacks 24 duplex tokens. Xinference loads the processor and configuration from the official GPTQ repository on the same hub, keeping the RTN weights. Download-only mode also caches these files for offline use. When using ``model_path``, set ``processor_path`` to a local copy of that processor and configuration. Include ``fc_protocol.py`` for vLLM-Omni tool calls."
+msgstr "早期 RTN 分詞器缺少 24 個全雙工標記。Xinference 從同一模型平台的官方 GPTQ 版本載入處理器和設定，保留 RTN 權重。「僅下載」也會快取這些檔案，供離線使用。指定 ``model_path`` 時，須將 ``processor_path`` 設為這套處理器和設定所在的本機目錄。在 vLLM-Omni 中使用工具呼叫時，目錄中還需包含 ``fc_protocol.py``。"
+
+msgid "This GPTQ configuration ran a voice session on two RTX 3090 Ti GPUs with a 512 MiB Thinker KV cache. Test concurrency and call duration on your hardware."
+msgstr "這套 GPTQ 設定在兩張 RTX 3090 Ti 上完成了一次語音通話，Thinker 的 KV 快取為 512 MiB。請在目標硬體上測試並行通話數和通話時間。"

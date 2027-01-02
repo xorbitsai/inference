@@ -12,12 +12,13 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import json
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
 from . import register_tool_parser
 from .abstract_tool_parser import ToolParser
-from .argument_stream import ArgumentStart, open_block, tagged_string_start
+from .argument_stream import ArgumentStart
 
 
 @register_tool_parser("minicpm5")
@@ -30,6 +31,10 @@ class MiniCPM5ToolParser(ToolParser):
     _CDATA_END = "]]>"
     _FUNCTION_OPEN_RE = re.compile(r"<function\s+name=['\"]([^'\"]+)['\"]\s*>")
     _PARAM_OPEN_RE = re.compile(r"<param\s+name=['\"]([^'\"]+)['\"]\s*>")
+    # Text that an opening function tag may still grow from.
+    _FUNCTION_OPEN_PREFIX_RE = re.compile(
+        r"<function(?:\s+(?:n(?:a(?:m(?:e(?:=(?:['\"][^'\"]*(?:['\"]\s*)?)?)?)?)?)?)?)?"
+    )
 
     @classmethod
     def _parse_value(cls, value: str, function_name: str, parameter_name: str) -> Any:
@@ -116,12 +121,14 @@ class MiniCPM5ToolParser(ToolParser):
             function_start = text.find(cls._FUNCTION_START, position)
             if function_start == -1:
                 break
-            opening_end = text.find(">", function_start + len(cls._FUNCTION_START))
-            if opening_end == -1:
-                return text[:function_start]
             match = cls._FUNCTION_OPEN_RE.match(text, function_start)
             if match is None:
-                position = opening_end + 1
+                if cls._FUNCTION_OPEN_PREFIX_RE.fullmatch(text, function_start):
+                    # The opening tag may still be arriving.
+                    return text[:function_start]
+                # Plain text such as "<function keyword". Do not skip to the
+                # next ">", which may close a real opening tag.
+                position = function_start + len(cls._FUNCTION_START)
                 continue
             function_end = cls._find_closing_tag(text, "function", match.end())
             if function_end is None:
@@ -133,35 +140,60 @@ class MiniCPM5ToolParser(ToolParser):
         # Streaming holds back an ending that may start a function tag.
         # When the stream ends there, it was plain text.
         held = text[len(self._completed_output(text)) :]
-        if self._FUNCTION_START in held:
+        if self._FUNCTION_OPEN_RE.match(held):
+            # A complete opening tag whose call never finished.
             return None
         return held or None
 
     _ARGUMENT_OPEN = re.compile(r"""\s*<param\s+name=['"](?P<key>[^'"]+)['"]\s*>""")
 
     def locate_argument_start(self, text: str) -> Optional[ArgumentStart]:
-        body = open_block(text, self._FUNCTION_START, self._FUNCTION_END)
-        if body is None:
-            return None
-        match = self._FUNCTION_OPEN_RE.match(text, body - len(self._FUNCTION_START))
+        call_start = len(self._completed_output(text))
+        match = self._FUNCTION_OPEN_RE.match(text, call_start)
         if match is None:
             return None
         name = match[1]
-
-        def parse_completed(completed: str) -> Dict[str, Any]:
-            calls = self._parse_calls(match[0] + completed + self._FUNCTION_END)
-            return calls[0][2] or {}
-
-        return tagged_string_start(
-            text,
-            match.end(),
-            name,
-            self._ARGUMENT_OPEN,
-            "</param>",
-            parse_completed,
-            boundaries="<",
-            cdata=True,
-        )
+        body_start = position = match.end()
+        while param_match := self._ARGUMENT_OPEN.match(text, position):
+            param_end = self._find_closing_tag(text, "param", param_match.end())
+            if param_end is not None:
+                position = param_end + len("</param>")
+                continue
+            key = param_match["key"]
+            if not self._is_string_parameter(name, key):
+                return None
+            start = content = param_match.end()
+            while content < len(text) and text[content].isspace():
+                content += 1
+            value_close = "</param>"
+            value_boundaries = "<"
+            if text.startswith(self._CDATA_START, content):
+                start = content + len(self._CDATA_START)
+                cdata_end = text.find(self._CDATA_END, start)
+                if cdata_end != -1 and text[cdata_end + len(self._CDATA_END) :].strip():
+                    return None
+                value_close = self._CDATA_END
+                value_boundaries = ""
+            elif self._CDATA_START.startswith(
+                text[content : content + len(self._CDATA_START)]
+            ):
+                return None
+            calls = self._parse_calls(
+                match[0] + text[body_start:position] + self._FUNCTION_END
+            )
+            arguments = dict(calls[0][2] or {}) if calls else {}
+            if key in arguments:
+                return None
+            arguments[key] = ""
+            return ArgumentStart(
+                name,
+                start,
+                json.dumps(arguments, ensure_ascii=False)[:-2],
+                value_close,
+                value_boundaries,
+                body_start,
+            )
+        return None
 
     def extract_tool_calls_streaming(
         self, previous_text: List[str], current_text: str, delta_text: str

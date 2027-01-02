@@ -300,15 +300,27 @@ msgid ""
 "rank stores and loads its own shard of a block; a block is shared once all "
 "of its shards are stored. Blocks that cover image placeholders are keyed by "
 "the image content. Only the cache groups that vLLM itself reuses for prefix "
-"hits are shared; vLLM rebuilds per-request state such as sliding windows. "
-"These cache groups must use one block size, so models that mix block sizes "
-"are rejected with TP>1 or multimodal inputs."
+"hits are shared. Shared groups must use the same block size when TP or PP "
+"exceeds one or inputs are multimodal. On vLLM 0.35 and 0.36, this rule also "
+"applies to single-GPU text models with prefix-cacheable sliding windows."
 msgstr ""
 "共享 CPU 快照的一般副本（未設定 ``xavier_cache_bytes``）可以透過張量平行跨多張 "
 "GPU，並可部署多模態模型。所有副本需使用相同的 ``tensor_parallel_size`` 和 ``n_gpu``。每個 TP rank "
 "存取各自的 block 分片；一個 block 的所有分片都存入後才會被共享。涵蓋圖片佔位符的 block 以圖片內容作為快取鍵的一部分。只共享 "
-"vLLM 本身用於前綴命中的快取群組；滑動視窗等按請求的狀態由 vLLM 重建。這些快取群組必須使用同一 block 大小，因此混用多種 block "
-"大小的模型在 TP>1 或多模態輸入下會被拒絕。"
+"vLLM 本身用於前綴命中的快取群組。當 TP 或 PP 大於 1，或使用多模態輸入時，所有共用快取群組的 block 大小必須一致。在 vLLM "
+"0.35 和 0.36 中，如果滑動視窗支援前綴快取，單卡文字模型也必須符合這項要求。"
+
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid ""
+"On vLLM 0.35 and 0.36, prefix-cacheable sliding windows require Xavier CPU "
+"snapshots on ordinary replicas (``hybrid`` role). Omit "
+"``xavier_gpu_cache_bytes``. You can also set it to ``0`` for a single "
+"replica or when TP or PP exceeds 1. Xavier rejects P/D roles, positive GPU "
+"budgets and ``0`` on multiple unsharded replicas at launch."
+msgstr ""
+"在 vLLM 0.35 和 0.36 中，支援前綴快取的滑動視窗要求一般副本（``hybrid`` 角色）使用 Xavier CPU 快照。請省略 "
+"``xavier_gpu_cache_bytes``。如果只有一個副本，或 TP、PP 中至少有一個大於 1，也可以設為 ``0``。使用 P/D "
+"角色、設定正數 GPU 快取預算，或在多個未分片的副本上設為 ``0``，都會導致啟動失敗。"
 
 #: ../../source/user_guide/vllm_enhancement.rst
 msgid ""
@@ -542,8 +554,12 @@ msgid "Measure repeated-prefix TTFT against local prefill on the receiving engin
 msgstr "針對重複前綴，將 TTFT 與接收引擎的本機 prefill 比較。對於較短前綴，CPU 複製和網路傳輸開銷可能超過 prefill。所有引擎皆可透過快取 token 用量確認重用。``imported_pages`` 計數器僅記錄 vLLM 和 TRT-LLM 接收端已完成的匯入；SGLang 和 MLX 接收端應查看快取 token 用量。回應正確本身不能證明快取命中。"
 
 #: user_guide/vllm_enhancement.rst
-msgid "Requests must use options supported by every engine in the deployment. TRT-LLM rejects tools, ``response_format``, log probabilities, ``echo`` and ``n>1``. MLX Xavier rejects structured ``response_format``, forced tool choice and thinking budgets. Otherwise, success can depend on which replica receives the request."
-msgstr "請求必須使用部署中所有引擎皆支援的選項。TRT-LLM 不支援工具、``response_format``、對數機率、``echo`` 和 ``n>1``。MLX Xavier 不支援結構化 ``response_format``、強制工具選擇和思考預算。否則，請求能否成功可能取決於被路由到的副本。"
+msgid "The router uses the capabilities reported by each loaded replica. Automatic tool calls and forced tool choice are checked separately. For prompt token scores, use ``prompt_logprobs`` with a non-negative integer on a compatible vLLM replica. If a compatible replica is temporarily unavailable, retry after HTTP 503."
+msgstr "路由器依據各副本載入後回報的能力，分別判斷自動工具呼叫與強制選擇工具。若需要提示詞中各 token 的對數機率，可在相容的 vLLM 副本上將 ``prompt_logprobs`` 設為非負整數。相容副本暫時無法使用時，API 會回傳 HTTP 503，請稍後重試。"
+
+#: user_guide/vllm_enhancement.rst
+msgid "For ordinary replicas with different engines, Xinference filters out incompatible engines before balancing load. For example, ``tools`` excludes TRT-LLM, ``logprobs`` requires vLLM or SGLang, and ``n>1`` requires vLLM. If no engine supports the requested combination, the API returns HTTP 400. Model and engine restrictions still apply. P/D routing is unchanged."
+msgstr "一般副本使用不同引擎時，Xinference 會先排除不相容的引擎，再分配負載。例如，指定 ``tools`` 會排除 TRT-LLM，``logprobs`` 需要 vLLM 或 SGLang，``n>1`` 需要 vLLM。如果沒有引擎支援請求的參數組合，API 會傳回 HTTP 400。模型和引擎本身的限制仍然適用。P/D 路由維持不變。"
 
 #: ../user_guide/vllm_enhancement.rst:270
 msgid "Ordinary tensor-parallel TRT-LLM replicas require ``tensorrt-llm>=1.4.0rc3,<1.5``. With LMCache, Xavier reuses the longest leading sequence of pages it can stage in CPU memory with the shards from every TP rank. TRT-LLM recomputes the remaining suffix."
@@ -695,3 +711,11 @@ msgstr "縮容時，使用任一後端，vLLM 0.34.x、0.35.0 或 0.36.0 都能�
 
 msgid "For scale-in with either backend, use vLLM 0.34.x, 0.35.0 or 0.36.0 for Qwen3.5, Qwen3.6 and Qwen3.8 (including Flash-Next), and vLLM 0.36.0 for Qwen4-35B-A3B. Check the model environment version before launch. Enable hybrid KV cache management and prefix caching. Set ``language_model_only=True`` for multimodal checkpoints. Xavier preserves attention KV and aligned recurrent states, including the convolution state and indexer data where present. A missing state prevents reuse at that boundary."
 msgstr "兩種後端都支援縮減副本時的交接。Qwen3.5、Qwen3.6 和 Qwen3.8（含 Flash-Next）使用 vLLM 0.34.x、0.35.0 或 0.36.0，Qwen4-35B-A3B 使用 vLLM 0.36.0。啟動前請檢查模型環境中的版本。啟用混合 KV 快取管理和前綴快取。多模態檢查點請設定 ``language_model_only=True``。Xavier 保留注意力 KV 和對齊的循環狀態，也會保留模型的卷積狀態和索引器資料。缺少狀態時，無法在該位置重用前綴。"
+
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid "For MLX replica policies with Xavier handoff, use ``enable_xavier=True`` and native storage. Before removing a replica, Xavier reserves space in the shared CPU cache for all prefixes still in its local prompt cache and copies missing pages. Surviving and new replicas can reuse matching prefixes on demand. If capacity is insufficient or the transfer fails, the replica keeps serving. MLX handoff during scale-in does not support LMCache or P/D."
+msgstr "MLX 使用支援 Xavier 交接的副本策略時，請設定 ``enable_xavier=True`` 並使用原生儲存。移除副本前，Xavier 會在共用 CPU 快取中，為該副本本機提示詞快取中仍保留的所有前綴預留空間，並補齊缺少的快取頁。其餘副本和新增副本均可按需重用相符的前綴。容量不足或傳輸失敗時，原副本會繼續提供服務。MLX 縮減副本時的交接不支援 LMCache 或 P/D。"
+
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid "Size ``xavier_cache_bytes`` for the distinct pages of all resident prompt prefixes on the departing replica and any pages reserved by other handoffs. Each 64-token page costs ``256 * num_layers * num_kv_heads * head_dim`` bytes, even for a partial page. Limit each replica's local cache with ``prompt_cache_size`` (default 2 entries) and ``prompt_cache_bytes`` (no byte limit by default)."
+msgstr "設定 ``xavier_cache_bytes`` 時，請計入待移除副本本機所有常駐提示詞前綴的快取頁，以及其他交接已預留的頁面。相同的頁面只計一次。每頁容納 64 個 token，占用 ``256 * num_layers * num_kv_heads * head_dim`` 位元組，未滿一頁也按整頁計算。可透過 ``prompt_cache_size`` （預設 2 筆）和 ``prompt_cache_bytes`` （預設不限位元組數）限制每個副本的本機快取。"

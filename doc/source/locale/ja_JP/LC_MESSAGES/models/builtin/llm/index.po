@@ -107,3 +107,31 @@ msgstr "文字入力と委任モードでの非同期ツール呼び出しに対
 
 msgid "Full-duplex speech and visual interaction on a continuous audio clock. Use the realtime WebSocket endpoint."
 msgstr "連続する音声に合わせた全二重の音声・映像対話です。リアルタイム WebSocket エンドポイントを使います。"
+
+#: doc/source/models/builtin/llm/index.rst:275
+#: doc/source/models/builtin/llm/index.rst:365
+#: doc/source/models/builtin/llm/index.rst:555
+#: doc/source/models/builtin/llm/index.rst:615
+#: doc/source/models/builtin/llm/index.rst:635
+#: doc/source/models/builtin/llm/index.rst:640
+#: doc/source/models/builtin/llm/index.rst:645
+#: doc/source/models/builtin/llm/index.rst:795
+#: doc/source/models/builtin/llm/index.rst:800
+#: doc/source/models/builtin/llm/index.rst:805
+#: doc/source/models/builtin/llm/index.rst:810
+#: doc/source/models/builtin/llm/index.rst:820
+msgid "chat, vision, tools, reasoning, hybrid"
+msgstr "チャット、画像認識、ツール呼び出し、推論、ハイブリッドモード"
+
+#: doc/source/models/builtin/llm/index.rst:364
+msgid ":ref:`hy4 <models_llm_hy4>`"
+msgstr ":ref:`hy4 <models_llm_hy4>`"
+
+#: doc/source/models/builtin/llm/index.rst:367
+msgid ""
+"Tencent Hy4 is a multimodal mixture-of-experts model with 774B total and 49B"
+" active parameters."
+msgstr "Tencent Hy4 は総パラメータ数が 7,740 億で、そのうち 490 億が有効になるマルチモーダル混合エキスパートモデルです。"
+
+msgid "Native full-duplex audio and visual interaction with optional client-side function calls. Use the realtime WebSocket endpoint."
+msgstr "音声と映像のネイティブ全二重対話に対応し、必要に応じてクライアント側の関数を呼び出せます。リアルタイム WebSocket エンドポイントを使用してください。"

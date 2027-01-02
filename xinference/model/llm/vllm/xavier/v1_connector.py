@@ -138,11 +138,7 @@ def _group_spec(group):
     # vLLM 0.35 moved the block size and prefix policy onto KVCacheGroup
     # and replaced the single spec with per-layer specs. Hybrid prefixes
     # validate the manager policy and layer layout in their own connector.
-    if hasattr(group, "kv_cache_spec"):
-        return group.kv_cache_spec
-    if group.manager_cls.__name__ in ("FullAttentionManager", "MambaManager"):
-        return group
-    raise ValueError(f"Unsupported Xavier KV cache manager: {group.manager_cls}")
+    return getattr(group, "kv_cache_spec", group)
 
 
 async def _turn_loop() -> None:
@@ -516,13 +512,57 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         )
         self._block_size = vllm_config.cache_config.block_size
         self._cache_dtype = vllm_config.cache_config.cache_dtype
-        self._recurrent_groups = {
-            i
-            for i, group in enumerate(kv_cache_config.kv_cache_groups)
-            if hasattr(_group_spec(group), "mamba_cache_mode")
-            or getattr(getattr(group, "manager_cls", None), "__name__", "")
-            == "MambaManager"
-        }
+        parallel = vllm_config.parallel_config
+        snapshot_budget = snapshot_gpu_budget(self._xavier_config, parallel)
+        cpu_snapshots = (
+            self._shards_snapshots
+            and self._xavier_config.get("role") == "hybrid"
+            and snapshot_budget is None
+        )
+        v41 = (
+            getattr(vllm_config.model_config, "architecture", None)
+            == "DeepseekV41ForCausalLM"
+        )
+        has_cacheable_window = False
+        self._recurrent_groups = set()
+        for i, group in enumerate(kv_cache_config.kv_cache_groups):
+            if hasattr(group, "kv_cache_spec"):
+                if hasattr(group.kv_cache_spec, "mamba_cache_mode"):
+                    self._recurrent_groups.add(i)
+                continue
+            manager = group.manager_cls.__name__
+            if manager == "MambaManager":
+                self._recurrent_groups.add(i)
+                continue
+            if manager == "FullAttentionManager":
+                continue
+            if manager == "SlidingWindowManager" and not v41 and group.prefix_cacheable:
+                if not cpu_snapshots:
+                    raise ValueError(
+                        "Unsupported Xavier KV cache manager: cacheable sliding "
+                        "windows require CPU snapshots. Use ordinary hybrid "
+                        "replicas and omit xavier_gpu_cache_bytes."
+                    )
+                # vLLM still marks windows extended for speculative decoding
+                # as cacheable. Snapshot hashes do not include lookahead tokens.
+                if group.manager_config.params.extra_retained_tokens:
+                    raise ValueError(
+                        "Xavier sliding-window snapshots require "
+                        "extra_retained_tokens=0. Disable speculative decoding."
+                    )
+                has_cacheable_window = True
+                continue
+            # V4.1 reconstructs these private groups locally after a prefix hit.
+            if (
+                cpu_snapshots
+                and v41
+                and manager in ("SlidingWindowManager", "CircularBufferManager")
+                and not group.prefix_cacheable
+            ):
+                continue
+            raise ValueError(
+                f"Unsupported Xavier KV cache manager: {group.manager_cls}"
+            )
         if (
             self._recurrent_groups
             and not shared_recurrent_prefix
@@ -564,7 +604,6 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
                     raise ValueError(
                         "Xavier recurrent handoff requires mamba_cache_mode=none"
                     )
-        parallel = vllm_config.parallel_config
         self._direct_handoff = uses_direct_handoff(self._xavier_config)
         # Ordinary replicas publish content-addressed CPU snapshots. Only this
         # mode shards snapshots by worker rank and keys blocks by multimodal items;
@@ -576,7 +615,7 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
             and not shared_recurrent_prefix
         )
         self._gpu_budget = (
-            snapshot_gpu_budget(self._xavier_config, parallel)
+            snapshot_budget
             if self._shared_snapshots
             else self._xavier_config.get("gpu_cache_bytes")
         )
@@ -654,6 +693,14 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
                 "require text-only models or language_model_only=True"
             )
         self._store_group_ids = self._resolve_store_group_ids(kv_cache_config)
+        self._snapshot_windows = cpu_snapshots and (
+            has_cacheable_window
+            or any(
+                self._is_store_group(i)
+                and getattr(_group_spec(group), "sliding_window", None)
+                for i, group in enumerate(kv_cache_config.kv_cache_groups)
+            )
+        )
         from .....inference_diagnostics import MM_ADMISSION
 
         self._admission_groups = None
@@ -666,7 +713,8 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
                     i for i, g in enumerate(specs) if _group_spec(g).prefix_cacheable
                 )
         self._block_size = self._resolve_block_size(
-            kv_cache_config, strict=self._snapshot_shards > 1 or multimodal
+            kv_cache_config,
+            strict=self._snapshot_shards > 1 or multimodal or has_cacheable_window,
         )
         if (
             self._direct_handoff
@@ -2939,7 +2987,7 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         )
         if count <= start:
             return None
-        return XavierStoreRequest(
+        drain = XavierStoreRequest(
             request_id=request_id,
             block_ids=list(groups[store_groups[0]][start:count]),
             block_hashes=list(hashes[start:count]),
@@ -2948,6 +2996,7 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
                 for group_id, ids in enumerate(groups)
             ],
         )
+        return self._without_null_blocks(drain)
 
     def take_events(self) -> Iterable:
         return ()
@@ -4620,7 +4669,10 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         batch_size = max(1, _MAX_EXPORT_BYTES // block_bytes)
         keys: List[int] = []
         sources: Dict[str, List[int]] = {name: [] for name in caches}
-        for request in requests:
+        for original in requests:
+            request = self._without_null_blocks(original)
+            if request is None:
+                continue
             layer_ids = {
                 name: self._get_source_block_ids(request, name) for name in caches
             }
@@ -5103,7 +5155,10 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         rows = self._shard_rows
         keys: List[int] = []
         sources: Dict[str, List[int]] = {name: [] for name in rows.caches}
-        for request in requests:
+        for original in requests:
+            request = self._without_null_blocks(original)
+            if request is None:
+                continue
             layer_ids = {
                 name: self._get_source_block_ids(request, name) for name in rows.caches
             }
@@ -5889,7 +5944,14 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
             existing_block_ids_by_group, prompt_token_ids = self._chunked_prefill[
                 req_id
             ]
-            if req_id in resumed:
+            manager = getattr(self, "_kv_cache_manager", None)
+            if self._snapshot_windows and manager is not None:
+                # The delta omits blocks that slid out of the window. Their
+                # old IDs may already belong to another request.
+                block_ids_by_group = self._normalize_block_groups(
+                    manager.get_block_ids(req_id)
+                )
+            elif req_id in resumed:
                 block_ids_by_group = self._normalize_block_groups(new_block_ids)
             else:
                 block_ids_by_group = self._merge_block_groups(
@@ -5942,6 +6004,36 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
                 meta.load_requests.append(load_request)
                 self._leased_requests.pop(req_id, None)
 
+    def _without_null_blocks(
+        self, request: XavierStoreRequest
+    ) -> Optional[XavierStoreRequest]:
+        """Publish a hash only if every stored group still holds its KV."""
+        if not self._snapshot_windows:
+            return request
+        # Workers have no scheduler BlockPool. vLLM reserves block 0 there.
+        manager = getattr(self, "_kv_cache_manager", None)
+        pool = getattr(manager, "block_pool", None)
+        null_id = getattr(getattr(pool, "null_block", None), "block_id", 0)
+        groups = [ids for ids in request.block_ids_by_group if ids]
+        if not any(null_id in ids for ids in groups):
+            return request
+        keep = [
+            i
+            for i in range(len(request.block_hashes))
+            if all(ids[i] != null_id for ids in groups)
+        ]
+        if not keep:
+            return None
+        return XavierStoreRequest(
+            request.request_id,
+            [request.block_ids[i] for i in keep],
+            [request.block_hashes[i] for i in keep],
+            [
+                [ids[i] for i in keep] if ids else []
+                for ids in request.block_ids_by_group
+            ],
+        )
+
     def _add_store_request(
         self,
         meta: XavierConnectorMetadata,
@@ -5988,13 +6080,15 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
                 for group_id, group_block_ids in enumerate(block_ids_by_group)
             ],
         )
-        meta.store_requests.append(request)
         if getattr(self, "_snapshot_shards", 1) > 1:
-            # Hashes of the blocks computed so far, for staging what is left
-            # of them once the request finishes.
+            # Live publication and the final drain use logical positions in
+            # the then-current block table, including any skipped positions.
             self.__dict__.setdefault("_store_hashes", {})[
                 request_id
             ] = request.block_hashes
+        store = self._without_null_blocks(request)
+        if store is not None:
+            meta.store_requests.append(store)
 
     def _build_layer_group_index(self) -> Dict[str, int]:
         groups: Dict[int, List[str]] = {}
@@ -6060,8 +6154,8 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
     ) -> int:
         """Tokens per shared block, common to every content-addressed group.
 
-        TP shards and multimodal keys require it; single-GPU text replicas keep
-        the engine's configured block size as before.
+        A shared hash indexes the same block position in every stored group,
+        including cacheable sliding windows on a single GPU.
         """
         if not self._shared_snapshots:
             return self._block_size
@@ -6076,8 +6170,8 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         if len(sizes) > 1:
             if strict:
                 raise ValueError(
-                    "Xavier V1 with TP>1 or multimodal prompts requires one block "
-                    f"size across prefix-cacheable KV cache groups; got {sorted(sizes)}"
+                    "Xavier V1 snapshots require one block size across "
+                    f"prefix-cacheable KV cache groups; got {sorted(sizes)}"
                 )
             return self._block_size
         return sizes.pop() if sizes else self._block_size

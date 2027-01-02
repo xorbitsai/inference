@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import contextlib
 import copy
 import functools
 import importlib.util
@@ -73,6 +74,7 @@ from .tool_parsers.abstract_tool_parser import (
 )
 from .tool_parsers.argument_stream import ArgumentStream
 from .tool_parsers.glm4_tool_parser import Glm4ToolParser
+from .tool_parsers.hy4_tool_parser import Hy4ToolParser
 from .tool_parsers.llama3_tool_parser import Llama3StreamState, Llama3ToolParser
 from .tool_parsers.qwen_tool_parser import QwenToolParser
 
@@ -266,6 +268,7 @@ GLM4_TOOL_CALL_FAMILY: Set[str] = set()
 LLAMA3_TOOL_CALL_FAMILY: Set[str] = set()
 QWEN_TOOL_CALL_FAMILY: Set[str] = set()
 GLM5_TOOL_CALL_FAMILY: Set[str] = set()
+HY4_TOOL_CALL_FAMILY: Set[str] = set()
 KIMI_K3_TOOL_CALL_FAMILY: Set[str] = set()
 MINICPM5_TOOL_CALL_FAMILY: Set[str] = set()
 MUSE_TOOL_CALL_FAMILY: Set[str] = set()
@@ -275,6 +278,7 @@ TOOL_CALL_FAMILIES_BY_PARSER_GROUP = {
     "gemma": GEMMA_TOOL_CALL_FAMILY,
     "glm4": GLM4_TOOL_CALL_FAMILY,
     "glm5": GLM5_TOOL_CALL_FAMILY,
+    "hy4": HY4_TOOL_CALL_FAMILY,
     "kimi-k3": KIMI_K3_TOOL_CALL_FAMILY,
     "llama3": LLAMA3_TOOL_CALL_FAMILY,
     "minicpm5": MINICPM5_TOOL_CALL_FAMILY,
@@ -282,7 +286,7 @@ TOOL_CALL_FAMILIES_BY_PARSER_GROUP = {
     "qwen": QWEN_TOOL_CALL_FAMILY,
 }
 CHAT_TEMPLATE_TOOL_PARSER_GROUPS = frozenset(
-    {"deepseek", "gemma", "glm5", "llama3", "minicpm5", "muse", "qwen"}
+    {"deepseek", "gemma", "glm5", "hy4", "llama3", "minicpm5", "muse", "qwen"}
 )
 MULTIMODAL_CHAT_TEMPLATE_TOOL_PARSER_GROUPS = CHAT_TEMPLATE_TOOL_PARSER_GROUPS - {
     "deepseek",
@@ -330,33 +334,33 @@ def continuous_usage_requested(generate_config: Optional[Dict[str, Any]]) -> boo
     )
 
 
-class _UsageTracker:
-    """The latest cumulative usage an engine reported on its raw chunks.
+class _StreamMetadata:
+    """Keep request metadata across parsers that buffer, split or replace chunks."""
 
-    Every engine supplies its own counters (prompt, completion and cached
-    tokens so far) on raw completion chunks; the chat conversion attaches the
-    latest value to each chat chunk with choices, so usage never decreases.
-    """
+    __slots__ = ("continuous", "usage", "prompt_logprobs", "sent_prompt_logprobs")
 
-    __slots__ = ("usage",)
+    def __init__(self, ctx: Optional[Dict[str, Any]]) -> None:
+        self.continuous = bool(ctx and ctx.get(CONTINUOUS_USAGE_CONTEXT_KEY))
+        self.usage: Optional[CompletionUsage] = None
+        self.prompt_logprobs: Optional[List[Optional[Dict[str, Any]]]] = None
+        self.sent_prompt_logprobs = False
 
-    def __init__(self) -> None:
-        self.usage: Optional[Dict[str, Any]] = None
-
-    @classmethod
-    def from_context(cls, ctx: Optional[Dict[str, Any]]) -> Optional["_UsageTracker"]:
-        return cls() if ctx and ctx.get(CONTINUOUS_USAGE_CONTEXT_KEY) else None
-
-    def _observe(self, chunk: Any) -> None:
-        usage = chunk.get("usage") if isinstance(chunk, dict) else None
-        if usage:
-            self.usage = usage
+    def observe(self, chunk: CompletionChunk) -> CompletionChunk:
+        if self.continuous and chunk.get("usage"):
+            self.usage = chunk["usage"]
+        if "prompt_logprobs" in chunk:
+            # Hold scores outside the parser so buffering cannot drop them
+            # and splitting a raw chunk cannot duplicate them.
+            chunk = chunk.copy()
+            scores = chunk.pop("prompt_logprobs")
+            if not self.sent_prompt_logprobs and self.prompt_logprobs is None:
+                self.prompt_logprobs = scores
+        return chunk
 
     def track(self, chunks: Iterator[CompletionChunk]) -> Iterator[CompletionChunk]:
         try:
             for chunk in chunks:
-                self._observe(chunk)
-                yield chunk
+                yield self.observe(chunk)
         finally:
             close = getattr(chunks, "close", None)
             if close is not None:
@@ -367,31 +371,28 @@ class _UsageTracker:
     ) -> AsyncGenerator[CompletionChunk, None]:
         try:
             async for chunk in chunks:
-                self._observe(chunk)
-                yield chunk
+                yield self.observe(chunk)
         finally:
             await chunks.aclose()
 
-    def stamp(self, chunk: ChatCompletionChunk) -> ChatCompletionChunk:
-        if chunk.get("choices") and chunk.get("usage") is None and self.usage:
+    def stamp(
+        self,
+        chunk: ChatCompletionChunk,
+        first_usage: Optional[CompletionUsage] = None,
+    ) -> ChatCompletionChunk:
+        if self.prompt_logprobs is not None and chunk.get("choices"):
+            chunk["prompt_logprobs"] = self.prompt_logprobs
+            self.prompt_logprobs = None
+            self.sent_prompt_logprobs = True
+        if self.usage and chunk.get("choices") and chunk.get("usage") is None:
             usage = ChatModelMixin._sanitize_usage(copy.deepcopy(self.usage))
             if usage is not None:
                 chunk["usage"] = usage
+        # A parser can buffer the first update, so continuous counters may be
+        # newer than the initial snapshot used for Anthropic message_start.
+        if first_usage is not None and chunk.get("usage") is None:
+            chunk["usage"] = first_usage
         return chunk
-
-
-def _stamp_usage(
-    tracker: Optional[_UsageTracker],
-    chunk: ChatCompletionChunk,
-    first_usage: Optional[CompletionUsage] = None,
-) -> ChatCompletionChunk:
-    # A parser can buffer the first update, so continuous counters may be
-    # newer than the initial snapshot used for Anthropic message_start.
-    if tracker is not None:
-        chunk = tracker.stamp(chunk)
-    if first_usage is not None and chunk.get("usage") is None:
-        chunk["usage"] = first_usage
-    return chunk
 
 
 def with_continuous_usage(
@@ -419,7 +420,28 @@ def prompt_opens_reasoning(
     if not isinstance(prompt, str):
         return False
     start = reasoning_parser.reasoning_start_tag.rstrip()
+    if start == "<think:opensource>":
+        # A raw assistant prefill may already contain part of the reasoning.
+        # Ignore markers in previous turns and in the current user message.
+        turn = prompt.rfind("<｜hy_start:opensource｜>")
+        if turn >= 0 and not prompt.startswith(
+            "<｜hy_start:opensource｜>assistant<｜hy_middle:opensource｜>", turn
+        ):
+            return False
+        offset = max(turn, 0)
+        return prompt.rfind(start, offset) > max(
+            prompt.rfind("</think:opensource>", offset),
+            prompt.rfind("<｜hy_end:opensource｜>", offset),
+        )
     return bool(start) and prompt.rstrip().endswith(start)
+
+
+def hy4_prompt_is_closed(prompt: Any, parser: Optional[ReasoningParser]) -> bool:
+    """Only override reasoning when the rendered Hy4 prompt is available."""
+    if getattr(parser, "reasoning_start_tag", None) != "<think:opensource>":
+        return False
+    text = prompt.get("prompt") if isinstance(prompt, dict) else prompt
+    return isinstance(text, str) and not prompt_opens_reasoning(text, parser)
 
 
 def with_prompt_reasoning(
@@ -588,6 +610,10 @@ class ChatModelMixin:
         compact = re.sub(r"\s*([|=])\s*", r"\1", chat_template)
         return (
             "tool_call.arguments|items" in compact
+            or (
+                "arguments=func['arguments']" in compact
+                and "arguments.items()" in compact
+            )
             or ("args=tc.function.arguments" in compact and "args.items()" in compact)
             or (
                 (
@@ -921,22 +947,38 @@ class ChatModelMixin:
             return self._build_from_raw_template(messages, chat_template, **kwargs)
 
     @staticmethod
-    def get_deepseek_v41_json_thinking_context(
+    async def _stream_without_reasoning(
+        chunks: AsyncGenerator[ChatCompletionChunk, None],
+    ) -> AsyncGenerator[ChatCompletionChunk, None]:
+        async with contextlib.aclosing(chunks):
+            async for chunk in chunks:
+                for choice in chunk["choices"]:
+                    choice["delta"].pop("reasoning_content", None)
+                yield chunk
+
+    @staticmethod
+    def get_json_schema_thinking_context(
         config: Dict[str, Any], family: Optional[str]
     ) -> Optional[dict]:
-        if (
-            not is_deepseek_v41_family(family)
-            or (config.get("response_format") or {}).get("type") != "json_schema"
-        ):
+        fmt = (config.get("response_format") or {}).get("type")
+        if family == "Hy4":
+            if fmt not in ("json_schema", "json_object"):
+                return None
+        elif not is_deepseek_v41_family(family) or fmt != "json_schema":
             return None
         # Read the caller's controls without the model's launch defaults.
         context = (
             ChatModelMixin._get_chat_template_kwargs_from_generate_config(config) or {}
         )
+        if family == "Hy4" and context.get("enable_thinking") is None:
+            context.pop("enable_thinking", None)
         thinking = context.get("enable_thinking", context.get("thinking"))
         effort = context.get("reasoning_effort")
-        if thinking is False or effort == "none":
+        if thinking is False or effort in ("none", "no_think"):
             return None
+        # Hy4 inherits the launch default, resolved by the model worker.
+        if family == "Hy4":
+            return context
         return context if thinking is True or effort is not None else None
 
     @staticmethod
@@ -957,12 +999,26 @@ class ChatModelMixin:
                     )
             if isinstance(kwargs, dict):
                 kwargs = dict(kwargs)
+                hy4 = (
+                    getattr(reasoning_parser, "reasoning_start_tag", None)
+                    == "<think:opensource>"
+                )
+                if hy4 and kwargs.get("enable_thinking") is None:
+                    kwargs.pop("enable_thinking", None)
                 if reasoning_parser and "enable_thinking" not in kwargs:
                     thinking = kwargs.get("thinking")
                     kwargs["enable_thinking"] = (
                         thinking
                         if isinstance(thinking, bool)
                         else reasoning_parser.enable_thinking
+                    )
+                if hy4:
+                    enabled = kwargs["enable_thinking"] and kwargs.get(
+                        "reasoning_effort"
+                    ) not in ("none", "no_think")
+                    kwargs.update(
+                        enable_thinking=enabled,
+                        reasoning_effort="high" if enabled else "no_think",
                     )
                 if reasoning_parser and not reasoning_parser.allow_disable_thinking:
                     kwargs["enable_thinking"] = True
@@ -1206,6 +1262,8 @@ class ChatModelMixin:
             "choices": choices_list,
             "usage": usage,
         }
+        if "prompt_logprobs" in chunk:
+            chat_chunk["prompt_logprobs"] = chunk["prompt_logprobs"]
         if started_indices is not None:
             # With n > 1 every choice index starts its own message.
             role_choices = [
@@ -1361,8 +1419,8 @@ class ChatModelMixin:
         is_first_chunk = True
         started_indices: Set[int] = set()
         fallback_chunk: Optional[CompletionChunk] = None
-        tracker = _UsageTracker.from_context(ctx)
-        if tracker is not None:
+        tracker = _StreamMetadata(ctx)
+        if tracker.continuous:
             chunks = tracker.track(chunks)
         if reasoning_parse:
             chunks = reasoning_parse.prepare_reasoning_content_sync(chunks)
@@ -1415,8 +1473,8 @@ class ChatModelMixin:
                 if token is not None:
                     chat_context_var.reset(token)
             if pending is not None:
-                yield _stamp_usage(tracker, pending)
-            yield _stamp_usage(tracker, r)
+                yield tracker.stamp(pending)
+            yield tracker.stamp(r)
 
     @classmethod
     def _tools_to_messages_for_deepseek(
@@ -1463,8 +1521,8 @@ class ChatModelMixin:
         is_first_chunk = True
         started_indices: Set[int] = set()
         fallback_chunk: Optional[CompletionChunk] = None
-        tracker = _UsageTracker.from_context(ctx)
-        if tracker is not None:
+        tracker = _StreamMetadata(ctx)
+        if tracker.continuous:
             chunks = tracker.atrack(chunks)
         upstream_chunks = chunks
         try:
@@ -1486,7 +1544,7 @@ class ChatModelMixin:
                             chunk, fallback_chunk, reasoning_parser, texts_by_index
                         )
                         if pending is not None:
-                            yield _stamp_usage(tracker, pending)
+                            yield tracker.stamp(pending)
                 else:
                     if choices[0].get("text"):
                         full_text += choices[0]["text"]  # type: ignore
@@ -1503,7 +1561,7 @@ class ChatModelMixin:
                             chat_chunk["usage"] = first_usage
                     fallback_chunk = chunk
                     is_first_chunk = False
-                yield _stamp_usage(tracker, chat_chunk)
+                yield tracker.stamp(chat_chunk)
             logger.debug("Chat finished, output: %s", full_text)
         finally:
             # async for does not close its iterator when this conversion
@@ -1598,6 +1656,16 @@ class ChatModelMixin:
             "usage": completion["usage"],
         }
 
+    def _tool_prompt_opens_reasoning(self) -> bool:
+        context = chat_context_var.get({})
+        if PROMPT_OPENS_REASONING_CONTEXT_KEY in context:
+            return bool(context[PROMPT_OPENS_REASONING_CONTEXT_KEY])
+        return (
+            isinstance(self.tool_parser, Hy4ToolParser)
+            and self.reasoning_parser is not None
+            and self.reasoning_parser.is_enable_thinking()
+        )
+
     def _post_process_completion_chunk(self, *args, **kwargs):
         """Keep the single-result contract for one-shot callers such as ChatGLM."""
         chunks = self._post_process_completion_chunks(
@@ -1636,8 +1704,7 @@ class ChatModelMixin:
             self.reasoning_parser and self.reasoning_parser.check_content_parser()
         )
         prompt_reasoning_token = prompt_opens_reasoning_var.set(
-            not reasoning_stripped
-            and bool(chat_context_var.get({}).get(PROMPT_OPENS_REASONING_CONTEXT_KEY))
+            not reasoning_stripped and self._tool_prompt_opens_reasoning()
         )
         try:
             if isinstance(self.tool_parser, Glm4ToolParser) and "name" in c:
@@ -2011,8 +2078,7 @@ class ChatModelMixin:
         failed_contents = []
         token = request_tools_var.set(tools)
         prompt_reasoning_token = prompt_opens_reasoning_var.set(
-            not reasoning_stripped
-            and bool(chat_context_var.get({}).get(PROMPT_OPENS_REASONING_CONTEXT_KEY))
+            not reasoning_stripped and self._tool_prompt_opens_reasoning()
         )
         truncated_token = output_truncated_var.set(
             choice.get("finish_reason") == "length"
@@ -2245,24 +2311,30 @@ class ChatModelMixin:
         previous_tools_texts = [""]
         tool_call_state: Dict[str, Any] = {"seen": False}
         fallback_chunk: Optional[CompletionChunk] = None
-        tracker = _UsageTracker.from_context(ctx)
-        if tracker is not None:
-            chunks = tracker.track(chunks)
+        tracker = _StreamMetadata(ctx)
         if self.reasoning_parser:
             set_context()
-            chunks = self.reasoning_parser.prepare_reasoning_content_sync(chunks)
+            # Observe the raw stream before a reasoning parser can replace a
+            # chunk. Without a parser we can observe it directly in the loop.
+            chunks = self.reasoning_parser.prepare_reasoning_content_sync(
+                tracker.track(chunks)
+            )
         choice_chunk_idx = 0
         first_usage = None
         for completion_chunk in chunks:
             set_context()
+            if not self.reasoning_parser:
+                completion_chunk = tracker.observe(completion_chunk)
             if not completion_chunk.get("choices"):
                 if completion_chunk.get("usage") is not None:
                     yield self._get_usage_chat_completion_chunk(
                         completion_chunk, fallback_chunk
                     )
                 else:
-                    yield self._get_final_chat_completion_chunk(
-                        completion_chunk, fallback_chunk
+                    yield tracker.stamp(
+                        self._get_final_chat_completion_chunk(
+                            completion_chunk, fallback_chunk
+                        )
                     )
                 continue
 
@@ -2280,7 +2352,7 @@ class ChatModelMixin:
             if reasoning_chunk is not None:
                 if isinstance(self.reasoning_parser, MuseReasoningParser):
                     reasoning_chunk["choices"][0]["logprobs"] = None
-                yield _stamp_usage(tracker, reasoning_chunk, first_usage)
+                yield tracker.stamp(reasoning_chunk, first_usage)
                 first_usage = None
             if tool_chunk is None:
                 continue
@@ -2292,7 +2364,7 @@ class ChatModelMixin:
                 tool_call_state=tool_call_state,
                 tools=tools,
             ):
-                yield _stamp_usage(tracker, processed_chunk, first_usage)
+                yield tracker.stamp(processed_chunk, first_usage)
                 first_usage = None
 
     async def _async_to_tool_completion_chunks(
@@ -2312,26 +2384,28 @@ class ChatModelMixin:
         tool_call_state: Dict[str, Any] = {"seen": False}
         full_text = ""
         fallback_chunk: Optional[CompletionChunk] = None
-        tracker = _UsageTracker.from_context(ctx)
-        if tracker is not None:
-            chunks = tracker.atrack(chunks)
-        upstream_chunks = chunks
+        tracker = _StreamMetadata(ctx)
+        upstream_chunks = tracker.atrack(chunks) if self.reasoning_parser else chunks
         try:
             if self.reasoning_parser:
                 set_context()
                 chunks = self.reasoning_parser.prepare_reasoning_content_streaming(
-                    chunks
+                    upstream_chunks
                 )
             async for completion_chunk in chunks:
                 set_context()
+                if not self.reasoning_parser:
+                    completion_chunk = tracker.observe(completion_chunk)
                 if not completion_chunk.get("choices"):
                     if completion_chunk.get("usage") is not None:
                         yield self._get_usage_chat_completion_chunk(
                             completion_chunk, fallback_chunk
                         )
                     else:
-                        yield self._get_final_chat_completion_chunk(
-                            completion_chunk, fallback_chunk
+                        yield tracker.stamp(
+                            self._get_final_chat_completion_chunk(
+                                completion_chunk, fallback_chunk
+                            )
                         )
                     continue
 
@@ -2351,7 +2425,7 @@ class ChatModelMixin:
                 if reasoning_chunk is not None:
                     if isinstance(self.reasoning_parser, MuseReasoningParser):
                         reasoning_chunk["choices"][0]["logprobs"] = None
-                    yield _stamp_usage(tracker, reasoning_chunk, first_usage)
+                    yield tracker.stamp(reasoning_chunk, first_usage)
                     first_usage = None
                 if tool_chunk is None:
                     continue
@@ -2363,7 +2437,7 @@ class ChatModelMixin:
                     tool_call_state=tool_call_state,
                     tools=tools,
                 ):
-                    yield _stamp_usage(tracker, processed_chunk, first_usage)
+                    yield tracker.stamp(processed_chunk, first_usage)
                     first_usage = None
             logger.debug("Chat finished, output: %s", full_text)
         finally:
@@ -2525,6 +2599,28 @@ def strip_empty_stop_strings(
     if isinstance(stop, list):
         return [item for item in stop if item != ""]
     return stop
+
+
+def drop_repeated_bos(prompt: Any, tokenizer: Any) -> Any:
+    """Drop the BOS text of a rendered chat prompt if encoding adds it again.
+
+    Chat templates write the BOS token themselves, and engines encode the
+    rendered text with the tokenizer's default special tokens. Tokenizers that
+    add a BOS (Llama, Mistral, MiniCPM5) would start it with two.
+    """
+    bos_token = getattr(tokenizer, "bos_token", None)
+    if (
+        not isinstance(prompt, str)
+        or not isinstance(bos_token, str)
+        or not bos_token
+        or not prompt.startswith(bos_token)
+    ):
+        return prompt
+    bos_token_id = tokenizer.bos_token_id
+    # The "a" separates the BOS from an EOS with the same id at the end.
+    if list(tokenizer.encode(bos_token + "a"))[:2] == [bos_token_id, bos_token_id]:
+        return prompt[len(bos_token) :]
+    return prompt
 
 
 def normalize_response_format(

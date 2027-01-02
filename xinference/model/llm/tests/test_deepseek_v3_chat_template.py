@@ -421,6 +421,7 @@ def exp_chat(
         )
         supervisor = SimpleNamespace(
             get_model=AsyncMock(return_value=model),
+            get_chat_model=AsyncMock(return_value=(model, False)),
             describe_model=AsyncMock(
                 return_value={"model_family": exp_model.model_family.model_name}
             ),

@@ -97,10 +97,14 @@ def _make_model(
     tokenizer=None,
     *,
     mistral_config=None,
+    model_class=None,
+    peft_model=None,
 ):
     from ..core import PytorchChatModel
 
-    model = PytorchChatModel("test-0", _family(), str(tmp_path), model_config)
+    model = (model_class or PytorchChatModel)(
+        "test-0", _family(), str(tmp_path), model_config, peft_model
+    )
 
     if sliding:
         from transformers import MistralForCausalLM

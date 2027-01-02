@@ -1401,11 +1401,12 @@ def is_flash_attn_requirement(spec: str) -> bool:
 def is_model_find_links_only_requirement(model_name: Optional[str], spec: str) -> bool:
     """Return whether a model requirement is supplied only via Find Links.
 
-    These requirements are intentionally absent from package indexes.  The
-    runtime installs them from worker-local wheel directories when configured
-    and otherwise uses the model's documented fallback path.
+    These requirements are excluded from the ordinary mirror. The runtime
+    handles them separately so the wheel can match the worker's CUDA stack.
     """
-    return model_name == "jina-embeddings-v3" and is_flash_attn_requirement(spec)
+    return model_name in {"jina-embeddings-v3", "GroovaMusic"} and (
+        is_flash_attn_requirement(spec)
+    )
 
 
 _SUBPROCESS_OUTPUT_LIMIT = 2048
@@ -1527,6 +1528,39 @@ print(json.dumps({"version": distribution.version}, sort_keys=True))
     return True
 
 
+def install_minicpmo_vocoder(
+    manager: Any,
+    package: str,
+    conf: Dict[str, Any],
+    cancel_event: Optional[threading.Event],
+) -> None:
+    """Install only the causal StepAudio2 code in the vLLM-Omni environment."""
+    python_path = resolve_virtualenv_python_path(manager)
+    if not python_path:
+        raise RuntimeError("MiniCPM-o vocoder installation requires a virtualenv")
+    uv = getattr(manager, "_get_uv_path", lambda: None)() or shutil.which("uv") or "uv"
+    command = [
+        uv,
+        "pip",
+        "install",
+        "--python",
+        python_path,
+        "--no-deps",
+        *build_uv_source_options(conf),
+    ]
+    # minicpmo-utils bundles an older s3tokenizer under the same import path.
+    # Restore vLLM-Omni's standalone package after installing the vocoder.
+    for args in ([package], ["--reinstall", "s3tokenizer==0.3.0"]):
+        result = _run_post_install_command(command + args, cancel_event)
+        if result.returncode:
+            raise RuntimeError(
+                f"Failed to install {args[-1]} for MiniCPM-o speech synthesis "
+                f"with exit code {result.returncode}. "
+                f"stdout={_format_subprocess_output(result.stdout)!r}, "
+                f"stderr={_format_subprocess_output(result.stderr)!r}"
+            )
+
+
 def apply_flash_attn_wheel_post_install(
     model_name: Optional[str],
     flash_attn_packages: List[str],
@@ -1536,11 +1570,14 @@ def apply_flash_attn_wheel_post_install(
     *,
     cancel_event: Optional[threading.Event] = None,
 ) -> None:
-    """Install Jina's flash-attn requirement from configured Wheel sources."""
+    """Install a model's Find Links flash-attn after its main dependencies."""
     if (
-        model_name != "jina-embeddings-v3"
-        or not cuda_available
+        not cuda_available
         or not flash_attn_packages
+        or not all(
+            is_model_find_links_only_requirement(model_name, spec)
+            for spec in flash_attn_packages
+        )
     ):
         return
 
@@ -1548,16 +1585,24 @@ def apply_flash_attn_wheel_post_install(
     if not python_path:
         raise RuntimeError("flash-attn post-install has no virtualenv Python")
 
-    if not conf.get("find_links"):
-        if not _validate_flash_attn_install(
+    find_links = conf.get("find_links")
+    if not find_links:
+        if _validate_flash_attn_install(
             virtual_env_manager, flash_attn_packages, cancel_event=cancel_event
         ):
-            logger.warning(
-                "flash-attn is not installed or invalid for %s, and no Find "
-                "Links source was configured. The model will use PyTorch "
-                "native attention (higher GPU memory usage).",
-                model_name,
+            return
+        if model_name == "GroovaMusic":
+            raise RuntimeError(
+                "GroovaMusic SGLang requires a compatible FlashAttention 2 "
+                "wheel. Supply a worker-local wheel directory using "
+                "--virtual-env-find-link (API: virtual_env_find_links)."
             )
+        logger.warning(
+            "flash-attn is not installed or invalid for %s, and no Find "
+            "Links source was configured. The model will use PyTorch "
+            "native attention (higher GPU memory usage).",
+            model_name,
+        )
         return
 
     uv_path = None
@@ -1569,6 +1614,16 @@ def apply_flash_attn_wheel_post_install(
     if not uv_path:
         uv_path = shutil.which("uv") or "uv"
 
+    if model_name == "GroovaMusic":
+        source_options = [
+            option
+            for link in _as_uv_option_values(find_links)
+            for option in ("--find-links", link)
+        ]
+        source_options.append("--no-index")
+    else:
+        source_options = build_uv_source_options(conf)
+
     command = [
         uv_path,
         "pip",
@@ -1578,7 +1633,7 @@ def apply_flash_attn_wheel_post_install(
         "--no-deps",
         "--reinstall",
         "--only-binary=:all:",
-        *build_uv_source_options(conf),
+        *source_options,
         *flash_attn_packages,
     ]
     try:

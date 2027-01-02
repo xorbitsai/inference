@@ -1,0 +1,90 @@
+#
+msgid ""
+msgstr ""
+"Project-Id-Version: Xinference\n"
+"Report-Msgid-Bugs-To: \n"
+"PO-Revision-Date: 2026-12-31 12:00+0800\n"
+"Last-Translator: Xinference contributors\n"
+"Language-Team: it\n"
+"Language: it\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+msgid "**Context Length:** 262144"
+msgstr "**Lunghezza del contesto:** 262144"
+
+msgid "**Model Name:** MiniCPM-o-5.5"
+msgstr "**Nome del modello:** MiniCPM-o-5.5"
+
+msgid "**Languages:** en, zh"
+msgstr "**Lingue:** en, zh"
+
+msgid "**Abilities:** full_duplex, audio, vision, omni"
+msgstr "**Funzionalità:** full_duplex, audio, vision, omni"
+
+msgid "**Description:** Native full-duplex audio and visual interaction with optional client-side function calls. Use the realtime WebSocket endpoint."
+msgstr "**Descrizione:** Interazione audiovisiva nativa full duplex con chiamate opzionali a funzioni lato client. Usa l’endpoint WebSocket in tempo reale."
+
+msgid "Specifications"
+msgstr "Specifiche"
+
+msgid "Model Spec 1 (pytorch, 35 Billion)"
+msgstr "Specifica del modello 1 (pytorch, 35 miliardi)"
+
+msgid "**Model Format:** pytorch"
+msgstr "**Formato del modello:** pytorch"
+
+msgid "**Model Size (in billions):** 35"
+msgstr "**Dimensione del modello (in miliardi):** 35"
+
+msgid "**Quantizations:** none"
+msgstr "**Quantizzazioni:** none"
+
+msgid "**Model ID:** openbmb/MiniCPM-o-5_5"
+msgstr "**ID del modello:** openbmb/MiniCPM-o-5_5"
+
+msgid "**Model Hubs**:  `Hugging Face <https://huggingface.co/openbmb/MiniCPM-o-5_5>`__, `ModelScope <https://modelscope.cn/models/OpenBMB/MiniCPM-o-5_5>`__"
+msgstr "**Repository di modelli**:  `Hugging Face <https://huggingface.co/openbmb/MiniCPM-o-5_5>`__, `ModelScope <https://modelscope.cn/models/OpenBMB/MiniCPM-o-5_5>`__"
+
+msgid "See :ref:`full_duplex` for worker setup and the realtime protocol."
+msgstr "Consulta :ref:`full_duplex` per la configurazione del worker e il protocollo in tempo reale."
+
+msgid "**Engines**: vLLM-Omni, SGLang-Omni"
+msgstr "**Motori**: vLLM-Omni, SGLang-Omni"
+
+msgid "Model Spec 2 (gptq, 35 Billion)"
+msgstr "Specifica del modello 2 (gptq, 35 miliardi)"
+
+msgid "**Model Format:** gptq"
+msgstr "**Formato del modello:** gptq"
+
+msgid "**Quantizations:** Int4"
+msgstr "**Quantizzazioni:** Int4"
+
+msgid "**Model ID:** openbmb/MiniCPM-o-5_5-GPTQ"
+msgstr "**ID del modello:** openbmb/MiniCPM-o-5_5-GPTQ"
+
+msgid "**Model Hubs**:  `Hugging Face <https://huggingface.co/openbmb/MiniCPM-o-5_5-GPTQ>`__, `ModelScope <https://modelscope.cn/models/OpenBMB/MiniCPM-o-5_5-GPTQ>`__"
+msgstr "**Repository di modelli**:  `Hugging Face <https://huggingface.co/openbmb/MiniCPM-o-5_5-GPTQ>`__, `ModelScope <https://modelscope.cn/models/OpenBMB/MiniCPM-o-5_5-GPTQ>`__"
+
+msgid "Model Spec 3 (awq, 35 Billion)"
+msgstr "Specifica del modello 3 (awq, 35 miliardi)"
+
+msgid "**Model Format:** awq"
+msgstr "**Formato del modello:** awq"
+
+msgid "**Model ID:** openbmb/MiniCPM-o-5_5-AWQ"
+msgstr "**ID del modello:** openbmb/MiniCPM-o-5_5-AWQ"
+
+msgid "**Model Hubs**:  `Hugging Face <https://huggingface.co/openbmb/MiniCPM-o-5_5-AWQ>`__, `ModelScope <https://modelscope.cn/models/OpenBMB/MiniCPM-o-5_5-AWQ>`__"
+msgstr "**Repository di modelli**:  `Hugging Face <https://huggingface.co/openbmb/MiniCPM-o-5_5-AWQ>`__, `ModelScope <https://modelscope.cn/models/OpenBMB/MiniCPM-o-5_5-AWQ>`__"
+
+msgid "Model Spec 4 (pytorch, 35 Billion)"
+msgstr "Specifica del modello 4 (pytorch, 35 miliardi)"
+
+msgid "**Model ID:** openbmb/MiniCPM-o-5_5-int4"
+msgstr "**ID del modello:** openbmb/MiniCPM-o-5_5-int4"
+
+msgid "**Model Hubs**:  `Hugging Face <https://huggingface.co/openbmb/MiniCPM-o-5_5-int4>`__, `ModelScope <https://modelscope.cn/models/OpenBMB/MiniCPM-o-5_5-int4>`__"
+msgstr "**Repository di modelli**:  `Hugging Face <https://huggingface.co/openbmb/MiniCPM-o-5_5-int4>`__, `ModelScope <https://modelscope.cn/models/OpenBMB/MiniCPM-o-5_5-int4>`__"

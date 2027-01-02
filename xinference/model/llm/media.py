@@ -152,6 +152,11 @@ def decode_data_uri(url: str) -> bytes:
 
 def validate_media_url(url: Any) -> str:
     """Raise ``ValueError`` unless ``url`` is a media source the server may read."""
+    return _validate_media_url(url)[0]
+
+
+def _validate_media_url(url: Any) -> Tuple[str, Optional[bytes]]:
+    """Return the scheme and any bytes already decoded during validation."""
     if not isinstance(url, str) or not url.strip():
         raise ValueError("Media url must be a non-empty string")
     scheme = urlparse(url).scheme.lower()
@@ -163,15 +168,14 @@ def validate_media_url(url: Any) -> str:
                 _public_addresses(url)
             except OSError as exc:
                 raise ValueError(f"Cannot resolve media url host: {exc}") from exc
-        return scheme
+        return scheme, None
     if scheme == "data":
-        decode_data_uri(url)
-        return scheme
+        return scheme, decode_data_uri(url)
     # A single-letter scheme is a Windows drive letter, not a URL scheme.
     is_local = scheme in ("", "file") or len(scheme) == 1
     if is_local:
         if _allow_local_path() or _is_materialized(local_path(url)):
-            return "file"
+            return "file", None
         raise ValueError(
             "Local file media urls are rejected; set "
             f"{XINFERENCE_ENV_MEDIA_ALLOW_LOCAL_PATH}=true to allow them"
@@ -329,9 +333,9 @@ def fetch_media(url: str, deadline: Optional[float] = None) -> bytes:
 
 def load_media_bytes(url: str, deadline: Optional[float] = None) -> bytes:
     """Validate a media url and return its content."""
-    scheme = validate_media_url(url)
-    if scheme == "data":
-        return decode_data_uri(url)
+    scheme, inline_data = _validate_media_url(url)
+    if inline_data is not None:
+        return inline_data
     if scheme == "file":
         with open(local_path(url), "rb") as f:
             return f.read()
@@ -351,6 +355,46 @@ def apply_exif_orientation(image: "Image.Image") -> "Image.Image":
     except Exception:
         # Pillow raises various errors for broken EXIF data. The pixels are fine.
         return image
+
+
+def upright_images(messages: List[Any]) -> List[Any]:
+    """Prepare transformed messages for ``qwen_vl_utils`` and ``qwen_omni_utils``.
+
+    Their readers ignore the EXIF orientation, so pass rotated images upright as
+    decoded images.  Returns new messages and leaves ``messages`` unchanged.
+    """
+    return [
+        (
+            {**message, "content": [_upright_part(part) for part in message["content"]]}
+            if isinstance(message.get("content"), list)
+            else message
+        )
+        for message in messages
+    ]
+
+
+def _upright_part(part: Any) -> Any:
+    from io import BytesIO
+
+    from PIL import Image
+
+    url = part.get("image") if isinstance(part, dict) else None
+    if not isinstance(url, str):
+        return part
+    remote = url.lower().startswith(("http://", "https://"))
+    # A remote image is passed on decoded, so that it isn't fetched again.
+    data = fetch_media(url) if remote else None
+    try:
+        if data is None:
+            data = load_media_bytes(url)
+        image = Image.open(BytesIO(data))
+        # 1 is upright, and most images have no orientation.
+        if not remote and image.getexif().get(0x0112, 1) == 1:
+            return part
+    except Exception:
+        # Leave the error to the reader.
+        return part
+    return {**part, "image": apply_exif_orientation(image)}
 
 
 def _suffix_for(url: str, kind: str) -> str:
