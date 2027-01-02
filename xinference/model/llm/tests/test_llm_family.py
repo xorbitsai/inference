@@ -918,6 +918,54 @@ def test_custom_llm_model_uri_is_not_served_a_downloaded_directory(fake_hub, tmp
     assert _readme(old_dir) == "org/model-a@None"
 
 
+def test_hub_launch_shares_only_the_local_files_of_its_registration(fake_hub, tmp_path):
+    from ..custom import register_llm, unregister_llm
+
+    def register(local_files):
+        family = _hub_family(
+            "my-llm",
+            (None, None, "huggingface"),
+            ("org-ms/model-a", None, "modelscope"),
+        )
+        # The same folder can be written in another way.
+        family.model_specs[0].model_uri = (alias / local_files.name).as_uri()
+        # Another size has its own cache directory.
+        other_size = family.model_specs[0].copy(deep=True)
+        other_size.model_size_in_billions = 2
+        other_size.model_uri = str(old)
+        family.model_specs.append(other_size)
+        register_llm(family, persist=False)
+
+    disk, alias = tmp_path / "disk", tmp_path / "alias"
+    old, new = disk / "old", disk / "new"
+    os.symlink(disk, alias)
+    for local_files in (old, new):
+        os.makedirs(local_files)
+        with open(local_files / "README.md", "w") as fd:
+            fd.write(local_files.name)
+    register(old)
+    for hub in ("huggingface", "modelscope"):
+        link = _launch_cache("my-llm", hub)
+        assert _readme(link) == "old"
+
+    unregister_llm("my-llm")  # the link to the old files stays
+    register(new)
+    with pytest.raises(ValueError, match="my-llm.*org-ms/model-a.*not registered"):
+        _launch_cache("my-llm", "modelscope")
+    assert os.path.samefile(link, old)
+    assert os.listdir(old) == ["README.md"]
+
+    # a launch of the new local files corrects the link for both
+    for hub in ("huggingface", "modelscope"):
+        assert _readme(_launch_cache("my-llm", hub)) == "new"
+
+    for gone in (new, disk):
+        os.rename(gone, tmp_path / f"moved-{gone.name}")
+        with pytest.raises(ValueError, match="my-llm.*org-ms/model-a.*are gone"):
+            _launch_cache("my-llm", "modelscope")
+    assert fake_hub.downloads == []
+
+
 @pytest.mark.parametrize(
     "quantization,requested_quantization",
     [("none", "none"), ("4-bit", None), ("4-bit", "4-bit")],
@@ -1513,6 +1561,30 @@ def test_gguf_model_uri_is_not_served_a_downloaded_directory(fake_hub, tmp_path)
     ):
         _launch_gguf("my-llm", "huggingface")
     assert _readme(cache_dir, "a.gguf") == "org/model-a@None"
+
+
+def test_hub_launch_does_not_replace_local_gguf_files(fake_hub, tmp_path):
+    mine = tmp_path / "mine"
+    os.makedirs(mine)
+    with open(mine / "model.gguf", "w") as fd:
+        fd.write("mine")
+    family = _gguf_family(
+        "my-llm",
+        ("huggingface", None, "model.gguf"),
+        ("modelscope", "org-ms/model-b", "model.gguf"),
+    )
+    family.model_specs[0].model_uri = str(mine)
+    _register_gguf("my-llm", family=family)
+    for hub in ("huggingface", "modelscope"):
+        assert _readme(_gguf_manager("my-llm", hub).cache(), "model.gguf") == "mine"
+
+    # the projector is missing, and a download would fetch both files
+    matched = match_llm("my-llm", "ggufv2", 1, "q4", "modelscope")
+    with pytest.raises(ValueError, match="my-llm.*model-b.*local files.*lack files"):
+        CacheManager(matched, multimodal_projector="mmproj.gguf").cache()
+    assert fake_hub.downloads == []
+    assert os.listdir(mine) == ["model.gguf"]
+    assert _readme(mine, "model.gguf") == "mine"
 
 
 def test_gguf_cache_without_a_record_is_reused(fake_hub):
