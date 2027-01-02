@@ -12,6 +12,7 @@ import pytest
 from fastapi import HTTPException
 
 from .. import restful_api
+from ..handlers import chat as chat_handler
 from ..restful_api import RESTfulAPI
 from .test_llm_request_abort import _new_api
 from .test_model_request_logging import _app
@@ -240,7 +241,7 @@ async def test_chat_scopes_metadata_and_continues_when_hints_are_unavailable(
     require_chat_model = AsyncMock(return_value=(model, False, False))
 
     monkeypatch.setattr(restful_api, "require_model", require_model)
-    monkeypatch.setattr(restful_api, "require_chat_model", require_chat_model)
+    monkeypatch.setattr(chat_handler, "require_chat_model", require_chat_model)
     request = _Request(
         {
             "model": "model",

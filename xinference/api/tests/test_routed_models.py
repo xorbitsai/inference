@@ -236,7 +236,9 @@ async def test_rejections_are_never_retried(routing, monkeypatch):
         )
         assert (await client.post(CHAT, json=PAYLOAD)).status_code == 404
         deny = AsyncMock(return_value=Response(status_code=429))
-        monkeypatch.setattr("xinference.api.restful_api._run_inference_admission", deny)
+        monkeypatch.setattr(
+            "xinference.api.handlers.chat._run_inference_admission", deny
+        )
         assert (await client.post(CHAT, json=PAYLOAD)).status_code == 429
         assert deny.await_args.args[1] == PUBLIC
     api._gateway_client.send.assert_not_awaited()
@@ -709,7 +711,7 @@ async def test_external_chain_uses_distinct_credentials_before_dispatch(
         api._gateway_client.send.assert_not_awaited()
         admission = AsyncMock(return_value=None)
         monkeypatch.setattr(
-            "xinference.api.restful_api._run_inference_admission", admission
+            "xinference.api.handlers.chat._run_inference_admission", admission
         )
         api._gateway_client.send.side_effect = [
             failure("not connected"),

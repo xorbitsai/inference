@@ -10,7 +10,7 @@ import pytest_asyncio
 from fastapi import Request
 
 from ...core.model import ModelActor
-from .. import restful_api
+from .. import restful_api, streaming
 from .test_anthropic_messages import make_app, make_rest_api
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(10)]
@@ -27,7 +27,7 @@ async def calls(monkeypatch):
     async def receive():
         await asyncio.Event().wait()
 
-    await restful_api.EventSourceResponse(startup(), ping=3600)(
+    await streaming.EventSourceResponse(startup(), ping=3600)(
         {"type": "http", "method": "POST"}, receive, AsyncMock()
     )
     baseline, entries = asyncio.all_tasks(), {}
@@ -340,7 +340,7 @@ async def test_abort_timeout_still_releases_acquired_stream(
             raise
 
     controllers = []
-    controller_type = restful_api._SSERequestAbortController
+    controller_type = streaming._SSERequestAbortController
 
     def short_abort_timeout(*args, **kwargs):
         assert kwargs["abort_timeout"] == 5
@@ -350,7 +350,7 @@ async def test_abort_timeout_still_releases_acquired_stream(
         return controller
 
     c.model.abort_request.side_effect = abort
-    monkeypatch.setattr(restful_api, "_SSERequestAbortController", short_abort_timeout)
+    monkeypatch.setattr(streaming, "_SSERequestAbortController", short_abort_timeout)
     task = c.start()
     try:
         await c.response_started.wait()

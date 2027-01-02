@@ -34,6 +34,7 @@ from ...model.llm.vllm.core import VLLMChatModel
 from ...model.scheduler.core import XINFERENCE_STREAMING_DONE_FLAG
 from ...types import LoRA
 from .. import restful_api
+from ..handlers.llm import _reject_unknown_lora
 from .test_llm_request_abort import _new_api
 
 ENDPOINTS = {
@@ -168,4 +169,4 @@ async def test_actors_without_the_check_are_left_alone():
     other_engine = SimpleNamespace(_model=object())
     ModelActor.check_lora_name(other_engine, "other")
     older_release = SimpleNamespace()
-    await restful_api._reject_unknown_lora(older_release, "other")
+    await _reject_unknown_lora(older_release, "other")

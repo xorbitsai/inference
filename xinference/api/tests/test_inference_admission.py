@@ -6,7 +6,7 @@ from fastapi import HTTPException
 from starlette.requests import Request
 from starlette.responses import PlainTextResponse
 
-from xinference.api.restful_api import (
+from xinference.api.handlers.llm import (
     INFERENCE_ADMISSION_VERSION,
     _run_inference_admission,
 )

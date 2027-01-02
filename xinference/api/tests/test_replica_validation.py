@@ -1,3 +1,4 @@
+# CI: linux
 # Copyright 2022-2026 Xinference Holdings Pte. Ltd
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
@@ -19,7 +20,7 @@ import math
 import pytest
 from fastapi import HTTPException
 
-from ..restful_api import _parse_replica_config, _validate_replica
+from ..handlers.models import _parse_replica_config, _validate_replica
 
 
 class TestValidateReplica:

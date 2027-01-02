@@ -6,6 +6,53 @@ msgstr ""
 "Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 
+#: ../../source/development/xinference_internals.rst:28
+msgid ""
+"In ``xinference/api/restful_api.py``, ``RESTfulAPI`` creates the `FastAPI "
+"<https://github.com/fastapi/fastapi>`_ application, configures middleware, "
+"manages startup and shutdown, and binds handler functions as methods."
+msgstr ""
+"``xinference/api/restful_api.py`` の ``RESTfulAPI`` は、`FastAPI "
+"<https://github.com/fastapi/fastapi>`_ "
+"アプリケーションの作成、ミドルウェアの設定、起動と終了の管理を行い、ハンドラー関数をメソッドとしてバインドします。"
+
+#: ../../source/development/xinference_internals.rst:31
+msgid ""
+"To trace a request, start in ``xinference/api/routers/``. For example, "
+"``routers/models.py`` registers ``GET /v1/models`` with ``api.list_models``."
+" The implementation lives in ``handlers/models.py``. Some routes use a "
+"function defined in the router module itself, as in ``routers/admin.py``."
+msgstr ""
+"リクエストの処理を追うには、まず ``xinference/api/routers/`` "
+"を確認します。例えば、``routers/models.py`` では ``GET /v1/models`` のハンドラーとして "
+"``api.list_models`` を登録しています。実装は ``handlers/models.py`` "
+"にあります。``routers/admin.py`` の例のように、ルーターモジュール内で定義した関数を直接使うルートもあります。"
+
+#: ../../source/development/xinference_internals.rst:39
+msgid ""
+"``gateway.py`` handles HTTP forwarding and fallback between chat targets. "
+"Shared logic for server-sent events (SSE), client disconnects, and stream "
+"cleanup lives in ``streaming.py``."
+msgstr ""
+"``gateway.py`` は HTTP "
+"リクエストの転送とチャットの転送先を切り替えるフォールバック処理を担います。サーバー送信イベント（SSE）、クライアントの切断、ストリームの後処理に共通するロジックは"
+" ``streaming.py`` にあります。"
+
+#: ../../source/development/xinference_internals.rst:231
+msgid ""
+"In `api/ "
+"<https://github.com/xorbitsai/inference/tree/main/xinference/api>`_, "
+"register paths and permissions in ``routers/``, implement endpoints in "
+"``handlers/``, and bind the handlers to ``RESTfulAPI`` in "
+"``restful_api.py``. Authentication code lives in `oauth2/ "
+"<https://github.com/xorbitsai/inference/tree/main/xinference/api/oauth2>`_."
+msgstr ""
+"`api/ <https://github.com/xorbitsai/inference/tree/main/xinference/api>`_ "
+"では、``routers/`` でパスと権限を登録し、``handlers/`` でエンドポイントを実装し、``restful_api.py`` "
+"でハンドラーを ``RESTfulAPI`` にバインドします。認証コードは `oauth2/ "
+"<https://github.com/xorbitsai/inference/tree/main/xinference/api/oauth2>`_ "
+"にあります。"
+
 #: ../../source/development/xinference_internals.rst:293
 msgid "Both catalog refresh endpoints require the ``models:register`` permission. The Supervisor reads the public GitHub catalog at one commit and sends the same definitions to each Worker. Workers validate the definitions before replacing their local catalogs. A failed local reload restores the previous catalog. If some Workers succeed and others fail, retry the refresh after resolving the failure."
 msgstr "どちらのカタログ更新エンドポイントにも ``models:register`` 権限が必要です。Supervisor は公開 GitHub カタログを一つのコミットから取得し、同じ定義を各 Worker に送信します。Worker は定義を検証してからローカルカタログを置き換えます。ローカルでの再読み込みに失敗すると前のカタログが復元されます。一部の Worker が失敗した場合は、原因を解消して更新を再試行してください。"

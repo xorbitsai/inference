@@ -1692,13 +1692,13 @@ async def test_diffusers_null_image_size(api_client):
 async def test_diffusers_streamed_image_edit_failure_origin(
     api_client, monkeypatch, size, model_error, origin, message
 ):
-    from .. import restful_api as restful_api_module
+    from ..handlers import images
     from ..streaming_outcome import FailureOrigin
 
     call_model = _stub_diffusers_model(api_client)
     call_model.side_effect = model_error
-    report = Mock(wraps=restful_api_module.report_stream_failure)
-    monkeypatch.setattr(restful_api_module, "report_stream_failure", report)
+    report = Mock(wraps=images.report_stream_failure)
+    monkeypatch.setattr(images, "report_stream_failure", report)
     body = {"model": "test", "prompt": "a fox", "size": size, "stream": "true"}
 
     async with api_client.client as client:
@@ -3966,7 +3966,7 @@ async def test_media_request_id_conflict_returns_409(
 async def test_streamed_image_edit_reports_replica_request_id_conflict(monkeypatch):
     """A shared replica can reject the request_id after the SSE headers are sent."""
     from ...core.utils import CancelMixin
-    from .. import restful_api as restful_api_module
+    from ..handlers import images
     from ..streaming_outcome import FailureOrigin
 
     model = SimpleNamespace(uid=b"test-rep0")
@@ -3985,8 +3985,8 @@ async def test_streamed_image_edit_reports_replica_request_id_conflict(monkeypat
     api._get_supervisor_ref = AsyncMock()
     supervisor = api._get_supervisor_ref.return_value
     supervisor.describe_model = AsyncMock(return_value={"model_name": "test"})
-    report = Mock(wraps=restful_api_module.report_stream_failure)
-    monkeypatch.setattr(restful_api_module, "report_stream_failure", report)
+    report = Mock(wraps=images.report_stream_failure)
+    monkeypatch.setattr(images, "report_stream_failure", report)
     app = _logging_app("/v1/images/edits", api.create_image_edits)
     with patch(
         "xinference.api.restful_api.require_model",

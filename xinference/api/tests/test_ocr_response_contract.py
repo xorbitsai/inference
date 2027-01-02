@@ -267,7 +267,7 @@ async def test_ocr_pdf_disconnect_between_pages(
 ):
     from PIL import Image
 
-    from .. import restful_api
+    from ..handlers import ocr as ocr_handler
 
     loop = asyncio.get_running_loop()
     messages = asyncio.Queue()
@@ -287,7 +287,7 @@ async def test_ocr_pdf_disconnect_between_pages(
             messages.put_nowait(disconnect)
         return json_dumps("ok")
 
-    monkeypatch.setattr(restful_api, "rasterize_pdf", rasterize_pdf)
+    monkeypatch.setattr(ocr_handler, "rasterize_pdf", rasterize_pdf)
     model = SimpleNamespace(ocr=AsyncMock(side_effect=ocr), abort_request=AsyncMock())
     receive = AsyncMock(side_effect=messages.get)
     request = Request({"type": "http", "headers": [], "client": ("test", 1)}, receive)

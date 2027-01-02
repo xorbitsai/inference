@@ -8,6 +8,7 @@ import pytest
 from fastapi import FastAPI, HTTPException
 
 from xinference.api import restful_api as restful_api_module
+from xinference.api.handlers import anthropic as messages_handler
 from xinference.api.restful_api import RESTfulAPI
 
 
@@ -386,7 +387,7 @@ async def test_physical_stream_failure_is_reported_as_model_generator(monkeypatc
 
     monkeypatch.setattr(restful_api_module, "require_model", fake_require_model)
     monkeypatch.setattr(
-        restful_api_module, "get_stream_outcome_reporter", lambda request: reporter
+        messages_handler, "get_stream_outcome_reporter", lambda request: reporter
     )
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
@@ -422,7 +423,7 @@ async def test_model_access_is_checked_before_media_normalization(
     def parse(*args):
         pytest.fail("Denied requests must not fetch or render media")
 
-    monkeypatch.setattr(restful_api_module, "parse_anthropic_request", parse)
+    monkeypatch.setattr(messages_handler, "parse_anthropic_request", parse)
     app = make_app(api)
     app.add_api_route(
         "/v1/messages/count_tokens", api.count_anthropic_tokens, methods=["POST"]
