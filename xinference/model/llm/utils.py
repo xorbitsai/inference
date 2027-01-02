@@ -2272,6 +2272,9 @@ class ChatModelMixin:
             parser
             and parser.reasoning_start_tag
             and parser.reasoning_end_tag
+            # Hy4 hides reasoning when parsing is disabled. Its tool parser
+            # tracks the prompt and skips the hidden prefix itself.
+            and not isinstance(self.tool_parser, Hy4ToolParser)
             and not parser.check_content_parser()
         )
 
