@@ -4,6 +4,7 @@
 
 import asyncio
 import io
+import json
 import socket
 from contextlib import contextmanager
 from types import SimpleNamespace
@@ -689,3 +690,70 @@ def test_prompt_weight_mean_falls_back_when_fp16_scale_overflows():
         z[0], raw[0] * torch.tensor([[1.0], [2.0], [1.0], [1.0]], dtype=torch.float16)
     )
     assert torch.equal(z[1], raw[1])
+
+
+@pytest.mark.parametrize(
+    "model_base, pad_tokens",
+    [
+        ("SD 1.5", ["<|endoftext|>"]),
+        ("SD 2.1", ["!"]),
+        ("SDXL", ["<|endoftext|>", "!"]),
+    ],
+)
+def test_prompt_embeddings_use_the_pad_token_of_each_text_encoder(
+    model_base, pad_tokens, tmp_path
+):
+    from transformers import (
+        CLIPTextConfig,
+        CLIPTextModel,
+        CLIPTextModelWithProjection,
+        CLIPTokenizer,
+    )
+
+    from ..prompt_converter import prompt_to_prompt_embeds
+
+    vocab = ["!", "a", "c", "t", "!</w>", "a</w>", "c</w>", "t</w>"]
+    vocab += ["<|startoftext|>", "<|endoftext|>"]
+    (tmp_path / "vocab.json").write_text(
+        json.dumps({token: index for index, token in enumerate(vocab)})
+    )
+    (tmp_path / "merges.txt").write_text("#version: 0.2\n")
+    torch.manual_seed(0)
+    parts, expected = {}, []
+    for index, pad_token in enumerate(pad_tokens):
+        tokenizer = CLIPTokenizer.from_pretrained(
+            tmp_path, model_max_length=8, pad_token=pad_token
+        )
+        config = CLIPTextConfig(
+            vocab_size=len(vocab),
+            hidden_size=8,
+            intermediate_size=16,
+            num_hidden_layers=2,
+            num_attention_heads=2,
+            max_position_embeddings=8,
+            projection_dim=8,
+            bos_token_id=8,
+            eos_token_id=9,
+        )
+        encoder = CLIPTextModelWithProjection if index == 1 else CLIPTextModel
+        encoder = encoder(config).eval()
+        suffix = "_2" if index else ""
+        parts.update(
+            {f"tokenizer{suffix}": tokenizer, f"text_encoder{suffix}": encoder}
+        )
+        # What the Diffusers pipeline computes for the same prompt.
+        inputs = tokenizer("cat", padding="max_length", return_tensors="pt")
+        with torch.no_grad():
+            output = encoder(inputs.input_ids, output_hidden_states=True)
+        expected.append(
+            output.hidden_states[-2]
+            if model_base == "SDXL"
+            else output.last_hidden_state
+        )
+
+    with torch.no_grad():
+        embeds = prompt_to_prompt_embeds(["cat"], model_base, SimpleNamespace(**parts))
+
+    if model_base == "SDXL":
+        embeds = embeds[0]
+    torch.testing.assert_close(embeds, torch.cat(expected, dim=-1))
