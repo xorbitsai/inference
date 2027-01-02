@@ -16,3 +16,13 @@ from PIL import Image
 
 LANCZOS = Image.Resampling.LANCZOS if hasattr(Image, "Resampling") else Image.LANCZOS  # type: ignore
 NEAREST = Image.Resampling.NEAREST if hasattr(Image, "Resampling") else Image.NEAREST  # type: ignore
+
+
+def has_transparency(image: Image.Image) -> bool:
+    """``Image.has_transparency_data``, which Pillow before 10.1 does not have."""
+    return (
+        "A" in image.getbands()
+        or "transparency" in image.info
+        # Since Pillow 13.1, the palette of a PNG holds its transparency.
+        or (image.mode == "P" and image.palette.mode.endswith("A"))  # type: ignore
+    )

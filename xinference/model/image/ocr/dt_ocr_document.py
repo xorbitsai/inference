@@ -27,6 +27,7 @@ from typing import Callable, List, Optional, Sequence, Tuple
 from PIL import Image, ImageOps
 
 from ....core.exceptions import InvalidModelRequestError
+from .._compat import has_transparency
 
 _LAYOUT_WORKER = Path(__file__).with_name("dt_ocr_layout_worker.py")
 _LAYOUT_TIMEOUT = 300
@@ -35,7 +36,7 @@ _LAYOUT_TIMEOUT = 300
 def rgb_frame(image: Image.Image) -> Image.Image:
     """Apply the upstream page orientation and white background to PIL inputs."""
     frame = ImageOps.exif_transpose(image)
-    if "A" in frame.getbands() or "transparency" in frame.info:
+    if has_transparency(frame):
         with frame.convert("RGBA") as rgba:
             background = Image.new("RGB", rgba.size, "white")
             background.paste(rgba, mask=rgba.getchannel("A"))

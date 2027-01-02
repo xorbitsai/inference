@@ -113,6 +113,25 @@ def test_image_normalization(inline_document):
             crop.close()
 
 
+@pytest.mark.parametrize("palette", ["RGB", "RGBA"])
+def test_transparent_palette_png_gets_a_white_background(palette):
+    # Pillow 13.1 reads the transparency into an RGBA palette, older versions
+    # into ``info``.
+    image = Image.new("P", (2, 1))
+    image.putpixel((1, 0), 1)
+    if palette == "RGBA":
+        image.putpalette([0, 0, 0, 0, 90, 90, 90, 255], "RGBA")
+    else:
+        image.putpalette([0, 0, 0, 90, 90, 90])
+        image.info["transparency"] = bytes([0, 255])
+
+    frame = dt_ocr_document.rgb_frame(image)
+
+    assert frame.mode == "RGB"
+    assert frame.getpixel((0, 0)) == (255, 255, 255)
+    assert frame.getpixel((1, 0)) == (90, 90, 90)
+
+
 def test_shared_document_layout_and_crops(layout, inline_document):
     document, worker = inline_document
     page, crops = document.prepare(layout.image)
