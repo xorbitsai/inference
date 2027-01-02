@@ -1060,3 +1060,42 @@ msgid ""
 msgstr ""
 "DeepSeek V4.1 Flash 共享 KV 缓存时，``max_running_requests`` 和 "
 "``chunked_prefill_size`` 会影响缓存布局。修改其中任一参数都需要重新部署模型。"
+
+#: ../../source/user_guide/launch.rst:373
+msgid "Load-aware routing"
+msgstr "负载感知路由"
+
+#: ../../source/user_guide/launch.rst:376
+msgid ""
+"The Supervisor samples active LLM replicas in the background. After "
+"checking request compatibility, it can shift a round-robin turn to a less "
+"busy replica or break a tie in live scores. Samples expire within one "
+"second. P/D and autoscaled deployments keep their own routing policies. Set "
+"``XINFERENCE_LOAD_ROUTING=0`` on the Supervisor to disable this "
+"optimization."
+msgstr ""
+"Supervisor 在后台对活跃的 LLM "
+"副本采样。检查请求兼容性后，它可以将轮询选中的请求分给更空闲的副本，也可以在实时评分相同时按负载选择。样本最多有效一秒。P/D "
+"和自动扩缩容部署保留各自的路由策略。在 Supervisor 上设置 ``XINFERENCE_LOAD_ROUTING=0`` 可关闭此优化。"
+
+#: ../../source/user_guide/launch.rst:382
+msgid ""
+"Use ``GET /v1/models/{model_uid}/replicas?include_load=true`` to inspect "
+"``runtime_load``. The default response is unchanged. ``in_flight`` includes "
+"reservations. The ``native`` counts and ``prefill`` estimates overlap with "
+"it, so do not add them together. ``null`` means unavailable."
+msgstr ""
+"通过 ``GET /v1/models/{model_uid}/replicas?include_load=true`` 查看 "
+"``runtime_load``。默认响应保持不变。``in_flight`` 包含预留请求。``native`` 计数和 ``prefill`` "
+"估算与其有重叠，请勿直接相加。``null`` 表示数据不可用。"
+
+#: ../../source/user_guide/launch.rst:387
+msgid ""
+"vLLM can report queue depth and KV usage. SGLang needs metrics enabled and "
+"DP=1 for queue counts. Transformers needs batching and llama.cpp needs "
+"executor tracking. Where a queue breakdown is unavailable, adapters such as "
+"MLX and TRT-LLM report ``owned`` work."
+msgstr ""
+"vLLM 可报告排队数量和 KV 缓存使用率。SGLang 需要开启指标并使用 DP=1 才能报告队列计数。Transformers "
+"需要启用批处理，llama.cpp 需要跟踪执行器任务。无法区分排队与运行状态时，MLX 和 TRT-LLM 等适配器通过 ``owned`` "
+"报告所持任务总数。"

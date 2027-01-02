@@ -477,12 +477,26 @@ async def get_instance_info(
     return JSONResponse(content=infos)
 
 
-async def get_model_replicas(api: APIHost, model_uid: str) -> JSONResponse:
-    """Get detailed status of all replicas for a model"""
+async def get_model_replicas(
+    api: APIHost, model_uid: str, include_load: bool = False
+) -> JSONResponse:
+    """Set include_load=true to add runtime_load to each replica.
+
+    in_flight includes actor reservations and forwarded work. request_limit
+    is null when unlimited. native reports scheduler waiting/running counts
+    or adapter-owned work, with the source, sample age in seconds and optional
+    KV utilization (0 to 1). prefill reports local admission pressure.
+    These observations overlap and must not be summed. Unavailable samples
+    are null, including those from older workers.
+    """
     try:
-        replicas = await (await api._get_supervisor_ref()).get_replica_statuses(
-            model_uid
-        )
+        supervisor = await api._get_supervisor_ref()
+        if include_load:
+            replicas = await supervisor.get_replica_statuses(
+                model_uid, include_load=True
+            )
+        else:
+            replicas = await supervisor.get_replica_statuses(model_uid)
         return JSONResponse(content=replicas)
     except ValueError as ve:
         logger.error(str(ve), exc_info=True)

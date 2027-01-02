@@ -2,6 +2,9 @@
 # Licensed under the Apache License, Version 2.0.
 # CI: linux
 import asyncio
+import functools
+import itertools
+import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -9,6 +12,7 @@ import pytest
 
 from ..exceptions import InvalidModelRequestError, ModelNotReadyError
 from ..replica_capabilities import eligible_replicas, routing_options
+from ..replica_load import LoadPlan, RuntimeLoad
 from ..supervisor import SupervisorActor
 
 # Synthetic replicas: these sets are independent of the registered engine names.
@@ -511,3 +515,337 @@ async def test_worker_handles_supervisor_without_capability_callbacks():
     worker._model_uid_to_model_status = {"uid": status}
     await worker._notify_capabilities(SimpleNamespace(), "uid")
     assert not status.capability_refresh_pending
+
+
+def _plan(*counts):
+    rows = {i: {"in_flight": count} for i, count in enumerate(counts)}
+    return LoadPlan.build(rows, time.monotonic())
+
+
+@pytest.mark.asyncio
+async def test_load_routing_uses_one_existing_lookup_after_feature_filtering():
+    sup, info, models = _deployment()
+    info.load_plan = _plan(0, 0, 6, 2)
+    request = routing_options({"logprobs": True})
+    # First move two turns from 2 to 3. Once the sampled skew has been
+    # consumed, retain the original rotation even within the same burst.
+    for expected in [3, 3, 3, 3, 2, 3]:
+        selected = await sup.get_model("mix", **request)
+        assert selected is models[expected]
+    for i, model in enumerate(models):
+        calls = sup._replica_model_uid_to_worker[f"mix-rep{i}"].get_model
+        assert calls.await_count == [0, 0, 1, 5][i]
+        model.get_chat_routing_load.assert_not_awaited()
+        model.reserve_chat_request.assert_not_awaited()
+    assert info.load_requested
+
+    # A sole capable replica is used even under pressure.
+    info.load_requested = False
+    info.load_plan = _plan(0, 0, 8, 1)
+    assert await sup.get_model("mix", **routing_options({}, n=2)) is models[2]
+    assert not info.load_requested
+
+
+def test_load_plan_keeps_filtered_order_for_equal_cost_peers():
+    plan = _plan(0, 1, 1, 9, 3)
+    candidates = [3, 4, 2, 1]
+    plan.prefer(candidates)
+    assert candidates == [2, 3, 4, 1]
+    plan.charge(2)
+    candidates = [3, 4, 2, 1]
+    plan.prefer(candidates)
+    assert candidates == [1, 3, 4, 2]
+
+
+def test_load_plan_accepts_only_fresh_complete_candidate_evidence():
+    now = time.monotonic()
+    assert LoadPlan.build({0: {"in_flight": 4}, 1: {"in_flight": 0}}, now - 2) is None
+    assert _plan(0, 1) is None
+    plan = _plan(5, 0)
+    candidates = [0, 1, 2]
+    plan.prefer(candidates)
+    assert candidates == [0, 1, 2]
+    plan.expires = now - 1
+    candidates = [0, 1]
+    plan.prefer(candidates)
+    assert candidates == [0, 1]
+
+
+@pytest.mark.parametrize(
+    "native",
+    [
+        RuntimeLoad("scheduler", waiting=2, running=1),
+        RuntimeLoad("adapter", owned=4),
+        RuntimeLoad("scheduler", running=2, kv_usage=0.95),
+    ],
+)
+def test_native_work_and_pressure_do_not_double_count(native):
+    rows = {0: {"in_flight": 2, "native": native.as_dict()}, 1: {"in_flight": 1}}
+    plan = LoadPlan.build(rows, time.monotonic())
+    candidates = [0, 1]
+    plan.prefer(candidates)
+    assert candidates == [1, 0]
+    rows[0]["native"]["age_seconds"] = 10
+    assert LoadPlan.build(rows, time.monotonic()) is None
+    rows[0]["native"] = RuntimeLoad("scheduler", waiting=0, running=2).as_dict()
+    assert LoadPlan.build(rows, time.monotonic()) is None
+
+
+def test_prefill_work_cannot_overfill_peer():
+    rows = {
+        0: {"in_flight": 1, "prefill": {"pending_prefill_tokens": 65536}},
+        1: {"in_flight": 1, "request_limit": 2},
+        2: {"in_flight": 1, "request_limit": 1},
+    }
+    plan = LoadPlan.build(rows, time.monotonic())
+    for expected in [1, 0, 0]:
+        candidates = [0, 1, 2]
+        plan.prefer(candidates)
+        assert candidates[0] == expected
+        plan.charge(candidates[0])
+
+
+@pytest.mark.asyncio
+async def test_load_routing_does_not_override_sticky_live_or_admin_selection():
+    sup, info, models = _deployment()
+    info.load_plan = _plan(0, 0, 6, 1)
+    info.routing_keys["key"] = 2
+    request = routing_options({"logprobs": True})
+    assert await sup.get_model("mix", "key", **request) is models[2]
+    assert await sup.get_model("mix", for_inference=False) is models[0]
+    models[2].get_chat_routing_load.return_value = 0
+    selected, reserved = await sup.get_chat_model(
+        "mix", None, "first", dict(request, interactive=True)
+    )
+    assert selected is models[2] and reserved
+    # With equal live costs, use cached load without adding a probe.
+    models[2].get_chat_routing_load.return_value = 2
+    info.scheduler = itertools.cycle(info.active_replica_ids)
+    selected, reserved = await sup.get_chat_model(
+        "mix", None, "second", dict(request, interactive=True)
+    )
+    assert selected is models[3] and reserved
+    for i, model in enumerate(models):
+        assert model.get_chat_routing_load.await_count == (2 if i in (2, 3) else 0)
+
+
+@pytest.mark.asyncio
+async def test_sampler_is_independent_of_dispatch_and_stops_when_idle(monkeypatch):
+    from .. import supervisor
+    from ..supervisor_upgrade import SupervisorMaintenance
+
+    monkeypatch.setattr(supervisor, "LOAD_SAMPLE_INTERVAL", 0.1)
+    sup, info, models = _deployment()
+    sup._model_reload_tasks = {}
+    sup._replica_instances = {}
+    sup._pd_roles = {}
+    sup._upgrade_state = SimpleNamespace(maintenance=SupervisorMaintenance())
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def read(count):
+        started.set()
+        await release.wait()
+        return {"in_flight": count}
+
+    for i, model in enumerate(models):
+        model.get_runtime_load = AsyncMock(
+            side_effect=functools.partial(read, 6 if i == 2 else 0)
+        )
+    request = routing_options({"logprobs": True})
+    task = asyncio.create_task(sup._sample_routing_load())
+    try:
+        assert await sup.get_model("mix", **request) is models[2]
+        await asyncio.wait_for(started.wait(), 2)
+        # A blocked sample does not prevent a normal selection.
+        assert await sup.get_model("mix", **request) is models[3]
+        assert not release.is_set()
+        release.set()
+        async with asyncio.timeout(2):
+            while info.load_plan is None:
+                await asyncio.sleep(0)
+        assert await sup.get_model("mix", **request) is models[3]
+        for model in models:
+            model.get_runtime_load.side_effect = None
+            model.get_runtime_load.return_value = {"in_flight": 0}
+        async with asyncio.timeout(2):
+            while info.load_plan is not None:
+                await asyncio.sleep(0.01)
+        observed = [model.get_runtime_load.await_count for model in models]
+        await asyncio.sleep(0.25)
+        assert all(
+            model.get_runtime_load.await_count == count
+            for model, count in zip(models, observed)
+        )
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+    assert sup._upgrade_state.maintenance.idle()
+
+
+@pytest.mark.asyncio
+async def test_load_plan_invalidated_on_route_change_or_sampling_error():
+    sup, info, models = _deployment()
+    sup._model_reload_tasks = {}
+    limit = asyncio.Semaphore(1)
+    info.load_plan = _plan(0, 0, 5, 0)
+    sup._get_replica_runtime_load = AsyncMock(side_effect=OSError)
+    await sup._refresh_routing_load("mix", info, limit)
+    assert info.load_plan is None
+
+    async def change(*args, **kwargs):
+        sup._refresh_replica_scheduler(info)
+        return {i: {"in_flight": i} for i in range(4)}
+
+    sup._get_replica_runtime_load = change
+    await sup._refresh_routing_load("mix", info, limit)
+    assert info.load_plan is None
+    info.load_plan = _plan(0, 0, 6, 1)
+    sup._model_reload_tasks["mix"] = object()
+    assert (
+        await sup.get_model("mix", **routing_options({"logprobs": True})) is models[2]
+    )
+    await sup._refresh_routing_load("mix", info, limit)
+    assert info.load_plan is None
+
+
+@pytest.mark.asyncio
+async def test_load_sampling_scope_and_kill_switch(monkeypatch):
+    from .. import supervisor
+
+    sup, info, models = _deployment()
+    info.replica_capabilities.clear()
+    assert await sup.get_model("mix") is models[0]
+    assert not info.load_requested
+    info.is_llm = True
+    assert await sup.get_model("mix", for_inference=False) is models[1]
+    assert not info.load_requested
+    monkeypatch.setattr(supervisor, "XINFERENCE_LOAD_ROUTING", False)
+    assert await sup.get_model("mix") is models[1]
+    assert not info.load_requested
+    monkeypatch.setattr(supervisor, "XINFERENCE_LOAD_ROUTING", True)
+    assert await sup.get_model("mix") is models[2]
+    assert info.load_requested
+    info.load_requested = False
+    sup._pd_model_mapping["mix"] = pd = object()
+    sup._pd_roles = {"mix": {0: "prefill", 1: "decode"}}
+    assert await sup.get_model("mix") is pd
+    assert not info.load_requested
+    sup._pd_model_mapping.clear()
+    info.active_replica_ids = [0]
+    sup._refresh_replica_scheduler(info)
+    assert await sup.get_model("mix") is models[0]
+    assert not info.load_requested
+
+
+@pytest.mark.asyncio
+async def test_load_plan_keeps_drain_and_policy_ordering():
+    sup, info, models = _deployment()
+    info.load_plan = _plan(8, 3, 0, 0)
+    sup._manual_replica_drains = {
+        "mix": SimpleNamespace(status="draining", replica_id=2)
+    }
+    assert await sup.get_model("mix") is models[0]
+    sup._manual_replica_drains["mix"].status = "cancelled"
+    sup._replica_autoscalers = {
+        "mix": SimpleNamespace(draining=set(), should_avoid=lambda i: i != 3)
+    }
+    assert await sup.get_model("mix") is models[3]
+    sup._replica_autoscalers.clear()
+    info.scheduler = itertools.cycle(info.active_replica_ids)
+    assert await sup.get_model("mix") is models[2]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sticky", [True, False])
+async def test_ordinary_placement_spends_spare_before_diversion(sticky):
+    sup, info, models = _deployment()
+    info.load_plan = LoadPlan.build(
+        {
+            2: {"in_flight": 10, "request_limit": 12},
+            3: {"in_flight": 0, "request_limit": 1},
+        },
+        time.monotonic(),
+    )
+    req = routing_options({"logprobs": True})
+    if sticky:
+        info.routing_keys["session"] = 3
+        assert await sup.get_model("mix", "session", **req) is models[3]
+    else:
+        info.scheduler = itertools.cycle([3, 0, 1, 2])
+        assert await sup.get_model("mix", **req) is models[3]
+    assert await sup.get_model("mix", **req) is models[2]
+
+
+@pytest.mark.asyncio
+async def test_refresh_during_capability_publication_cannot_restore_stale_plan():
+    sup, info, models = _deployment()
+    sup._model_reload_tasks = {}
+    worker = sup._replica_model_uid_to_worker["mix-rep2"]
+    worker.address = "worker"
+    worker.get_model_status = AsyncMock(
+        return_value=SimpleNamespace(
+            registration_id="new", inference_capabilities=STRUCTURED
+        )
+    )
+
+    async def read(*args, **kwargs):
+        assert await sup.update_replica_capabilities("mix-rep2", "worker", "new")
+        return {2: {"in_flight": 6}, 3: {"in_flight": 0}}
+
+    sup._get_replica_runtime_load = read
+    await sup._refresh_routing_load("mix", info, asyncio.Semaphore(1))
+    assert info.load_plan is None
+    assert (
+        await sup.get_model("mix", **routing_options({"logprobs": True})) is models[2]
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancel_round", [False, True])
+async def test_load_sampler_cancels_stalled_rpc_and_isolates_cancelled_peer(
+    monkeypatch, cancel_round
+):
+    from .. import supervisor
+
+    sup, _, models = _deployment()
+    sup._replica_instances = {}
+    sup._pd_roles = {}
+    started = asyncio.Event()
+    stopped = asyncio.Event()
+
+    async def stalled():
+        started.set()
+        try:
+            await asyncio.Future()
+        finally:
+            stopped.set()
+
+    models[0].get_runtime_load = stalled
+    models[1].get_runtime_load = AsyncMock(side_effect=asyncio.CancelledError)
+    models[2].get_runtime_load = AsyncMock(return_value={"in_flight": 1})
+    monkeypatch.setattr(supervisor, "LOAD_SAMPLE_INTERVAL", 0.2)
+    task = asyncio.create_task(sup._get_replica_runtime_load("mix", [0, 1, 2]))
+    await asyncio.wait_for(started.wait(), 2)
+    if cancel_round:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    else:
+        assert await task == {2: {"in_flight": 1, "role": "hybrid"}}
+    await asyncio.wait_for(stopped.wait(), 1)
+
+
+def test_disabled_prefill_routing_and_old_native_sample(monkeypatch):
+    from .. import replica_load
+
+    monkeypatch.setattr(replica_load, "XINFERENCE_PREFILL_ROUTING", False)
+    rows = {
+        0: {"in_flight": 1, "prefill": {"pending_prefill_tokens": 65536}},
+        1: {"in_flight": 0},
+    }
+    assert LoadPlan.build(rows, time.monotonic()) is None
+    rows[0]["native"] = RuntimeLoad("test", owned=5, age_seconds=0.8).as_dict()
+    now = time.monotonic()
+    plan = LoadPlan.build(rows, now)
+    assert plan is not None and plan.expires == pytest.approx(now + 0.2, abs=1e-6)

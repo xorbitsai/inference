@@ -65,6 +65,7 @@ if TYPE_CHECKING:
     import PIL
 
 import logging
+import math
 
 logger = logging.getLogger(__name__)
 
@@ -120,6 +121,7 @@ from .replica_load import (
     EngineLoad,
     EngineLoadReporter,
     ReplicaLoad,
+    RuntimeLoad,
     SerializedReplicaAdmission,
     batch_queue_budget,
     validate_engine_load,
@@ -4100,6 +4102,70 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         read = getattr(self._model, "prefill_metrics", None)
         values = read() if callable(read) else None
         return values if isinstance(values, dict) else None
+
+    def _runtime_prefill_load(self) -> Optional[dict]:
+        # Keep diagnostics JSON-safe even for third-party reporters.
+        try:
+            metrics = self.get_prefill_metrics()
+            if not metrics:
+                return None
+            return {
+                key: value
+                for key in (
+                    "pending_prefill_tokens",
+                    "prefill_tokens_per_second",
+                    "waiting_long_prefills",
+                    "oldest_prefill_wait_seconds",
+                )
+                if (value := metrics.get(key)) is not None
+                and type(value) in (int, float)
+                and math.isfinite(value)
+                and value >= 0
+            } or None
+        except Exception:
+            logger.debug("Prefill load unavailable for %s", self, exc_info=True)
+            return None
+
+    async def get_runtime_load(self) -> Optional[dict]:
+        """Read the serving engine without enabling autoscaling or reserving work."""
+        if self._model_state != "ready":
+            return None
+        target = self.__dict__.get("_serving_generation")
+        if target is not None:
+            snapshot = await target.get_runtime_load()
+            if snapshot is None:
+                return None
+        else:
+            native = None
+            read = getattr(self._model, "runtime_load", None)
+            if callable(read):
+                try:
+                    sample = read()
+                    if inspect.isawaitable(sample):
+                        sample = await sample
+                    if isinstance(sample, RuntimeLoad):
+                        native = sample.as_dict()
+                except Exception:
+                    logger.debug("Native load unavailable for %s", self, exc_info=True)
+            snapshot = {
+                "engine": self._metrics_labels["engine"],
+                "native": native,
+                "prefill": self._runtime_prefill_load(),
+            }
+        if (
+            self._model_state != "ready"
+            or self.__dict__.get("_serving_generation") is not target
+        ):
+            return None
+        # The anchor counts reservations and forwarded requests, including
+        # streams still draining on an older generation. Do not add them twice.
+        return {
+            **snapshot,
+            "in_flight": _count_replica_work(self),
+            "request_limit": (
+                None if self._request_limits == float("inf") else self._request_limits
+            ),
+        }
 
     async def _export_scheduler_metrics(self) -> None:
         if not self._publishes_scheduler_metrics or self._model_state != "ready":

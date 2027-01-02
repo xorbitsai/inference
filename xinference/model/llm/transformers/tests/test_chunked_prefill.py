@@ -2297,6 +2297,16 @@ def test_qwen2_vl_chunked_prompt_keeps_template_kwargs():
     assert calls[1]["enable_thinking"] is False
 
 
+def test_multimodal_adapter_can_reach_model_actor(tmp_path):
+    import pickle
+
+    from ..multimodal.qwen2_vl import Qwen2VLChatModel
+
+    model = Qwen2VLChatModel("mm-0", _family(), str(tmp_path), _config())
+    restored = pickle.loads(pickle.dumps(model))
+    assert restored.runtime_load() is None
+
+
 def test_multimodal_runner_is_singleton(monkeypatch, tmp_path):
     """Concurrent first calls must create exactly one runner/loop thread."""
     import concurrent.futures

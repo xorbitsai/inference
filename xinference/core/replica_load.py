@@ -10,6 +10,7 @@ from collections import OrderedDict
 from contextvars import ContextVar
 from typing import Awaitable, Dict, NamedTuple, Optional, Protocol, Tuple, Union
 
+from ..constants import XINFERENCE_PREFILL_ROUTING
 from .exceptions import BatchRequestRedirect, RequestQueueFullError
 
 batch_queue_budget: ContextVar[Optional[float]] = ContextVar(
@@ -160,6 +161,40 @@ class EngineLoad(NamedTuple):
     running: int = 0
 
 
+class RuntimeLoad(NamedTuple):
+    """Optional engine observations for diagnostics, never proof of idle.
+
+    Waiting/running count distinct scheduler jobs. Adapters without a reliable
+    split report owned work instead. Never add these to actor reservations.
+    Age is measured on the producer's monotonic clock.
+    """
+
+    source: str
+    waiting: Optional[int] = None
+    running: Optional[int] = None
+    owned: Optional[int] = None
+    kv_usage: Optional[float] = None
+    age_seconds: float = 0.0
+
+    def as_dict(self) -> dict:
+        if not isinstance(self.source, str) or not self.source:
+            raise ValueError("Invalid runtime load source")
+        for value in (self.waiting, self.running, self.owned):
+            if value is not None and (type(value) is not int or value < 0):
+                raise ValueError("Invalid runtime count")
+        if self.kv_usage is not None and (
+            type(self.kv_usage) not in (int, float) or not 0 <= self.kv_usage <= 1
+        ):
+            raise ValueError("Invalid KV utilization")
+        if (
+            type(self.age_seconds) not in (int, float)
+            or not math.isfinite(self.age_seconds)
+            or self.age_seconds < 0
+        ):
+            raise ValueError("Invalid sample age")
+        return self._asdict()
+
+
 class EngineLoadReporter(Protocol):
     """Implement on a concrete adapter with `replica_autoscaling = "native"`."""
 
@@ -201,3 +236,109 @@ class ReplicaLoad(NamedTuple):
     engine_waiting: int = 0
     engine_backlog_seconds: float = 0.0
     engine_running: int = 0
+
+
+# A plan lives for at most two sampler ticks, measured from *before* the RPCs.
+LOAD_SAMPLE_INTERVAL = 0.5
+_LOAD_MAX_AGE = 2 * LOAD_SAMPLE_INTERVAL
+
+
+def _routing_work(row: dict, age: float) -> Tuple[int, float]:
+    """Approximate outstanding work in requests, including hidden engine jobs."""
+    work = row["in_flight"]
+    if type(work) is not int or work < 0:
+        raise ValueError("Invalid in-flight count")
+    native = row.get("native")
+    native_age = 0.0
+    if native and native["age_seconds"] + age <= _LOAD_MAX_AGE:
+        native_age = native["age_seconds"]
+        # Actor and engine counts overlap. Include reservations without
+        # charging a request again when it enters the engine.
+        waiting = native["waiting"] or 0
+        running = native["running"] or 0
+        work = max(work, native["owned"] or 0, waiting + running)
+        # One extra turn for an actual queue or KV pressure during decode.
+        # An idle engine can retain a full prefix cache.
+        if waiting or (running and (native["kv_usage"] or 0) >= 0.9):
+            work += 1
+    prefill = row.get("prefill")
+    if XINFERENCE_PREFILL_ROUTING and prefill:
+        # Same 8K step as the live prefill scorer. The first step is
+        # already counted by the actor.
+        work = max(work, math.ceil(prefill.get("pending_prefill_tokens", 0) / 8192))
+    return work, native_age
+
+
+class LoadPlan:
+    """Supervisor-local hints for an already capability-filtered candidate list.
+
+    Round robin still advances once. Moving a turn cancels one unit on the
+    source and spends one on the destination. A single observation therefore
+    cannot steer a whole burst to the same idle replica.
+    """
+
+    def __init__(self, work: Dict[int, int], spare: Dict[int, int], expires: float):
+        self.work = work
+        self.spare = spare
+        self.expires = expires
+        threshold = min(work.values()) + 2
+        self.sources = {i for i, count in work.items() if count >= threshold}
+
+    @classmethod
+    def build(cls, rows: Dict[int, dict], started: float) -> Optional["LoadPlan"]:
+        age = time.monotonic() - started
+        if len(rows) < 2 or not 0 <= age < _LOAD_MAX_AGE:
+            return None
+        work = {}
+        oldest = 0.0
+        for i, row in rows.items():
+            work[i], sample_age = _routing_work(row, age)
+            oldest = max(oldest, sample_age)
+        spare = {
+            i: row["request_limit"] - row["in_flight"]
+            for i, row in rows.items()
+            if row.get("request_limit") is not None
+        }
+        for i, slots in spare.items():
+            if slots <= 0:
+                work[i] += 1
+        if max(work.values()) - min(work.values()) < 2:
+            return None
+        return cls(work, spare, started + _LOAD_MAX_AGE - oldest)
+
+    def prefer(self, candidates: list[int]) -> None:
+        first = candidates[0]
+        work = self.work
+        if first not in self.sources or time.monotonic() >= self.expires:
+            return
+        # Compare only eligible replicas. A missing observation is not idle.
+        if len(candidates) == 2:
+            best, position = candidates[1], 1
+            if best not in work or self.spare.get(best, 1) <= 0:
+                return
+        elif not self.spare:
+            # Ordinary unlimited replicas need no per-candidate policy checks.
+            # min keeps the round-robin ordering for equal costs.
+            try:
+                best = min(candidates, key=work.__getitem__)
+            except KeyError:
+                return
+            position = candidates.index(best)
+        else:
+            best = first
+            position = 0
+            for pos, index in enumerate(candidates):
+                if index not in work:
+                    return
+                if work[index] < work[best] and self.spare.get(index, 1) > 0:
+                    best, position = index, pos
+        if work[first] - work[best] >= 2:
+            work[first] -= 1
+            work[best] += 1
+            candidates.insert(0, candidates.pop(position))
+
+    def charge(self, replica: int) -> None:
+        # Ordinary turns and sticky requests also consume available slots.
+        # These hints can only suppress extra diversions, never reject a request.
+        if replica in self.spare:
+            self.spare[replica] -= 1
