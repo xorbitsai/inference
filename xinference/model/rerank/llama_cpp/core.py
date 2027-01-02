@@ -28,7 +28,7 @@ from ....core.exceptions import InvalidModelRequestError
 from ....core.replica_load import EngineLoad
 from ....types import Document, DocumentObj, Meta, Rerank, RerankTokens
 from ....utils import dependency_import_guard
-from ..._llamacpp import configure_gpu_layers
+from ..._llamacpp import configure_gpu_layers, rejected_input_error
 from ...llama_cpp_load import LlamaCppSchedulerLoad
 from ..core import RerankModel, RerankModelFamilyV2, RerankSpecV1
 
@@ -216,6 +216,8 @@ class XllamaCppRerankModel(RerankModel):
             result = self._llm.handle_rerank({"query": query, "documents": documents})
         error = _get_error_payload(result)
         if error:
+            if input_error := rejected_input_error(error):
+                raise input_error
             raise Exception(_error_message(error))
         if top_n is not None:
             result["results"] = result["results"][:top_n]
