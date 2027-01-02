@@ -715,6 +715,8 @@ class SentenceTransformerRerankModel(RerankModel, BatchMixin):
                     self._token_tracking_data.n_tokens += sum(per_sample_tokens)
                 similarity_scores.extend(self.compute_logits(inputs))
         else:
+            # FlagEmbedding cuts the pairs at 512 tokens by default.
+            kwargs.setdefault("max_length", self.model_family.max_tokens)
             # Related issue: https://github.com/xorbitsai/inference/issues/1775
             similarity_scores = self._model.compute_score(
                 sentence_combinations, **kwargs

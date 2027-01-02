@@ -20,6 +20,7 @@ import shutil
 import sys
 import tempfile
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 from packaging.version import Version
@@ -148,6 +149,30 @@ async def test_minicpm_reranker_instruction_is_not_passed_to_predict(
 
     assert model._model.calls == [[[expected_query, doc] for doc in documents]]
     assert [r["index"] for r in result["results"]] == [1, 0]
+
+
+@pytest.mark.parametrize(
+    "model_name, options, expected",
+    [
+        ("bge-reranker-v2-gemma", {}, 8192),
+        ("bge-reranker-v2-gemma", {"max_length": 1024}, 1024),
+        ("bge-reranker-v2-minicpm-layerwise", {}, 2048),
+    ],
+)
+async def test_flag_reranker_reads_up_to_model_max_tokens(
+    model_name, options, expected
+):
+    from ..rerank_family import match_rerank
+    from ..sentence_transformers.core import SentenceTransformerRerankModel
+
+    model = SentenceTransformerRerankModel(
+        "mock", "/unused", match_rerank(model_name), "none"
+    )
+    model._model = Mock()
+    model._model.compute_score.return_value = [0.5]
+    await model.rerank(["document"], "query", **options)
+
+    assert model._model.compute_score.call_args.kwargs["max_length"] == expected
 
 
 async def test_jina_reranker_v3_scores_with_its_native_rerank(monkeypatch):
