@@ -23,6 +23,7 @@ from ....types import (
 )
 from ..core import chat_context_var
 from ..media import validate_messages_media
+from ..tool_controls import single_tool_chunks, single_tool_completion
 from ..utils import (
     ChatModelMixin,
     generate_completion,
@@ -320,6 +321,11 @@ class PytorchDirectChatMixin(ChatModelMixin):
         )
         token = chat_context_var.set(ctx)
         try:
+            serial_tools = (
+                generate_config
+                and generate_config.get("tools")
+                and generate_config.get("parallel_tool_calls") is False
+            )
             stream = bool(generate_config and generate_config.get("stream"))
             if stream:
                 use_tool_calls = bool(
@@ -340,7 +346,9 @@ class PytorchDirectChatMixin(ChatModelMixin):
                     finally:
                         chunks.close()
 
-                return owned_chunks()
-            return self.generate_non_streaming(messages, generate_config)
+                chunks = owned_chunks()
+                return single_tool_chunks(chunks) if serial_tools else chunks
+            result = self.generate_non_streaming(messages, generate_config)
+            return single_tool_completion(result) if serial_tools else result
         finally:
             chat_context_var.reset(token)
