@@ -155,6 +155,8 @@ class Gemma4ChatModel(PytorchDirectChatMixin, PytorchChatModel):
     def get_batching_prefill_compatibility_key(self, req: InferenceRequest) -> str:
         generate_config = req.generate_config or {}
         template_inputs = {
+            # The plain prompts of completions do not use the chat template.
+            "call_ability": req.call_ability,
             "tools": generate_config.get("tools"),
             "chat_template_kwargs": generate_config.get("chat_template_kwargs"),
         }
@@ -223,6 +225,8 @@ class Gemma4ChatModel(PytorchDirectChatMixin, PytorchChatModel):
     def build_prefill_kwargs(
         self, prompts: List, req_list: List[InferenceRequest]
     ) -> Dict:
+        if req_list[0].call_ability == "generate":
+            return super().build_prefill_kwargs(prompts, req_list)
         template_kwargs = self._get_processor_chat_template_kwargs(
             req_list[0].generate_config
         )
