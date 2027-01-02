@@ -142,7 +142,9 @@ class SentenceTransformerRerankModel(RerankModel, BatchMixin):
             self._load_instinct()
             return
         enable_flash_attn = self._kwargs.pop(
-            "enable_flash_attn", is_flash_attn_available()
+            "enable_flash_attn",
+            # It needs a GPU.
+            is_flash_attn_available() and self._device != "cpu",
         )
 
         is_yuanbao_v15 = is_yuanbao_v15_reranker(self.model_family.model_name)
@@ -290,7 +292,7 @@ class SentenceTransformerRerankModel(RerankModel, BatchMixin):
                 self._model_path, trust_remote_code=True
             )
             model_kwargs: Dict[str, Any] = {
-                "device_map": "auto",
+                "device_map": self._device or "auto",
                 "torch_dtype": "auto",
                 # JinaForRanking replaces lm_head with nn.Identity() and the
                 # checkpoint has no lm_head weight, but the config enables
@@ -319,11 +321,10 @@ class SentenceTransformerRerankModel(RerankModel, BatchMixin):
             is_yuanbao = is_yuanbao_reranker(self.model_family.model_name)
             if is_yuanbao and tokenizer.pad_token_id is None:
                 tokenizer.pad_token = tokenizer.eos_token
-            model_kwargs = {"device_map": "auto"}
+            model_kwargs = {"device_map": self._device or "auto"}
             if is_yuanbao:
-                model_kwargs.update(
-                    device_map=self._device or "auto",
-                    torch_dtype=torch.float16 if self._use_fp16 else "auto",
+                model_kwargs["torch_dtype"] = (
+                    torch.float16 if self._use_fp16 else "auto"
                 )
             if enable_flash_attn:
                 model_kwargs["attn_implementation"] = "flash_attention_2"
