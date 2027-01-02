@@ -193,3 +193,28 @@ def test_output_ends_after_a_tag_in_an_argument():
     text = "Writing." + _qwen_xml(arguments).split("</function>")[0]
 
     assert _complete("qwen", text) == ("Writing.", [arguments])
+
+
+@pytest.mark.parametrize(
+    "end",
+    [
+        "<function=write_file>",
+        "</parameter>\n<par",
+        "<parameter=content>",
+        "<parameter=content>\nUse <b>",
+    ],
+)
+def test_call_without_all_of_its_arguments_stays_text(end):
+    text = "Writing." + _qwen_xml({"path": "a.md", "content": "Use <b> here"})
+    text = text[: text.index(end) + len(end)]
+
+    assert _complete("qwen", text) == (text, [])
+
+
+@pytest.mark.parametrize("end", ["</parameter>\n</fun", "</function>", "</tool_"])
+def test_call_cut_off_after_its_arguments(end):
+    arguments = {"path": "a.md", "content": "Use <b> here"}
+    text = "Writing." + _qwen_xml(arguments)
+    text = text[: text.index(end) + len(end)]
+
+    assert _complete("qwen", text) == ("Writing.", [arguments])
