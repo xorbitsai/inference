@@ -25,44 +25,12 @@ from ...core.exceptions import InvalidModelRequestError
 from ...utils import dependency_import_guard
 from .batch import AudioRequestBatcher, typed_batch_key
 from .utils import MLXModelThreadMixin, encode_soundfile_audio
+from .vllm import transcription_language
 
 if TYPE_CHECKING:
     from .core import AudioModelFamilyV2
 
 logger = logging.getLogger(__name__)
-
-
-_QWEN_ASR_LANGUAGE_NAMES = {
-    "ar": "Arabic",
-    "cs": "Czech",
-    "da": "Danish",
-    "de": "German",
-    "el": "Greek",
-    "en": "English",
-    "es": "Spanish",
-    "fa": "Persian",
-    "fi": "Finnish",
-    "fil": "Filipino",
-    "fr": "French",
-    "hi": "Hindi",
-    "hu": "Hungarian",
-    "id": "Indonesian",
-    "it": "Italian",
-    "ja": "Japanese",
-    "ko": "Korean",
-    "ms": "Malay",
-    "nl": "Dutch",
-    "pl": "Polish",
-    "pt": "Portuguese",
-    "ro": "Romanian",
-    "ru": "Russian",
-    "sv": "Swedish",
-    "th": "Thai",
-    "tr": "Turkish",
-    "vi": "Vietnamese",
-    "yue": "Cantonese",
-    "zh": "Chinese",
-}
 
 
 def _read_result_field(result: Any, field: str, default: Any = None) -> Any:
@@ -204,9 +172,9 @@ class MLXAudioSTTModel(MLXModelThreadMixin):
         generate_kwargs.update(kwargs)
         model_name = self._model_spec.model_name
 
+        if self._model_spec.model_family == "qwen3_asr":
+            language = transcription_language(language)
         if language is not None:
-            if self._model_spec.model_family == "qwen3_asr":
-                language = _QWEN_ASR_LANGUAGE_NAMES.get(language.lower(), language)
             generate_kwargs["language"] = language
 
         if self._model_spec.model_family == "qwen3_asr":
@@ -227,9 +195,13 @@ class MLXAudioSTTModel(MLXModelThreadMixin):
         if response_format == "json":
             return {"text": text}
 
+        detected_language = _read_result_field(result, "language")
+        if isinstance(detected_language, list):
+            # Qwen3-ASR detects a language for each chunk of the audio.
+            detected_language = ",".join(dict.fromkeys(filter(None, detected_language)))
         response = {
             "task": "transcribe",
-            "language": _read_result_field(result, "language"),
+            "language": detected_language,
             "text": text,
         }
         segments = _read_result_field(result, "segments")
