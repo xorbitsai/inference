@@ -174,6 +174,12 @@ see :ref:`user_guide_pd_separation`.
 
 For replica policies with Xavier handoff, use TRT-LLM 1.4 with identical weights and TP/PP layouts. Each replica uses one Worker and exchanges pages with the shared cache actor over RPC. These transfers use neither the shared page file in ``/dev/shm`` nor the GPU staging buffer. Before scale-in, every rank must reserve all complete prefix pages. Use native CPU storage (``xavier_cache_bytes``) or ``xavier_cache_backend="lmcache"`` with LMCache 0.5.9 to <0.6 and filesystem L2 on the storage host. Set ``cpu_bytes`` large enough to stage at least one page across all ranks. If any rank fails, the replica keeps serving. Surviving and new replicas load matching pages on demand.
 
+TRT-LLM 1.4 replica handoff supports unquantized BF16 Qwen2 (including Qwen2.5),
+Qwen3, Llama and GLM-4 MoE (``glm4_moe``) text models with full attention. DeepSeek V3
+and V3.2 require the V2 cache manager and BF16 MLA pages. Their weights may be BF16 or
+FP8. For V3.2, Xavier saves and restores each page together with its index keys. This
+support does not extend to P/D or cross-engine sharing.
+
 MLX replicas
 ~~~~~~~~~~~~
 

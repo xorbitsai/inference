@@ -98,8 +98,22 @@ def configure_xavier(
     ):
         raise ValueError("TRT-LLM Xavier manages its capacity scheduler policy")
     scheduler["capacity_scheduler_policy"] = "GUARANTEED_NO_EVICT"
-    contract = build_pd_contract(model_path, config.get("max_seq_len"))
     checkpoint_config = json.loads((Path(model_path) / "config.json").read_text())
+    kind = checkpoint_config.get("model_type")
+    handoff = cache_config.get("scale_in_path") and not cache_config.get(
+        "shared_prefix"
+    )
+    mla = handoff and kind in ("deepseek_v3", "deepseek_v32")
+    if handoff and (mla or kind == "glm4_moe"):
+        from .handoff import handoff_contract
+
+        contract = handoff_contract(
+            Path(model_path), checkpoint_config, config.get("max_seq_len")
+        )
+        if mla:
+            cache_config["mla_model"] = kind
+    else:
+        contract = build_pd_contract(model_path, config.get("max_seq_len"))
     if (
         checkpoint_config.get("dtype", checkpoint_config.get("torch_dtype"))
         != "bfloat16"
@@ -138,6 +152,9 @@ def configure_xavier(
         # TRT 1.4 provisions a host KV tier by default. A connector addresses
         # GPU page slots, which host offload would reassign.
         kv["host_cache_size"] = 0
+        if mla:
+            # Only V2 describes all page regions, including the DSA indexer.
+            kv["use_kv_cache_manager_v2"] = True
         if cache_config.get("role") is not None:
             # Xavier's independent GPU process imports one CUDA IPC allocation.
             # V2's virtual pool spans multiple physical allocations and cannot
@@ -159,10 +176,15 @@ def configure_xavier(
             contract, num_kv_heads=max(1, contract.num_kv_heads // tensor_parallel)
         )
     if pipeline_parallel > 1:
-        if contract.num_layers % pipeline_parallel:
+        if contract.num_layers < pipeline_parallel or (
+            not mla and contract.num_layers % pipeline_parallel
+        ):
             raise ValueError("TRT-LLM Xavier requires equal pipeline layer partitions")
+        # Odd MLA partitions share one slot size. The shorter stage pads its tail.
         contract = replace(
-            contract, num_layers=contract.num_layers // pipeline_parallel
+            contract,
+            num_layers=(contract.num_layers + pipeline_parallel - 1)
+            // pipeline_parallel,
         )
     config.update(
         dtype="bfloat16",

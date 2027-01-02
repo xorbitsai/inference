@@ -9,11 +9,10 @@ import threading
 import time
 import uuid
 
-import torch
-
 from ..xavier.backends.torch.replica import LMCacheReplicaActor
 from ..xavier.backends.torch.storage import XavierCacheActor
 from ..xavier.contract import KVBlockKey, KVCacheContract, build_block_key
+from .handoff import page_nbytes, read_page
 from .xavier import shard_key
 
 logger = logging.getLogger(__name__)
@@ -262,7 +261,7 @@ class RankPages:
         keys = [
             shard_key(key, self.rank, client.tensor_parallel_size) for key in logical
         ]
-        page_bytes = self.pool[0].numel() * self.pool.element_size()
+        page_bytes = page_nbytes(self.pool)
         batch = min(128, max(1, (32 << 20) // page_bytes))
         for start in range(0, len(keys) or 1, _KEY_BATCH):
             group = keys[start : start + _KEY_BATCH]
@@ -278,11 +277,7 @@ class RankPages:
                             "TRT-LLM KV inventory changed during handoff"
                         )
                     pages = [
-                        self.pool[slots[logical[start + i]]]
-                        .view(torch.uint8)
-                        .flatten()
-                        .to("cpu", copy=True)
-                        for i in indices
+                        read_page(self.pool, slots[logical[start + i]]) for i in indices
                     ]
                 # Send a duration since the cache actor may run on another host.
                 options = {"timeout": deadline - time.monotonic()} if lmcache else {}

@@ -50,6 +50,7 @@ from ..xavier.actor_loop import acquire_actor_loop, release_actor_loop
 from ..xavier.backends.bytes.fragments import fragment_batch_pages, select_fragment
 from ..xavier.contract import KVCacheContract, build_prefix_keys, fingerprint_metadata
 from ..xavier.parallel import ParallelKV
+from .handoff import MLAPages, page_nbytes, read_page, write_page
 from .pd import request_state
 from .xavier import CONFIG_ENV, WORKER_CONFIG_ENV, shard_key
 
@@ -197,6 +198,8 @@ class XavierClient:
                     "physical_layout": "block-layer-kv-packed",
                     "hash_format": "xavier-prefix-v1",
                 }
+                if self.config.get("mla_model"):
+                    storage_format["physical_layout"] = "trt-mla-index-v1"
                 if self.tensor_parallel_size > 1:
                     # The contract describes one rank's KV heads. Each page is
                     # stored once per rank, so differing TP layouts never mix.
@@ -619,7 +622,7 @@ class _Publisher:
 
     def submit(self, pool, saves):
         """Stage leading pages within the budget; return how many were staged."""
-        page_bytes = pool[0].numel() * pool.element_size()
+        page_bytes = page_nbytes(pool)
         with self._idle:
             count = min(len(saves), (self.budget - self.in_flight) // page_bytes)
             if count <= 0:
@@ -629,9 +632,7 @@ class _Publisher:
             pin = pool.is_cuda
             pages = []
             for _, slot in saves[:count]:
-                page = torch.empty(page_bytes, dtype=torch.uint8, pin_memory=pin)
-                page.copy_(pool[slot].view(torch.uint8).reshape(-1), non_blocking=pin)
-                pages.append(page)
+                pages.append(read_page(pool, slot, pin=pin))
             if pin:
                 torch.cuda.current_stream(pool.device).synchronize()
         except BaseException:
@@ -1140,7 +1141,7 @@ class XavierConnectorWorker(KvCacheConnectorWorker):
             initialize_pd_connector()
         self.global_contract = getattr(self.client, "global_contract", self.contract)
         self._coverage = None
-        if self.parallel.size > 1:
+        if self.parallel.size > 1 and not self.client.config.get("mla_model"):
             stage = self.rank // self.parallel.tp
             layers = self.global_contract.num_layers // self.parallel.pp
             self.contract, self._coverage = self.parallel.fragment(
@@ -1179,7 +1180,14 @@ class XavierConnectorWorker(KvCacheConnectorWorker):
         self._waiting_loads = set()
         self.load_failed = None
 
+    def register_kv_cache_layout(self, layout):
+        if not self.client.config.get("mla_model"):
+            return super().register_kv_cache_layout(layout)
+        self._register_pool(MLAPages(layout, self.client, self.rank))
+
     def register_kv_caches(self, kv_cache_tensor):
+        if self.client.config.get("mla_model"):
+            raise ValueError("TRT-LLM MLA handoff requires a V2 KV cache layout")
         contract = self.contract
         expected = (
             contract.num_layers,
@@ -1198,6 +1206,9 @@ class XavierConnectorWorker(KvCacheConnectorWorker):
             )
         if not kv_cache_tensor.is_contiguous():
             raise ValueError("TRT-LLM Xavier requires a contiguous KV pool")
+        self._register_pool(kv_cache_tensor)
+
+    def _register_pool(self, kv_cache_tensor):
         self.pool = kv_cache_tensor
         # Map and page-lock shared pages while the engine loads; locking
         # gigabytes takes seconds and must not delay the first request.
@@ -1254,10 +1265,7 @@ class XavierConnectorWorker(KvCacheConnectorWorker):
             else:
                 pages = self.client.read_pinned(keys)
             for (slot, _, _, _), page in zip(metadata.shard_loads, pages):
-                self.pool[slot].copy_(
-                    page.view(self.pool.dtype).reshape(self.pool.shape[1:]),
-                    non_blocking=self.pool.is_cuda,
-                )
+                write_page(self.pool, slot, page, non_blocking=self.pool.is_cuda)
             if self.pool.is_cuda:
                 torch.cuda.current_stream(self.pool.device).synchronize()
             # The pin kept these pages stored while this rank copied them.
@@ -1293,10 +1301,7 @@ class XavierConnectorWorker(KvCacheConnectorWorker):
             )
         else:
             for slot, page in metadata.loads:
-                self.pool[slot].copy_(
-                    page.view(self.pool.dtype).reshape(self.pool.shape[1:]),
-                    non_blocking=False,
-                )
+                write_page(self.pool, slot, page)
         for state, blocks in metadata.pd_loads:
             from .gpu import service
 

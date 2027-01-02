@@ -44,6 +44,18 @@ def build_pd_contract(
         raise ValueError(
             "Cross-engine Xavier PD requires full-attention Qwen2, Qwen3 or Llama text weights"
         )
+    return build_text_contract(path, config, context_length, logical_dtype)
+
+
+def build_text_contract(
+    path: Path,
+    config: dict,
+    context_length: int | None,
+    logical_dtype: str,
+    *,
+    feature: str = "Cross-engine Xavier PD",
+) -> KVCacheContract:
+    """Fingerprint local assets after the caller has checked the engine layout."""
     weights = sorted(path.glob("*.safetensors")) or sorted(
         path.glob("pytorch_model*.bin")
     )
@@ -65,9 +77,7 @@ def build_pd_contract(
         file.name in ("tokenizer.json", "tokenizer.model", "spiece.model", "vocab.json")
         for file in tokenizer
     ):
-        raise ValueError(
-            "Cross-engine Xavier PD requires local weights and tokenizer assets"
-        )
+        raise ValueError(f"{feature} requires local weights and tokenizer assets")
     return KVCacheContract(
         weights_fingerprint=fingerprint_files(
             {file.name: file for file in weights},
