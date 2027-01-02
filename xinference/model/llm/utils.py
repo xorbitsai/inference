@@ -640,23 +640,23 @@ class ChatModelMixin:
 
     @staticmethod
     @functools.lru_cache(maxsize=64)
-    def _chat_template_needs_null_tool_content(chat_template: Optional[str]) -> bool:
-        # Recognize the positive assistant/null guard used by DeepSeek-style
-        # templates, with tool_calls accessed inside that branch. A template
-        # merely rendering None successfully may silently stringify it instead.
-        return (
-            chat_template is not None
-            and re.search(
-                r"\{%\-?\s*(?:if|elif)\s+message\[['\"]role['\"]\]\s*==\s*"
-                r"['\"]assistant['\"]\s+and\s+message\[['\"]content['\"]\]"
-                r"\s+is\s+none\s*\-?%\}"
-                r"(?:(?!\{%\-?\s*(?:elif|else|endif)\b).)*"
-                r"message(?:\[['\"]tool_calls['\"]\]|\.tool_calls)",
-                chat_template,
-                re.DOTALL,
-            )
-            is not None
+    def _null_tool_content_template(chat_template: Optional[str]) -> Optional[str]:
+        # Transformers may drop None-valued message keys before rendering.
+        # Match only the positive assistant/null guard with a tool call inside
+        # it. An explicit empty string must still take the other branch.
+        if not chat_template:
+            return None
+        template, count = re.subn(
+            r"(\{%\-?\s*(?:if|elif)\s+message\[['\"]role['\"]\]\s*==\s*"
+            r"['\"]assistant['\"]\s+and\s+message\[['\"]content['\"]\])"
+            r"(?=\s+is\s+none\s*\-?%\}"
+            r"(?:(?!\{%\-?\s*(?:elif|else|endif)\b).)*"
+            r"message(?:\[['\"]tool_calls['\"]\]|\.tool_calls))",
+            r"\1|default(none)",
+            chat_template,
+            flags=re.DOTALL,
         )
+        return template if count else None
 
     @staticmethod
     def _normalize_tool_call_arguments_to_dict(messages: List[Dict]) -> List[Dict]:
@@ -744,9 +744,7 @@ class ChatModelMixin:
             messages = self._normalize_tool_call_arguments_to_dict(messages)
         return self.prefill_messages(
             messages,
-            fill_tool_calls=not self._chat_template_needs_null_tool_content(
-                chat_template
-            ),
+            fill_tool_calls=self._null_tool_content_template(chat_template) is None,
         )
 
     @staticmethod
@@ -919,7 +917,10 @@ class ChatModelMixin:
                         "add_generation_prompt": True,
                         **kwargs,
                     }
-                    if chat_template is not None:
+                    null_template = self._null_tool_content_template(selected_template)
+                    if null_template is not None and callable(get_chat_template):
+                        template_kwargs["chat_template"] = null_template
+                    elif chat_template is not None:
                         template_kwargs["chat_template"] = chat_template
                     full_context = tokenizer.apply_chat_template(
                         self._prepare_chat_template_messages(
