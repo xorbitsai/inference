@@ -55,6 +55,7 @@ from ....device_utils import (
 from ....types import LoRA
 from ....utils import dependency_import_guard
 from ...lightning import resolve_request_lightning
+from .._compat import LANCZOS
 from ..batching.config import ImageBatchingConfig
 from ..batching.features import detect_pipeline_capability, request_ineligibility_reason
 from ..batching.scheduler import BatchingUnavailableError
@@ -1452,6 +1453,15 @@ class DiffusionModel(SDAPIDiffusionModelMixin):
         return ImageOps.expand(image, padding)
 
     @staticmethod
+    def _resize(image: Any, size: Tuple[int, int]):
+        if isinstance(image, list):
+            return [DiffusionModel._resize(img, size) for img in image]
+        if isinstance(image, PIL.Image.Image):
+            return image.resize(size, LANCZOS)
+        # Hires Fix passes the latents of its first pass, already upscaled.
+        return image
+
+    @staticmethod
     def _model_expects_four_channel_input(model: Any) -> bool:
         vae = getattr(model, "vae", None)
         input_channels = getattr(getattr(vae, "config", None), "input_channels", None)
@@ -1593,6 +1603,12 @@ class DiffusionModel(SDAPIDiffusionModelMixin):
                 image = self._ensure_four_channel_image(image, model)
             else:
                 image = self._ensure_three_channel_image(image)
+
+        if size and "strength" in inspect.signature(model.__call__).parameters:
+            # This pipeline starts from the image. Those of SD 1.5, SDXL and
+            # Kolors ignore the width and height and return the image's size,
+            # and that of Z-Image fails if the sizes differ.
+            image = self._resize(image, (kwargs["width"], kwargs["height"]))
 
         if is_joyai_image_edit_plus:
             kwargs["images"] = image
