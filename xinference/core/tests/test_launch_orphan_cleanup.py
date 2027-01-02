@@ -425,27 +425,38 @@ def _stop_replica_with_child(replica, child):
         pass
 
 
+def _unused_pid(*excluded: int) -> int:
+    """Return a PID that does not belong to any live process or excluded ID."""
+    import os
+
+    import psutil
+
+    taken = set(psutil.pids()) | set(excluded) | {os.getpid(), os.getppid()}
+    return max(taken, default=1) + 1000
+
+
 def test_snapshot_replica_gpu_children():
     from xinference.core.worker import _snapshot_replica_gpu_children
 
     replica, child = _spawn_replica_with_child()
+    unrelated = _unused_pid(replica.pid, child.pid)
     try:
         with patch("xinference.core.worker._query_gpu_occupying_pids") as query:
             # The child owns VRAM next to an unrelated process.
-            query.return_value = ({child.pid, 4242}, True)
+            query.return_value = ({child.pid, unrelated}, True)
             assert _snapshot_replica_gpu_children({replica.pid}, [0]) == {child.pid}
             # Only the replica itself is on the GPU.
-            query.return_value = ({replica.pid, 4242}, True)
+            query.return_value = ({replica.pid, unrelated}, True)
             assert _snapshot_replica_gpu_children({replica.pid}, [0]) == set()
             # NVML cannot attribute anything to the replica (e.g. container
             # PID namespace): every descendant may be the one holding VRAM.
-            query.return_value = ({4242}, True)
+            query.return_value = ({unrelated}, True)
             assert _snapshot_replica_gpu_children({replica.pid}, [0]) == {child.pid}
             query.return_value = (set(), True)
             assert _snapshot_replica_gpu_children({replica.pid}, [0]) == {child.pid}
             # The replica is visible, but the query of another target GPU
             # failed: the child may be on that one.
-            query.return_value = ({replica.pid, 4242}, False)
+            query.return_value = ({replica.pid, unrelated}, False)
             assert _snapshot_replica_gpu_children({replica.pid}, [0, 1]) == {child.pid}
     finally:
         _stop_replica_with_child(replica, child)
@@ -494,12 +505,13 @@ async def test_terminate_waits_for_reparented_gpu_child(
     from xinference.core.worker import WorkerActor
 
     replica, child = _spawn_replica_with_child()
+    unrelated = _unused_pid(replica.pid, child.pid)
     uid = "model-x-0"
     polls = []
 
     def _processes(handle):
         if handle == 0:
-            pids = [4242]  # another tenant of the shared GPU
+            pids = [unrelated]  # another tenant of the shared GPU
             if psutil.pid_exists(replica.pid) and replica.poll() is None:
                 pids.append(replica.pid)
             if child_gpu == 0 and child.is_running():
@@ -616,6 +628,7 @@ def test_poll_gpus_for_recover():
 
     other, other_child = _spawn_replica_with_child()
     known = {other.pid}
+    unrelated = _unused_pid(other.pid, other_child.pid)
 
     def _check(devices, pids=known):
         with patch.dict(sys.modules, {"pynvml": _FakeNvml(devices)}):
@@ -630,12 +643,12 @@ def test_poll_gpus_for_recover():
         }
         assert _check({0: busy}) == (True, 0.6)
         # One process that nobody accounts for is enough to say no.
-        unknown = {"free": 0.6, "pids": {other_child.pid: 0.2, 4242: 0.2}}
+        unknown = {"free": 0.6, "pids": {other_child.pid: 0.2, unrelated: 0.2}}
         assert _check({0: unknown}) == (False, 0.6)
         # A child is not attributed to a model that does not own it.
         child_only = {"free": 0.6, "pids": {other_child.pid: 0.4}}
         assert _check({0: child_only}) == (True, 0.6)
-        assert _check({0: child_only}, {4242}) == (False, 0.6)
+        assert _check({0: child_only}, {unrelated}) == (False, 0.6)
         # The known processes have to account for the VRAM in use.
         partly = {"free": 0.25, "pids": {other.pid: 0.1}}
         assert _check({0: partly}) == (False, 0.25)
@@ -656,7 +669,10 @@ def test_poll_gpus_for_recover():
         assert _check({0: {"free": failed, "pids": {}}}) == (False, -1)
         # A reclaimed GPU needs no owner.
         assert _check({0: busy, 1: reclaimed}) == (True, 0.6)
-        assert _check({0: busy, 1: {"free": 0.95, "pids": {4242: 0.05}}}) == (True, 0.6)
+        assert _check({0: busy, 1: {"free": 0.95, "pids": {unrelated: 0.05}}}) == (
+            True,
+            0.6,
+        )
     finally:
         _stop_replica_with_child(other, other_child)
     # Without NVML there is nothing to poll.
