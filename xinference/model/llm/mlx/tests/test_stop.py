@@ -13,8 +13,9 @@
 # limitations under the License.
 
 import asyncio
+import sys
 from contextlib import aclosing
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -658,6 +659,45 @@ async def test_batch_request_repetition_penalty(monkeypatch, stream):
         assert penalized == [0.5, 1.0, -2.0]
     finally:
         model.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("engine", ["serial", "batch", "vision"])
+@pytest.mark.parametrize("stream", [False, True])
+async def test_presence_and_frequency_penalty(monkeypatch, engine, stream):
+    calls = []
+    sample_utils = ModuleType("mlx_lm.sample_utils")
+    sample_utils.make_sampler = lambda **kwargs: None
+    sample_utils.make_logits_processors = lambda **kwargs: calls.append(kwargs) or []
+    generate = ModuleType("mlx_lm.generate")
+    for module in (ModuleType("mlx_lm"), sample_utils, generate):
+        monkeypatch.setitem(sys.modules, module.__name__, module)
+    monkeypatch.setitem(sys.modules, "mlx_lm.utils", ModuleType("mlx_lm.utils"))
+    model, _, _, _, _, _ = make_model(monkeypatch, ["Hello"], engine)
+    source = model._generate_stream_inner
+    if engine == "serial":
+        del model._generate_stream_inner
+        model._cleanup_memory = lambda: None
+        generate.stream_generate = lambda *args, **kwargs: source(**kwargs)
+    elif engine == "vision":
+        # mlx-vlm takes the penalties themselves.
+        model._generate_stream_inner = lambda **kwargs: (
+            calls.append(kwargs) or source(**kwargs)
+        )
+    penalties = {"presence_penalty": 0.5, "frequency_penalty": 1.5}
+    try:
+        for config in (penalties, {}):
+            result = await model.async_generate(
+                "prompt", {"stream": stream, "max_tokens": 1, **config}
+            )
+            if stream:
+                [chunk async for chunk in result]
+    finally:
+        model.stop()
+
+    assert {name: calls[0][name] for name in penalties} == penalties
+    for call in calls[1:]:
+        assert not any(call.get(name) for name in penalties)
 
 
 @pytest.mark.parametrize("new_api", [True, False])

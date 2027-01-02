@@ -653,6 +653,8 @@ class MLXBatchModel:
         stop: Optional[Union[str, List[str]]] = None,
         repetition_penalty: Optional[float] = None,
         repetition_context_size: Optional[int] = 20,
+        presence_penalty: Optional[float] = None,
+        frequency_penalty: Optional[float] = None,
         stop_token_ids: Optional[Union[int, List[int]]] = None,
         observe_prefill: Optional[Callable[..., None]] = None,
     ) -> AsyncGenerator[CompletionChunk, None]:
@@ -690,7 +692,7 @@ class MLXBatchModel:
             insert_options["external_cache"] = external_cache
         if cache_salt is not None:
             insert_options["cache_salt"] = cache_salt
-        if repetition_penalty:
+        if repetition_penalty or presence_penalty or frequency_penalty:
             from mlx_lm.sample_utils import make_logits_processors
 
             # Same window as the serial path: 0 means the whole history there
@@ -700,6 +702,8 @@ class MLXBatchModel:
                 repetition_context_size=(
                     20 if repetition_context_size is None else repetition_context_size
                 ),
+                presence_penalty=presence_penalty,
+                frequency_penalty=frequency_penalty,
             )
         if isinstance(stop_token_ids, int):
             stop_token_ids = [stop_token_ids]
@@ -914,6 +918,8 @@ class MLXBatchModel:
         stop: Optional[Union[str, List[str]]] = None,
         repetition_penalty: Optional[float] = None,
         repetition_context_size: Optional[int] = 20,
+        presence_penalty: Optional[float] = None,
+        frequency_penalty: Optional[float] = None,
         stop_token_ids: Optional[Union[int, List[int]]] = None,
         observe_prefill: Optional[Callable[..., None]] = None,
     ) -> Tuple[str, CompletionUsage, str]:
@@ -942,6 +948,8 @@ class MLXBatchModel:
             stop=stop,
             repetition_penalty=repetition_penalty,
             repetition_context_size=repetition_context_size,
+            presence_penalty=presence_penalty,
+            frequency_penalty=frequency_penalty,
             stop_token_ids=stop_token_ids,
             **({"cache_salt": cache_salt} if cache_salt is not None else {}),
         ):
@@ -987,6 +995,8 @@ class MLXGenerateConfig(TypedDict, total=False):
     temperature: float
     repetition_penalty: Optional[float]
     repetition_context_size: Optional[float]
+    presence_penalty: Optional[float]
+    frequency_penalty: Optional[float]
     top_p: float
     top_k: int
     logit_bias: Optional[Dict[int, float]]
@@ -2062,6 +2072,8 @@ class MLXModel(PrefillMixin, LLM, ChatModelMixin):
             logit_bias=kwargs.pop("logits_bias", None),
             repetition_penalty=kwargs.pop("repetition_penalty"),
             repetition_context_size=kwargs.pop("repetition_context_size"),
+            presence_penalty=kwargs.pop("presence_penalty", None),
+            frequency_penalty=kwargs.pop("frequency_penalty", None),
         )
         logits_processors.extend(kwargs.pop("logits_processors", []))
         first_tokens = []
@@ -2212,6 +2224,9 @@ class MLXModel(PrefillMixin, LLM, ChatModelMixin):
             "stop_token_ids": stop_token_ids,
             # Don't pass prompt_cache for VLM models to let mlx_vlm handle it
         }
+        for name in ("presence_penalty", "frequency_penalty"):
+            if kwargs.get(name):
+                stream_kwargs[name] = kwargs[name]
         processors = self._structured_processor(kwargs)
         if processors:
             stream_kwargs["logits_processors"] = processors
@@ -2625,6 +2640,12 @@ class MLXModel(PrefillMixin, LLM, ChatModelMixin):
                                 repetition_context_size=generate_config.get(
                                     "repetition_context_size", 20
                                 ),
+                                presence_penalty=generate_config.get(
+                                    "presence_penalty"
+                                ),
+                                frequency_penalty=generate_config.get(
+                                    "frequency_penalty"
+                                ),
                                 stop_token_ids=generate_config.get("stop_token_ids"),
                                 **xavier_inputs,
                             )
@@ -2680,6 +2701,8 @@ class MLXModel(PrefillMixin, LLM, ChatModelMixin):
                         repetition_context_size=generate_config.get(
                             "repetition_context_size", 20
                         ),
+                        presence_penalty=generate_config.get("presence_penalty"),
+                        frequency_penalty=generate_config.get("frequency_penalty"),
                         stop_token_ids=generate_config.get("stop_token_ids"),
                         **xavier_inputs,
                     )
