@@ -6,6 +6,7 @@ from concurrent.futures import Future
 import pytest
 
 from xinference.api.protocols import anthropic_stream_events, openai_to_anthropic
+from xinference.model.llm.context_length import ContextLengthExceeded
 from xinference.model.llm.llama_cpp.core import XllamaCppModel, _annotate_stop_sequence
 
 
@@ -301,3 +302,24 @@ def test_chat_diagnostics_capture_native_timings_before_conversion(stream):
     assert sample.fields["input_tokens"] == 5
     assert "cached_tokens" not in sample.fields
     assert "verbose" not in model._llm.requests[0]
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("method", ["chat", "generate"])
+def test_overlong_prompt_raises_context_length_exceeded(method, stream):
+    error = {
+        "code": 400,
+        "type": "exceed_context_size_error",
+        "message": "request (257 tokens) exceeds the available context size (256 tokens)",
+        "n_prompt_tokens": 257,
+        "n_ctx": 256,
+    }
+    model = _new_fake_llamacpp_model([{"error": error}])
+    prompt = [{"role": "user", "content": "hi"}] if method == "chat" else "hi"
+
+    with pytest.raises(ContextLengthExceeded, match="257 tokens") as raised:
+        result = getattr(model, method)(prompt, {"stream": stream})
+        if stream:
+            list(result)
+
+    assert (raised.value.input_tokens, raised.value.max_model_len) == (257, 256)

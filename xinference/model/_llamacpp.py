@@ -11,13 +11,27 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Shared GPU placement compatibility for xllamacpp model loaders."""
+"""Shared helpers for the xllamacpp model engines."""
 
 import logging
 import pprint
-from typing import Any, List
+from typing import Any, List, Optional
+
+from .llm.context_length import ContextLengthExceeded
 
 logger = logging.getLogger(__name__)
+
+
+def context_length_error(error: Any) -> Optional[ContextLengthExceeded]:
+    """Convert llama.cpp's rejection of an overlong prompt, if ``error`` is one."""
+    if isinstance(error, dict) and error.get("type") == "exceed_context_size_error":
+        return ContextLengthExceeded(
+            str(error.get("message") or error),
+            input_tokens=error.get("n_prompt_tokens"),
+            max_model_len=error.get("n_ctx"),
+            diagnostic_code="LLAMA_CPP_PROMPT_LENGTH_REJECTED",
+        )
+    return None
 
 
 def configure_gpu_layers(params: Any, model_path: str, projectors: List[str]) -> None:

@@ -35,7 +35,7 @@ from ....types import (
     CompletionChunk,
 )
 from ....utils import dependency_import_guard
-from ..._llamacpp import configure_gpu_layers
+from ..._llamacpp import configure_gpu_layers, context_length_error
 from ...utils import check_dependency_available, virtual_env_allows_missing_engine
 from ..core import LLM, chat_context_var, get_model_speculative_tokens_default
 from ..llm_family import LLMFamilyV2, LLMSpecV1
@@ -156,6 +156,10 @@ def _error_message(msg: Any) -> str:
             if value:
                 return _error_message(value)
     return str(msg)
+
+
+def _request_error(msg: Any) -> Exception:
+    return context_length_error(msg) or Exception(_error_message(msg))
 
 
 def _get_error_payload(response: Any) -> Optional[Any]:
@@ -733,7 +737,7 @@ class XllamaCppModel(LLM, ChatModelMixin):
                 nonlocal matched_stop_sequence
                 while (r := q.get()) is not _Done:
                     if type(r) is _Error:
-                        raise Exception(_error_message(r.msg))
+                        raise _request_error(r.msg)
                     if isinstance(r, dict):
                         matched_stop_sequence = _annotate_stop_sequence(
                             r, stop_sequences, matched_stop_sequence
@@ -745,7 +749,7 @@ class XllamaCppModel(LLM, ChatModelMixin):
             r = q.get()
             native_task.result()
             if type(r) is _Error:
-                raise Exception(_error_message(r.msg))
+                raise _request_error(r.msg)
             if isinstance(r, dict):
                 _annotate_stop_sequence(r, stop_sequences)
             return r
@@ -893,7 +897,7 @@ class XllamaCppModel(LLM, ChatModelMixin):
                             )
                             yield _make_stream_stop_chunk(last_chunk, self.model_uid)
                             break
-                        raise Exception(_error_message(r.msg))
+                        raise _request_error(r.msg)
                     last_chunk = r
                     if isinstance(r, dict):
                         if diagnostics is not None:
@@ -929,7 +933,7 @@ class XllamaCppModel(LLM, ChatModelMixin):
             r = q.get()
             native_task.result()
             if type(r) is _Error:
-                raise Exception(_error_message(r.msg))
+                raise _request_error(r.msg)
             if isinstance(r, dict):
                 if diagnostics is not None:
                     diagnostics.llama_output(r)
