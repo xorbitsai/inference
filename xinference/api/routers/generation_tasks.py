@@ -109,7 +109,7 @@ def _parameters(body: Submission) -> dict:
             name = body.model_name.casefold()
             if image and (
                 name.startswith(("ming-image", "ideogram-4.6", "ideogram46"))
-                or name in {"iris-3b-turbo", "minimax-h3-image"}
+                or name in {"iris-3b-turbo", "minimax-h3-image", "dreamlite2-mobile"}
             ):
                 data.pop("negative_prompt", None)
                 kwargs.pop("negative_prompt", None)

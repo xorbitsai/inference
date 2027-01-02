@@ -499,7 +499,15 @@ async def test_retry_terminal_write_and_reconcile(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "name", ["Ming-Image-0.2-Design", "iris-3b-turbo", "MiniMax-H3-Image", "Qwen-Image"]
+    "name",
+    [
+        "Ming-Image-0.2-Design",
+        "iris-3b-turbo",
+        "MiniMax-H3-Image",
+        "DreamLite2-mobile",
+        "DreamLite2-base",
+        "Qwen-Image",
+    ],
 )
 async def test_negative_prompt_support(name):
     body = _payload()
@@ -507,7 +515,7 @@ async def test_negative_prompt_support(name):
     body["parameters"]["negative_prompt"] = "blur"
     params = routes._parameters(routes.Submission(**body))
     assert json.loads(params["kwargs"]).get("negative_prompt") == (
-        "blur" if name == "Qwen-Image" else None
+        "blur" if name in {"Qwen-Image", "DreamLite2-base"} else None
     )
 
 

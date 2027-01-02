@@ -122,7 +122,10 @@ class ImageCacheManager(CacheManager):
             if not complete(download_dir, RECOGNITION_FILES):
                 raise ValueError(f"Incomplete DT-OCR-1.0 snapshot in {download_dir}")
         if not self._checkpoint_files:
-            if self._model_family.model_name == MINIMAX_H3_IMAGE_NAME:
+            if (
+                self._model_family.model_name == MINIMAX_H3_IMAGE_NAME
+                or self._model_family.model_family == "dreamlite2"
+            ):
                 patterns = (self._model_family.cache_config or {}).get("allow_patterns")
                 create_symlink(download_dir, cache_dir, allow_patterns=patterns)
             else:

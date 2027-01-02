@@ -1,0 +1,50 @@
+# Xinference documentation translations.
+# Copyright (C) 2026 Xinference Holdings Pte. Ltd
+# This file is distributed under the same license as the Xinference package.
+#
+msgid ""
+msgstr ""
+"Project-Id-Version: Xinference VERSION\n"
+"Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
+"POT-Creation-Date: 2027-01-02 13:00+0800\n"
+"PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
+"Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
+"Language: es\n"
+"Language-Team: es <LL@li.org>\n"
+"Plural-Forms: nplurals=3; plural=(n == 1 ? 0 : n != 0 && n % 1000000 == 0 ? 1 : 2);\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=utf-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Generated-By: Babel 2.18.0\n"
+
+#: ../../source/models/builtin/image/dreamlite2-base.rst:5
+msgid "DreamLite2-base"
+msgstr "DreamLite2-base"
+
+#: ../../source/models/builtin/image/dreamlite2-base.rst:7
+msgid "**Model Name:** DreamLite2-base"
+msgstr "**Nombre del modelo:** DreamLite2-base"
+
+#: ../../source/models/builtin/image/dreamlite2-base.rst:8
+msgid "**Model Family:** dreamlite2"
+msgstr "**Familia del modelo:** dreamlite2"
+
+#: ../../source/models/builtin/image/dreamlite2-base.rst:9
+msgid "**Abilities:** text2image, image2image"
+msgstr "**Capacidades:** text2image, image2image"
+
+#: ../../source/models/builtin/image/dreamlite2-base.rst:10
+msgid "**Available ControlNet:** None"
+msgstr "**ControlNet disponible:** Ninguno"
+
+#: ../../source/models/builtin/image/dreamlite2-base.rst:13
+msgid "Specifications"
+msgstr "Especificaciones"
+
+#: ../../source/models/builtin/image/dreamlite2-base.rst:15
+msgid "**Model ID:** ByteDance/DreamLite2"
+msgstr "**ID del modelo:** ByteDance/DreamLite2"
+
+#: ../../source/models/builtin/image/dreamlite2-base.rst:17
+msgid "Execute the following command to launch the model::"
+msgstr "Ejecute el siguiente comando para iniciar el modelo::"
