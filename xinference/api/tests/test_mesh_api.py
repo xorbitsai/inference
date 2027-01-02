@@ -513,3 +513,28 @@ async def test_mesh_disconnect_cleans_up_at_both_phases(monkeypatch, during_gene
         model.abort_request.assert_not_awaited()
         assert closed.is_set()
         model.decrease_serve_count.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("model_uid", ["chat", "org/chat"])
+async def test_request_id_with_encoded_slash(monkeypatch, model_uid):
+    from urllib.parse import quote
+
+    supervisor = SimpleNamespace(
+        get_progress_snapshot=AsyncMock(return_value={"progress": 0.5}),
+        abort_request=AsyncMock(return_value={"msg": "DONE"}),
+    )
+    app, _ = _app(monkeypatch, None, supervisor=supervisor)
+    request_id = "job/7#part?%20"
+    encoded = quote(request_id, safe="")
+    async with _client(app) as client:
+        progress = await client.get(f"/v1/requests/{encoded}/progress")
+        assert progress.status_code == 200
+        assert supervisor.get_progress_snapshot.await_args.args[0] == request_id
+        if "/" in model_uid:
+            path = f"/v1/model-instances/requests/{encoded}/abort?model_uid=org%2Fchat"
+        else:
+            path = f"/v1/models/{model_uid}/requests/{encoded}/abort"
+        abort = await client.post(path, json={"block_duration": 0})
+        assert abort.status_code == 200
+        assert supervisor.abort_request.await_args.args[:2] == (model_uid, request_id)
