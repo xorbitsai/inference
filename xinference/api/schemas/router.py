@@ -144,6 +144,14 @@ class TokenizationConfig(BaseModel):
     queue_timeout_seconds: float = Field(default=5.0, ge=0)
     retry_after_seconds: int = Field(default=1, ge=0)
 
+    @validator("max_active", always=True)
+    def validate_max_active(cls, value: int, values: Dict[str, Any]) -> int:
+        # The Router runtime needs one admission slot per tokenization worker.
+        max_workers = values.get("max_workers")
+        if max_workers is not None and value < max_workers:
+            raise ValueError("max_active must be greater than or equal to max_workers")
+        return value
+
 
 class TokenRouterConfigBase(BaseModel):
     config_version: int = Field(default=1)

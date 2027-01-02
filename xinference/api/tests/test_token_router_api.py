@@ -1087,6 +1087,7 @@ async def test_v2_dynamic_router_crud_and_validation(tmp_path) -> None:
         lambda payload: payload["routing"]["rules"][0]["action"].update(
             backend_id="missing"
         ),
+        lambda payload: payload.update(tokenization={"max_workers": 4}),
     ],
 )
 async def test_v2_schema_rejects_invalid_dynamic_config(tmp_path, mutate) -> None:
