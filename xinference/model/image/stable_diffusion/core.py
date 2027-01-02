@@ -1672,6 +1672,12 @@ class DiffusionModel(SDAPIDiffusionModelMixin):
             else:
                 # /v1/images/edits sends an empty size to keep the input's size.
                 kwargs["width"], kwargs["height"] = image.size
+            if (kwargs["width"], kwargs["height"]) == image.size:
+                # An upload can have any size, but pipelines with a UNet need
+                # multiples of 8, and the others multiples of 16.
+                multiple = 8 if getattr(model, "unet", None) is not None else 16
+                if any(side % multiple for side in image.size):
+                    kwargs.setdefault("padding_image_to_multiple", multiple)
 
         # Match the VAE's input channels, e.g. an RGBA or grayscale PNG
         # upload must become RGB for a 3-channel VAE.
@@ -1687,6 +1693,8 @@ class DiffusionModel(SDAPIDiffusionModelMixin):
             kwargs["origin_size"] = (origin_x, origin_y)
             kwargs["is_padded"] = True
             image = self.pad_to_multiple(image, multiple=int(padding_image_to_multiple))
+            if mask_image.size != (origin_x, origin_y):
+                mask_image = mask_image.resize((origin_x, origin_y))
             mask_image = self.pad_to_multiple(
                 mask_image, multiple=int(padding_image_to_multiple)
             )
