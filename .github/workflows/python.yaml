@@ -1063,6 +1063,7 @@ jobs:
           USE_HUB_KERNELS: NO
         run: |
           pytest -vv --timeout=600 \
+            xinference/model/llm/transformers/tests/test_cache_compatibility.py \
             xinference/model/llm/transformers/tests/test_chunked_prefill.py \
             xinference/model/llm/transformers/tests/test_gemma3.py \
             xinference/model/llm/transformers/tests/test_prefill_sdpa.py \

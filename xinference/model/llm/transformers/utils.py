@@ -16,7 +16,7 @@
 import logging
 import os
 import time
-from typing import TYPE_CHECKING, Dict, List, Optional, Set, Tuple, Union
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set, Tuple, Union
 
 import torch
 from transformers.cache_utils import DynamicCache
@@ -338,6 +338,31 @@ def get_kv_cache_layer(kv, layer_idx: int):
         return _none_if_empty(key), _none_if_empty(value)
 
     return None, None
+
+
+def get_linear_attention_states(
+    kv, layer_idx: int
+) -> Dict[Tuple[str, int], torch.Tensor]:
+    """Return the conv and recurrent states of one KV cache layer.
+
+    Hybrid models such as Qwen3-Next have them in their linear attention layers.
+    """
+    layers = getattr(kv, "layers", None)
+    states = {}
+    for name in ("conv_states", "recurrent_states"):
+        tensors: Any = {}
+        if layers is None:
+            # The cache class of Qwen3-Next in Transformers 4: a tensor per layer.
+            tensors = dict(enumerate((getattr(kv, name, None) or [])[layer_idx:][:1]))
+        elif layer_idx < len(layers):
+            tensors = getattr(layers[layer_idx], name, None)
+            if not isinstance(tensors, dict):
+                # A layer had only one state before Transformers 5.14.
+                tensors = {0: tensors}
+        for state_idx, tensor in tensors.items():
+            if tensor is not None:
+                states[name, state_idx] = tensor
+    return states
 
 
 def set_kv_cache_layer(kv, layer_idx: int, key, value) -> None:
