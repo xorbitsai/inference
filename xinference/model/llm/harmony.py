@@ -19,6 +19,7 @@ from typing import (
     AsyncGenerator,
     Dict,
     List,
+    Literal,
     Optional,
     Tuple,
     Union,
@@ -52,20 +53,28 @@ _PARTIAL_TYPED_FINAL_RE = re.compile(
 )
 
 
+_Channel = Literal["analysis", "final"]
+_HarmonyEvent = Union[
+    Tuple[Literal["text"], str, List[int]],
+    Tuple[Literal["marker"], _Channel],
+]
+
+
 class HarmonyStreamParser:
-    _RAW_ANALYSIS_MARKER = "\x00analysis"
-    _RAW_FINAL_MARKER = "\x00assistantfinal"
-    _MARKERS = (
-        (
-            "<|start|>assistant<|channel|>analysis<|message|>",
-            _RAW_ANALYSIS_MARKER,
-        ),
-        ("<|start|>assistant<|channel|>final<|message|>", _RAW_FINAL_MARKER),
-        ("<|channel|>analysis<|message|>", _RAW_ANALYSIS_MARKER),
-        ("<|channel|>final<|message|>", _RAW_FINAL_MARKER),
-        ("<|end|>", ""),
-        ("<|return|>", ""),
-        ("<|endoftext|>", ""),
+    _COMPACT_ANALYSIS = "analysis"
+    _COMPACT_FINAL = "assistantfinal"
+    _COMPACT_START_HEADERS: Tuple[Tuple[str, _Channel], ...] = (
+        (_COMPACT_ANALYSIS, "analysis"),
+        (_COMPACT_FINAL, "final"),
+    )
+    _MARKERS: Tuple[Tuple[str, Optional[_Channel]], ...] = (
+        ("<|start|>assistant<|channel|>analysis<|message|>", "analysis"),
+        ("<|start|>assistant<|channel|>final<|message|>", "final"),
+        ("<|channel|>analysis<|message|>", "analysis"),
+        ("<|channel|>final<|message|>", "final"),
+        ("<|end|>", None),
+        ("<|return|>", None),
+        ("<|endoftext|>", None),
     )
 
     def __init__(self, structured_output: bool = False, track_positions: bool = False):
@@ -76,6 +85,8 @@ class HarmonyStreamParser:
         # ``analysis`` / ``assistantfinal`` transitions.
         self._final_channel_is_raw = False
         self._analysis_channel_is_raw = False
+        self._analysis_emitted_content = False
+        self._saw_framing = False
         # Buffer for accumulating text when looking for 'assistantfinal' marker
         self.buffer = ""
         # Raw vLLM control tokens can be split across streaming chunks.
@@ -110,34 +121,34 @@ class HarmonyStreamParser:
                     self.final_spans.append((position, position + 1))
         return {"channel": channel, "content": content}
 
-    def _normalize_markers(self, text: str) -> Tuple[str, List[int]]:
-        """Convert raw Harmony control tokens to the compact stream markers."""
+    def _normalize_markers(self, text: str) -> List[_HarmonyEvent]:
+        """Convert raw Harmony control tokens into explicit text and marker events."""
         self._marker_buffer += text
         self._input_offset += len(text)
-        normalized: List[str] = []
-        positions: List[int] = []
+        events: List[_HarmonyEvent] = []
         marker_texts = [marker for marker, _ in self._MARKERS]
         while self._marker_buffer:
-            matches = [
-                (self._marker_buffer.find(marker), marker, replacement)
-                for marker, replacement in self._MARKERS
+            matches: List[Tuple[int, str, Optional[_Channel]]] = [
+                (self._marker_buffer.find(marker), marker, channel)
+                for marker, channel in self._MARKERS
                 if self._marker_buffer.find(marker) >= 0
             ]
             typed = _TYPED_FINAL_RE.search(self._marker_buffer)
             if typed:
-                matches.append((typed.start(), typed.group(), self._RAW_FINAL_MARKER))
+                matches.append((typed.start(), typed.group(), "final"))
             if matches:
-                position, marker, replacement = min(
+                position, marker, channel = min(
                     matches, key=lambda item: (item[0], -len(item[1]))
                 )
-                normalized.append(self._marker_buffer[:position])
-                normalized.append(replacement)
-                if self._track_positions:
-                    positions.extend(
-                        range(self._marker_offset, self._marker_offset + position)
+                if position > 0:
+                    positions = (
+                        list(range(self._marker_offset, self._marker_offset + position))
+                        if self._track_positions
+                        else []
                     )
-                    # Synthetic sentinels are framing, never visible token text.
-                    positions.extend([-1] * len(replacement))
+                    events.append(("text", self._marker_buffer[:position], positions))
+                if channel is not None:
+                    events.append(("marker", channel))
                 self._marker_offset += position + len(marker)
                 self._marker_buffer = self._marker_buffer[position + len(marker) :]
                 continue
@@ -152,33 +163,53 @@ class HarmonyStreamParser:
                 safe_length = min(safe_length, partial.start())
             if safe_length == 0:
                 break
-            normalized.append(self._marker_buffer[:safe_length])
-            if self._track_positions:
-                positions.extend(
-                    range(self._marker_offset, self._marker_offset + safe_length)
-                )
+            positions = (
+                list(range(self._marker_offset, self._marker_offset + safe_length))
+                if self._track_positions
+                else []
+            )
+            events.append(("text", self._marker_buffer[:safe_length], positions))
             self._marker_offset += safe_length
             self._marker_buffer = self._marker_buffer[safe_length:]
-        return "".join(normalized), positions
+        return events
+
+    def _clear_buffer(self) -> None:
+        self.buffer = ""
+        self._buffer_positions = []
 
     def _consume_structured_analysis(self) -> List[Dict[str, str]]:
         """Resolve a possible bare analysis prefix in constrained output."""
         stripped = self.buffer.lstrip()
         if not stripped:
             return []
-        if stripped[0] in "[{":
+        if not self._analysis_emitted_content and stripped[0] in "[{":
             positions = self._buffer_positions[len(self.buffer) - len(stripped) :]
             self.current_channel = "final"
-            self.buffer = ""
-            self._buffer_positions = []
+            self._analysis_emitted_content = False
+            self._clear_buffer()
             return [self._segment("final", stripped, positions)]
         content = self.buffer
-        self.buffer = ""
-        self._buffer_positions = []
+        self._analysis_emitted_content = True
+        self._clear_buffer()
         return [{"channel": "analysis", "content": content}]
 
-    def _feed_normalized(self, text: str, positions: List[int]) -> List[Dict[str, str]]:
-        """Parse text after raw Harmony markers have been normalized."""
+    def _handle_marker(self, channel: _Channel) -> List[Dict[str, str]]:
+        """Apply an unambiguous raw Harmony channel header."""
+        segments: List[Dict[str, str]] = []
+        if self.current_channel == "analysis" and self.buffer:
+            segments.append({"channel": "analysis", "content": self.buffer})
+        elif self.current_channel is None and self.structured_output and self.buffer:
+            segments.append(self._segment("final", self.buffer, self._buffer_positions))
+        self._clear_buffer()
+        self.current_channel = channel
+        self._analysis_channel_is_raw = channel == "analysis"
+        self._final_channel_is_raw = channel == "final"
+        self._analysis_emitted_content = False
+        self._saw_framing = True
+        return segments
+
+    def _handle_text(self, text: str, positions: List[int]) -> List[Dict[str, str]]:
+        """Parse literal text after raw Harmony markers have been separated out."""
         if not text:
             return []
         segments: List[Dict[str, str]] = []
@@ -186,114 +217,97 @@ class HarmonyStreamParser:
         if self.current_channel == "analysis":
             self.buffer += text
             self._buffer_positions.extend(positions)
-            final_markers = (
-                (self._RAW_FINAL_MARKER,)
-                if self._analysis_channel_is_raw
-                else (self._RAW_FINAL_MARKER, "assistantfinal")
-            )
-            matches = [
-                (self.buffer.find(marker), marker)
-                for marker in final_markers
-                if self.buffer.find(marker) >= 0
-            ]
-            if matches:
-                position, marker = min(matches, key=lambda item: item[0])
-                before = self.buffer[:position]
-                after = self.buffer[position + len(marker) :]
-                after_positions = self._buffer_positions[position + len(marker) :]
+            if self._analysis_channel_is_raw:
+                segments.append({"channel": "analysis", "content": self.buffer})
+                self._clear_buffer()
+                return segments
+            if self.structured_output and not self._analysis_emitted_content:
+                stripped = self.buffer.lstrip()
+                if stripped and stripped[0] in "[{":
+                    return self._consume_structured_analysis()
+            final_pos = self.buffer.find(self._COMPACT_FINAL)
+            if final_pos >= 0:
+                before = self.buffer[:final_pos]
+                after = self.buffer[final_pos + len(self._COMPACT_FINAL) :]
+                after_positions = self._buffer_positions[
+                    final_pos + len(self._COMPACT_FINAL) :
+                ]
                 if before:
                     segments.append({"channel": "analysis", "content": before})
                 self.current_channel = "final"
-                self._final_channel_is_raw = marker == self._RAW_FINAL_MARKER
+                self._final_channel_is_raw = False
                 self._analysis_channel_is_raw = False
-                self.buffer = ""
-                self._buffer_positions = []
+                self._analysis_emitted_content = False
+                self._clear_buffer()
                 if after:
-                    segments.extend(self._feed_normalized(after, after_positions))
+                    segments.extend(self._handle_text(after, after_positions))
                 return segments
-            if self.structured_output and not self._analysis_channel_is_raw:
-                return self._consume_structured_analysis()
-            if not self._analysis_channel_is_raw and self.buffer.endswith(
-                tuple("assistantfinal"[:i] for i in range(1, 14))
+            if any(
+                self.buffer.endswith(self._COMPACT_FINAL[:i])
+                for i in range(1, len(self._COMPACT_FINAL))
             ):
                 return segments
+            if self.structured_output:
+                return self._consume_structured_analysis()
             if self.buffer:
+                if self.buffer.strip():
+                    self._analysis_emitted_content = True
                 segments.append({"channel": "analysis", "content": self.buffer})
-                self.buffer = ""
-                self._buffer_positions = []
+                self._clear_buffer()
             return segments
 
         if self.current_channel == "final":
             # Raw channel markers are unambiguous. A literal word such as
             # ``analysis`` can be a valid final answer and must stay content.
-            if self._RAW_ANALYSIS_MARKER in text:
-                position = text.index(self._RAW_ANALYSIS_MARKER)
-                before = text[:position]
-                after = text[position + len(self._RAW_ANALYSIS_MARKER) :]
-                if before:
-                    segments.append(
-                        self._segment("final", before, positions[:position])
-                    )
-                self.current_channel = None
-                self._final_channel_is_raw = False
-                self.buffer = ""
-                self._buffer_positions = []
-                segments.extend(
-                    self._feed_normalized(
-                        self._RAW_ANALYSIS_MARKER + after, positions[position:]
-                    )
-                )
-                return segments
             if (
                 not self.structured_output
                 and not self._final_channel_is_raw
-                and text.startswith("analysis")
+                and text.startswith(self._COMPACT_ANALYSIS)
             ):
                 self.current_channel = None
-                self.buffer = ""
-                return self._feed_normalized(text, positions)
-            # Remove synthetic framing without losing the raw character map.
-            while self._RAW_FINAL_MARKER in text:
-                position = text.index(self._RAW_FINAL_MARKER)
-                width = len(self._RAW_FINAL_MARKER)
-                text = text[:position] + text[position + width :]
-                positions = positions[:position] + positions[position + width :]
-            if text:
-                segments.append(self._segment("final", text, positions))
-            return segments
+                self._clear_buffer()
+                return self._handle_text(text, positions)
+            return [self._segment("final", text, positions)]
 
-        if text.startswith(self._RAW_ANALYSIS_MARKER):
-            self.current_channel = "analysis"
-            self._analysis_channel_is_raw = True
-            width = len(self._RAW_ANALYSIS_MARKER)
-            return self._feed_normalized(text[width:], positions[width:])
-        if text.startswith(self._RAW_FINAL_MARKER):
-            self.current_channel = "final"
-            self._final_channel_is_raw = True
-            width = len(self._RAW_FINAL_MARKER)
-            return self._feed_normalized(text[width:], positions[width:])
-        if text.startswith("analysis"):
-            self.current_channel = "analysis"
-            self._analysis_channel_is_raw = False
-            rest = text[len("analysis") :]
-            if rest:
-                return self._feed_normalized(rest, positions[len("analysis") :])
+        self.buffer += text
+        self._buffer_positions.extend(positions)
+        for header, channel in self._COMPACT_START_HEADERS:
+            if self.buffer.startswith(header):
+                rest = self.buffer[len(header) :]
+                rest_positions = self._buffer_positions[len(header) :]
+                self.current_channel = channel
+                self._analysis_channel_is_raw = False
+                self._final_channel_is_raw = False
+                self._analysis_emitted_content = False
+                self._saw_framing = True
+                self._clear_buffer()
+                if rest:
+                    return self._handle_text(rest, rest_positions)
+                return segments
+        if any(
+            header.startswith(self.buffer) for header, _ in self._COMPACT_START_HEADERS
+        ):
             return segments
-        if text.startswith("assistantfinal"):
+        if self.structured_output:
+            content = self.buffer
+            content_positions = self._buffer_positions
             self.current_channel = "final"
             self._final_channel_is_raw = False
-            return self._feed_normalized(
-                text[len("assistantfinal") :], positions[len("assistantfinal") :]
-            )
-        if self.structured_output:
-            self.current_channel = "final"
-            segments.append(self._segment("final", text, positions))
+            self._clear_buffer()
+            segments.append(self._segment("final", content, content_positions))
+            return segments
+        self._clear_buffer()
         return segments
 
     def feed(self, text: str) -> List[Dict[str, str]]:
         """Feed one stream chunk and return parsed channel segments."""
-        normalized, positions = self._normalize_markers(text)
-        return self._feed_normalized(normalized, positions)
+        segments: List[Dict[str, str]] = []
+        for event in self._normalize_markers(text):
+            if event[0] == "marker":
+                segments.extend(self._handle_marker(event[1]))
+            else:
+                segments.extend(self._handle_text(event[1], event[2]))
+        return segments
 
     def flush(self) -> List[Dict[str, str]]:
         """Flush text held while checking for a marker split across chunks."""
@@ -308,15 +322,28 @@ class HarmonyStreamParser:
         self._marker_buffer = ""
         if pending_marker:
             if self.current_channel is None:
+                if self.structured_output and self.buffer:
+                    segments.append(
+                        self._segment("final", self.buffer, self._buffer_positions)
+                    )
+                self._clear_buffer()
                 self.current_channel = "final"
                 segments.append(self._segment("final", pending_marker, positions))
             else:
-                segments.extend(self._feed_normalized(pending_marker, positions))
+                segments.extend(self._handle_text(pending_marker, positions))
         if self.buffer:
-            channel = self.current_channel or "final"
-            segments.append(self._segment(channel, self.buffer, self._buffer_positions))
-            self.buffer = ""
-            self._buffer_positions = []
+            if self.current_channel is not None:
+                segments.append(
+                    self._segment(
+                        self.current_channel, self.buffer, self._buffer_positions
+                    )
+                )
+            elif self.structured_output:
+                self.current_channel = "final"
+                segments.append(
+                    self._segment("final", self.buffer, self._buffer_positions)
+                )
+            self._clear_buffer()
         return segments
 
 
@@ -407,7 +434,6 @@ async def async_stream_harmony_chat_completion(
             original_content = msg.get("content") or ""
             original_reasoning = msg.get("reasoning_content") or ""
             logprobs.add(original_content, message_choice.get("logprobs"))
-            logprobs.add(original_reasoning, None)
 
             # Reset fields before parsing
             msg["content"] = ""
@@ -416,7 +442,6 @@ async def async_stream_harmony_chat_completion(
 
             # Feed original content and flush a literal partial marker at EOF.
             segments = parser.feed(original_content)
-            segments.extend(parser.feed(original_reasoning))
             segments.extend(parser.flush())
             for seg in segments:
                 ch, c = seg["channel"], seg["content"]
@@ -426,6 +451,23 @@ async def async_stream_harmony_chat_completion(
                     msg["reasoning_content"] += c
                 elif ch == "tool":
                     msg["tool_calls"].append(c)
+
+            # Parse pre-populated reasoning separately so it never leaks into final content.
+            if original_reasoning:
+                reasoning_parser = HarmonyStreamParser(
+                    structured_output=False, track_positions=False
+                )
+                reasoning_segments = reasoning_parser.feed(original_reasoning)
+                reasoning_segments.extend(reasoning_parser.flush())
+                if reasoning_parser._saw_framing:
+                    for seg in reasoning_segments:
+                        ch, c = seg["channel"], seg["content"]
+                        if ch == "analysis":
+                            msg["reasoning_content"] += c
+                        elif ch == "tool":
+                            msg["tool_calls"].append(c)
+                else:
+                    msg["reasoning_content"] += original_reasoning
 
             # Clean up reasoning_content: set to None if no reasoning content was parsed
             if not msg["reasoning_content"] and not original_reasoning:

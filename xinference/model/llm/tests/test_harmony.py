@@ -1051,3 +1051,430 @@ async def test_async_stream_chunks():
     assert content_accum == expected_content
     assert reasoning_accum == expected_reasoning
     assert chunk_with_content_count > 0, "Should have chunks with content"
+
+
+def _parse_in_chunks(text, chunk_size=None, structured_output=False):
+    parser = HarmonyStreamParser(structured_output=structured_output)
+    segments = []
+    if chunk_size is None:
+        segments.extend(parser.feed(text))
+    else:
+        for start in range(0, len(text), chunk_size):
+            segments.extend(parser.feed(text[start : start + chunk_size]))
+    segments.extend(parser.flush())
+    return (
+        "".join(s["content"] for s in segments if s["channel"] == "analysis"),
+        "".join(s["content"] for s in segments if s["channel"] == "final"),
+    )
+
+
+@pytest.mark.parametrize("chunk_size", [1, 3, 7, 1000])
+@pytest.mark.parametrize(
+    "text, expected_analysis, expected_final",
+    [
+        (
+            "<|channel|>analysis<|message|>step1"
+            "<|channel|>analysis<|message|>step2"
+            "<|channel|>final<|message|>ok<|return|>",
+            "step1step2",
+            "ok",
+        ),
+        (
+            "<|channel|>analysis<|message|>s1<|end|>"
+            "<|start|>assistant<|channel|>analysis<|message|>s2<|end|>"
+            "<|start|>assistant<|channel|>final<|message|>ok<|return|>",
+            "s1s2",
+            "ok",
+        ),
+        (
+            "analysisplanassistant"
+            "<|channel|>analysis<|message|>assistantfinal kept"
+            "<|channel|>final<|message|>ok<|return|>",
+            "planassistantassistantfinal kept",
+            "ok",
+        ),
+    ],
+)
+def test_repeated_raw_analysis_does_not_leak_sentinel(
+    text, expected_analysis, expected_final, chunk_size
+):
+    assert _parse_in_chunks(text, chunk_size) == (expected_analysis, expected_final)
+
+
+@pytest.mark.parametrize("chunk_size", [1, 5, 1000])
+@pytest.mark.parametrize(
+    "text, expected_analysis, expected_final",
+    [
+        (
+            "<|channel|>final<|message|>before\x00analysisafter<|return|>",
+            "",
+            "before\x00analysisafter",
+        ),
+        (
+            "<|channel|>analysis<|message|>before\x00assistantfinalafter"
+            "<|channel|>final<|message|>ok<|return|>",
+            "before\x00assistantfinalafter",
+            "ok",
+        ),
+        (
+            "<|channel|>analysis<|message|>before\x00analysisafter"
+            "<|channel|>final<|message|>ok<|return|>",
+            "before\x00analysisafter",
+            "ok",
+        ),
+    ],
+)
+def test_literal_nul_marker_strings_stay_content(
+    text, expected_analysis, expected_final, chunk_size
+):
+    assert _parse_in_chunks(text, chunk_size) == (expected_analysis, expected_final)
+
+
+@pytest.mark.parametrize(
+    "text, expected_analysis, expected_final",
+    [
+        ("analysisplanassistantfinalanswer", "plan", "answer"),
+        ("assistantfinalanswer", "", "answer"),
+        ("analysisthinking assistantfinaldone", "thinking ", "done"),
+    ],
+)
+def test_compact_headers_split_across_chunks(text, expected_analysis, expected_final):
+    expected = (expected_analysis, expected_final)
+    for size in (1, 2, 3, 5, 9, len(text)):
+        assert _parse_in_chunks(text, size) == expected, f"chunk_size={size}"
+    for cut in range(1, len(text)):
+        parser = HarmonyStreamParser()
+        segments = parser.feed(text[:cut]) + parser.feed(text[cut:]) + parser.flush()
+        actual = (
+            "".join(s["content"] for s in segments if s["channel"] == "analysis"),
+            "".join(s["content"] for s in segments if s["channel"] == "final"),
+        )
+        assert actual == expected, f"cut={cut}"
+
+
+def test_compact_inline_analysis_stays_final_unless_chunk_starts_new_message():
+    text = "assistantfinalhi analysisplan"
+    for size in (1, 2, 3, 5, 9, len(text)):
+        assert _parse_in_chunks(text, size) == ("", "hi analysisplan")
+    parser = HarmonyStreamParser()
+    segments = (
+        parser.feed("assistantfinalhi ") + parser.feed("analysisplan") + parser.flush()
+    )
+    assert (
+        "".join(s["content"] for s in segments if s["channel"] == "analysis"),
+        "".join(s["content"] for s in segments if s["channel"] == "final"),
+    ) == ("plan", "hi ")
+
+
+@pytest.mark.parametrize(
+    "text, expected_analysis, expected_final",
+    [
+        ('analysis\n{"a": 1}', "", '{"a": 1}'),
+        ('analysisplanassistantfinal{"a": 1}', "plan", '{"a": 1}'),
+        ('analysisassistantfinal{"a": 1}', "", '{"a": 1}'),
+        ('{"a": "analysis"}', "", '{"a": "analysis"}'),
+        ("alpha", "", "alpha"),
+        ("ana", "", "ana"),
+    ],
+)
+def test_structured_compact_headers_split_across_chunks(
+    text, expected_analysis, expected_final
+):
+    expected = (expected_analysis, expected_final)
+    for size in (1, 2, 3, 5, 9, len(text)):
+        assert (
+            _parse_in_chunks(text, size, structured_output=True) == expected
+        ), f"chunk_size={size}"
+    for cut in range(1, len(text)):
+        parser = HarmonyStreamParser(structured_output=True)
+        segments = parser.feed(text[:cut]) + parser.feed(text[cut:]) + parser.flush()
+        actual = (
+            "".join(s["content"] for s in segments if s["channel"] == "analysis"),
+            "".join(s["content"] for s in segments if s["channel"] == "final"),
+        )
+        assert actual == expected, f"cut={cut}"
+
+
+@pytest.mark.parametrize("chunk_size", [1, 3, 100])
+@pytest.mark.parametrize(
+    "structured_output, expected_final",
+    [(False, "ok"), (True, "anaok")],
+)
+def test_compact_buffered_prefix_before_raw_marker(
+    chunk_size, structured_output, expected_final
+):
+    text = "ana<|channel|>final<|message|>ok<|return|>"
+    assert _parse_in_chunks(text, chunk_size, structured_output=structured_output) == (
+        "",
+        expected_final,
+    )
+
+
+async def test_compact_stream_split_headers_keep_final_logprobs():
+    tokens = ["ana", "lysis", "plan", "ass", "istant", "final", "ok"]
+    logprobs = _logprobs(tokens)
+
+    async def chunks():
+        for token, entry in zip(tokens, logprobs["content"]):
+            yield {
+                "id": "compact-split",
+                "object": "chat.completion.chunk",
+                "created": 0,
+                "model": "gpt-oss",
+                "choices": [
+                    {
+                        "index": 0,
+                        "delta": {"content": token},
+                        "logprobs": {"content": [entry]},
+                        "finish_reason": None,
+                    }
+                ],
+            }
+        yield {
+            "id": "compact-split",
+            "object": "chat.completion.chunk",
+            "created": 0,
+            "model": "gpt-oss",
+            "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+        }
+
+    content = ""
+    reasoning = ""
+    entries = []
+    async for chunk in async_stream_harmony_chat_completion(chunks()):
+        choice = chunk["choices"][0]
+        content += choice["delta"].get("content") or ""
+        reasoning += choice["delta"].get("reasoning_content") or ""
+        entries.extend((choice.get("logprobs") or {}).get("content", []))
+
+    assert reasoning == "plan"
+    assert content == "ok"
+    assert entries == logprobs["content"][-1:]
+
+
+async def test_unframed_compact_prefix_at_eof_stays_empty_without_structured_output():
+    async def chunks():
+        yield {
+            "id": "prefix-eof",
+            "object": "chat.completion.chunk",
+            "created": 0,
+            "model": "gpt-oss",
+            "choices": [
+                {
+                    "index": 0,
+                    "delta": {"content": "ana"},
+                    "finish_reason": "stop",
+                }
+            ],
+        }
+
+    results = [chunk async for chunk in async_stream_harmony_chat_completion(chunks())]
+    assert "".join(c["choices"][0]["delta"].get("content") or "" for c in results) == ""
+    assert (
+        "".join(
+            c["choices"][0]["delta"].get("reasoning_content") or "" for c in results
+        )
+        == ""
+    )
+
+
+@pytest.mark.parametrize("expose_reasoning", [True, False])
+@pytest.mark.parametrize("structured_output", [False, True])
+async def test_non_streaming_preserves_existing_reasoning_content(
+    expose_reasoning, structured_output
+):
+    answer = '{"a": 1}' if structured_output else "answer"
+    raw_content = f"<|channel|>final<|message|>{answer}<|return|>"
+    logprobs = _logprobs(["<|channel|>final<|message|>", answer, "<|return|>"])
+    completion = {
+        "id": "existing-reasoning",
+        "object": "chat.completion",
+        "created": 0,
+        "model": "gpt-oss",
+        "choices": [
+            {
+                "index": 0,
+                "message": {
+                    "role": "assistant",
+                    "content": raw_content,
+                    "reasoning_content": "thought",
+                },
+                "logprobs": logprobs,
+                "finish_reason": "stop",
+            }
+        ],
+        "usage": {},
+    }
+
+    results = [
+        item
+        async for item in async_stream_harmony_chat_completion(
+            completion,
+            expose_reasoning=expose_reasoning,
+            structured_output=structured_output,
+        )
+    ]
+    choice = results[0]["choices"][0]
+    message = choice["message"]
+    assert message["content"] == answer
+    if expose_reasoning:
+        assert message["reasoning_content"] == "thought"
+    else:
+        assert "reasoning_content" not in message
+    assert choice["logprobs"]["content"] == [logprobs["content"][1]]
+
+
+async def test_non_streaming_combines_parsed_and_existing_reasoning():
+    completion = {
+        "id": "combined-reasoning",
+        "object": "chat.completion",
+        "created": 0,
+        "model": "gpt-oss",
+        "choices": [
+            {
+                "index": 0,
+                "message": {
+                    "role": "assistant",
+                    "content": (
+                        "<|channel|>analysis<|message|>a<|end|>"
+                        "<|start|>assistant<|channel|>analysis<|message|>b<|end|>"
+                        "<|start|>assistant<|channel|>final<|message|>ok<|return|>"
+                    ),
+                    "reasoning_content": "c",
+                },
+                "finish_reason": "stop",
+            }
+        ],
+        "usage": {},
+    }
+    results = [item async for item in async_stream_harmony_chat_completion(completion)]
+    message = results[0]["choices"][0]["message"]
+    assert message["content"] == "ok"
+    assert message["reasoning_content"] == "abc"
+
+
+@pytest.mark.parametrize(
+    "prefix, body",
+    [
+        ("analysis", '{"x":"assistantfinal"}'),
+        ("analysis\n  ", '[{"x":"assistantfinal"}]'),
+    ],
+)
+def test_structured_json_with_split_assistantfinal_in_string(prefix, body):
+    text = prefix + body
+    expected = ("", body)
+    assert _parse_in_chunks(text, None, structured_output=True) == expected
+    for size in (1, 2, 3, 5, 9, len(text)):
+        assert (
+            _parse_in_chunks(text, size, structured_output=True) == expected
+        ), f"chunk_size={size}"
+    for cut in range(1, len(text)):
+        parser = HarmonyStreamParser(structured_output=True)
+        segments = parser.feed(text[:cut]) + parser.feed(text[cut:]) + parser.flush()
+        actual = (
+            "".join(s["content"] for s in segments if s["channel"] == "analysis"),
+            "".join(s["content"] for s in segments if s["channel"] == "final"),
+        )
+        assert actual == expected, f"cut={cut}"
+
+
+@pytest.mark.parametrize("reasoning", ["check x <", "check x <|"])
+async def test_non_streaming_preserves_unframed_reasoning_with_trailing_angle(
+    reasoning,
+):
+    completion = {
+        "id": "trailing-angle-reasoning",
+        "object": "chat.completion",
+        "created": 0,
+        "model": "gpt-oss",
+        "choices": [
+            {
+                "index": 0,
+                "message": {
+                    "role": "assistant",
+                    "content": "assistantfinalok",
+                    "reasoning_content": reasoning,
+                },
+                "finish_reason": "stop",
+            }
+        ],
+        "usage": {},
+    }
+    results = [item async for item in async_stream_harmony_chat_completion(completion)]
+    message = results[0]["choices"][0]["message"]
+    assert message["content"] == "ok"
+    assert message["reasoning_content"] == reasoning
+
+
+async def test_non_streaming_ignores_framed_final_only_reasoning():
+    completion = {
+        "id": "framed-final-reasoning",
+        "object": "chat.completion",
+        "created": 0,
+        "model": "gpt-oss",
+        "choices": [
+            {
+                "index": 0,
+                "message": {
+                    "role": "assistant",
+                    "content": "assistantfinalok",
+                    "reasoning_content": "<|channel|>final<|message|>oops<|return|>",
+                },
+                "finish_reason": "stop",
+            }
+        ],
+        "usage": {},
+    }
+    results = [item async for item in async_stream_harmony_chat_completion(completion)]
+    message = results[0]["choices"][0]["message"]
+    assert message["content"] == "ok"
+    assert message["reasoning_content"] == ""
+
+
+@pytest.mark.parametrize(
+    "first, rest, expected_analysis, expected_final",
+    [
+        (
+            "analysisCheck the list ",
+            '[1,2] first.assistantfinal{"ok":true}',
+            "Check the list [1,2] first.",
+            '{"ok":true}',
+        ),
+        (
+            "analysisCheck the map ",
+            '{"a":1} first.assistantfinal{"ok":true}',
+            'Check the map {"a":1} first.',
+            '{"ok":true}',
+        ),
+    ],
+)
+def test_structured_analysis_prose_then_bracket_keeps_final_json(
+    first, rest, expected_analysis, expected_final
+):
+    expected = (expected_analysis, expected_final)
+    text = first + rest
+
+    # Single chunk.
+    assert _parse_in_chunks(text, None, structured_output=True) == expected
+
+    # Split right before '[' or '{'.
+    parser = HarmonyStreamParser(structured_output=True)
+    segments = parser.feed(first) + parser.feed(rest) + parser.flush()
+    assert (
+        "".join(s["content"] for s in segments if s["channel"] == "analysis"),
+        "".join(s["content"] for s in segments if s["channel"] == "final"),
+    ) == expected
+
+    # Split at every boundary within `rest`, including inside `assistantfinal`.
+    for cut in range(1, len(rest)):
+        parser = HarmonyStreamParser(structured_output=True)
+        segments = (
+            parser.feed(first)
+            + parser.feed(rest[:cut])
+            + parser.feed(rest[cut:])
+            + parser.flush()
+        )
+        assert (
+            "".join(s["content"] for s in segments if s["channel"] == "analysis"),
+            "".join(s["content"] for s in segments if s["channel"] == "final"),
+        ) == expected, f"cut={cut}"
