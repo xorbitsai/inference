@@ -255,6 +255,14 @@ async def test_chat_scopes_metadata_and_continues_when_hints_are_unavailable(
     response = await api.create_chat_completion(request)
     assert response.status_code == 200
     assert response.body == b"{}"
+    update = supervisor.update_cache_session.await_args.args[1]
+    diagnostics = chat_handler.inference_diagnostics
+    if diagnostics.ENABLED:
+        assert update["diagnostic_id"] == diagnostics.chat_inference_id(
+            model.chat.call_args.kwargs["request_id"]
+        )
+    else:
+        assert "diagnostic_id" not in update
     config = model.chat.call_args.args[1]
     raw = model.chat.call_args.kwargs["raw_params"]
     assert "cache_session" not in config and "cache_session" not in raw
@@ -270,5 +278,6 @@ async def test_chat_scopes_metadata_and_continues_when_hints_are_unavailable(
         assert isinstance(config[CACHE_SESSION_ARG], CacheSessionTag)
         assert config[CACHE_SESSION_ARG].id != "agent"
         assert config[CACHE_SESSION_ARG] == raw[CACHE_SESSION_ARG]
+        assert "diagnostic_id" not in config[CACHE_SESSION_ARG].to_dict()
     else:
         assert CACHE_SESSION_ARG not in config and CACHE_SESSION_ARG not in raw

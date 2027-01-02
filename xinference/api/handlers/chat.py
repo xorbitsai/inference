@@ -621,9 +621,14 @@ async def _create_chat_completion(
     )
     if cache_session is not None:
         tag = _cache_session_tag(request, cache_session)
+        update = tag.to_dict()
+        if inference_diagnostics.ENABLED:
+            update["diagnostic_id"] = inference_diagnostics.chat_inference_id(
+                request_id
+            )
         try:
             await asyncio.wait_for(
-                supervisor_ref.update_cache_session(model_uid, tag.to_dict()),
+                supervisor_ref.update_cache_session(model_uid, update),
                 timeout=1,
             )
         except Exception:

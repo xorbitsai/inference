@@ -14,7 +14,12 @@ import torch
 import xoscar as xo
 from async_timeout import timeout
 
-from ...cache_lifecycle import SessionPrefixPolicy
+from ...... import inference_diagnostics
+from ...cache_lifecycle import (
+    CACHE_SESSION_TTL,
+    MAX_SESSION_PREFIX_KEYS,
+    SessionPrefixPolicy,
+)
 from ...contract import KVCacheContract, fingerprint_metadata
 from ..bytes.pools import PoolPageStore
 from ..config import normalize_cache_backend
@@ -22,6 +27,84 @@ from .backend import SnapshotBackend, create_snapshot_backend, read_page_snapsho
 
 if TYPE_CHECKING:
     from .pool_storage import LMCachePoolPageStore
+
+
+class _WarmupStats:
+    """Actor-lifetime counters. Keep only publication identities, never pages."""
+
+    def __init__(self):
+        self.actor_id = uuid.uuid4().hex
+        self.sequence = 0
+        self.pending: OrderedDict[int, tuple[object, float, int]] = OrderedDict()
+        self.totals = dict(
+            attempts=0,
+            skipped=0,
+            errors=0,
+            requested_pages=0,
+            read_pages=0,
+            read_bytes=0,
+            read_us=0,
+            reread_pages=0,
+        )
+
+    def emit(self):
+        self.sequence += 1
+        inference_diagnostics.record(
+            "cache_warmup",
+            actor_id=self.actor_id,
+            sequence=self.sequence,
+            **self.totals,
+        )
+
+    def skip(self):
+        self.totals["skipped"] += 1
+        self.emit()
+
+    def completed(self, store, keys, publications, pages, started, page_bytes):
+        now = time.monotonic()
+        self.totals["attempts"] += 1
+        self.totals["requested_pages"] += len(keys)
+        self.totals["read_us"] += round((now - started) * 1_000_000)
+        if pages is None:
+            self.totals["errors"] += 1
+        else:
+            for key, publication, page in zip(keys, publications, pages):
+                if page is None:
+                    continue
+                self.totals["read_pages"] += 1
+                self.totals["read_bytes"] += page_bytes
+                if (
+                    publication is not None
+                    and store.page_publication(key) is publication
+                ):
+                    self.pending[key] = (
+                        publication,
+                        now + CACHE_SESSION_TTL,
+                        self.sequence + 1,
+                    )
+                    self.pending.move_to_end(key)
+                    if len(self.pending) > MAX_SESSION_PREFIX_KEYS:
+                        self.pending.popitem(last=False)
+        self.emit()
+
+    def observe_read(self, store, keys, pages, sequence, *, prefix_only=False):
+        now = time.monotonic()
+        count = 0
+        for key, page in zip(keys, pages):
+            if page is None:
+                if prefix_only:
+                    break
+                continue
+            marker = self.pending.get(key)
+            # Exclude reads already in flight when the warmup finished.
+            if marker is None or marker[2] > sequence:
+                continue
+            del self.pending[key]
+            if now < marker[1] and store.page_publication(key) is marker[0]:
+                count += 1
+        if count:
+            self.totals["reread_pages"] += count
+            self.emit()
 
 
 class XavierCacheActor(xo.StatelessActor):
@@ -68,6 +151,11 @@ class XavierCacheActor(xo.StatelessActor):
         self._closed_owners: set = set()
         self._sessions = SessionPrefixPolicy()
         self._session_warmup = None
+        self._warmup_stats = (
+            _WarmupStats()
+            if self._backend_name == "lmcache" and inference_diagnostics.ENABLED
+            else None
+        )
         self._warmup_changed = asyncio.Event()
         self._warmup_due: dict[str, float] = {}
         self._pools: Optional[Union[PoolPageStore, "LMCachePoolPageStore"]] = None
@@ -153,6 +241,7 @@ class XavierCacheActor(xo.StatelessActor):
         if not isinstance(store, LMCacheSnapshotBackend):
             return
         timed = session_ids is not None
+        stats = self._warmup_stats
         if session_ids is None:
             # Preserve the all-waiters refresh only among untimed sessions.
             session_ids = (
@@ -160,24 +249,39 @@ class XavierCacheActor(xo.StatelessActor):
                 - self._sessions.registry.wait_windows.keys()
             )
         elif not store.can_warm_prefix():
+            if stats:
+                stats.skip()
             return
         # Refresh a bounded set through real reads: an LMCache directory hit
         # alone does not establish residency after independent disk eviction.
         keys = self._waiting_storage_keys(session_ids)
         if not keys:
+            if stats:
+                stats.skip()
             return
         limit = min(store.capacity, (16 << 20) // (self._page_elements * 2))
         if not limit and timed:
+            if stats:
+                stats.skip()
             logging.getLogger(__name__).debug(
                 "Skipping timed LMCache warmup for a %d-byte page over 16 MiB",
                 self._page_elements * 2,
             )
             return
+        keys = list(reversed(keys))[: max(1, limit)]
+        if stats:
+            publications = [store.page_publication(key) for key in keys]
+            started = time.monotonic()
+        pages = None
         try:
-            await read_page_snapshots(store, list(reversed(keys))[: max(1, limit)])
+            pages = await read_page_snapshots(store, keys)
         except Exception:
             logging.getLogger(__name__).debug(
                 "Agent cache warmup missed", exc_info=True
+            )
+        if stats:
+            stats.completed(
+                store, keys, publications, pages, started, self._page_elements * 2
             )
 
     def configure(self, contract: dict, storage_format: dict) -> str:
@@ -459,6 +563,9 @@ class XavierCacheActor(xo.StatelessActor):
         if not storage_keys:
             return []
         pages = list(store.read("page", storage_keys).view(torch.uint8).unbind())
+        stats = self._warmup_stats
+        if stats and stats.pending:
+            stats.observe_read(store, storage_keys, pages, stats.sequence)
         self._counts["read_pages"] += len(pages)
         return pages
 
@@ -557,9 +664,17 @@ class XavierCacheActor(xo.StatelessActor):
         # read() owns each response, so eviction cannot invalidate an in-flight RPC.
         return pages
 
-    async def _get_backend_pages(self, storage_keys):
+    async def _get_backend_pages(
+        self, storage_keys, *, verify=False, prefix_only=False
+    ):
+        stats = self._warmup_stats
+        sequence = stats.sequence if stats else 0
         pages = await read_page_snapshots(self._store, storage_keys)
         pages = [page.view(torch.uint8) if page is not None else None for page in pages]
+        if stats and stats.pending and not verify:
+            stats.observe_read(
+                self._store, storage_keys, pages, sequence, prefix_only=prefix_only
+            )
         self._counts["read_pages"] += sum(page is not None for page in pages)
         self._counts["missed_pages"] += sum(page is None for page in pages)
         self._counts["evicted_pages"] += len(self._store.take_evicted())

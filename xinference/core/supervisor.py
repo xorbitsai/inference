@@ -13087,8 +13087,16 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             )
             if model_uid in mapping
         ]
+        # Only one registry emits the resume observation for this chat.
+        secondary = session
+        if len(targets) > 1 and "diagnostic_id" in session:
+            secondary = session.copy()
+            secondary.pop("diagnostic_id")
         results = await asyncio.gather(
-            *(target.update_cache_session(session) for target in targets)
+            *(
+                target.update_cache_session(session if i == 0 else secondary)
+                for i, target in enumerate(targets)
+            )
         )
         return any(results)
 

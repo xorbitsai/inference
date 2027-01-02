@@ -152,6 +152,91 @@ def test_session_bindings_are_bounded_and_ignore_reordered_hints():
 
 
 @pytest.mark.asyncio
+async def test_warmup_counts_only_demand_reads_of_same_publication(monkeypatch):
+    backend, stores = mock_lmcache_backend(monkeypatch, cpu_bytes=16384)
+    rows = []
+    monkeypatch.setattr(storage.inference_diagnostics, "ENABLED", True)
+    monkeypatch.setattr(
+        storage.inference_diagnostics,
+        "record",
+        lambda stage, **kw: rows.append((stage, kw)),
+    )
+    actor = XavierHistoryCacheActor(backend)
+    ns = "a" * 64
+    actor.configure_pages(ns, 4096)
+    keys = [f"{i:064x}" for i in range(4)]
+    pages = [bytes(4096)] * 4
+    try:
+        assert all(actor.put(ns, keys, pages))
+        actor.bind_cache_session(session(), keys)
+        actor.update_cache_session(session("waiting", 1))
+        await actor._session_warmup
+        stage, first = rows[0]
+        assert stage == "cache_warmup"
+        assert first["requested_pages"] == first["read_pages"] == 4
+        assert first["read_bytes"] == 16384 and first["read_us"] >= 0
+        assert first["reread_pages"] == 0
+        assert all(await actor.verified_pages(ns, keys))
+        assert actor.contains(ns, keys) == [True] * 4
+        assert len(rows) == 1
+        stores[0].pages.pop(actor._keys(ns, keys)[1])
+        # A missing middle page makes the rest of this batch unusable.
+        assert await actor.get(ns, keys) == pages[:1]
+        assert rows[-1][1]["reread_pages"] == 1
+        assert actor.put(ns, keys[1:2], pages[1:2]) == [True]
+        for _ in range(2):
+            assert await actor.get(ns, keys) == pages
+        assert len(rows) == 3
+        assert rows[-1][1]["reread_pages"] == 3
+        assert rows[-1][1]["sequence"] == 3
+        assert rows[-1][1]["actor_id"] == first["actor_id"]
+        assert ns not in str(rows) and keys[0] not in str(rows)
+    finally:
+        await actor.__pre_destroy__()
+
+
+def test_warmup_observation_excludes_inflight_expired_and_displaced_pages(monkeypatch):
+    from types import SimpleNamespace
+
+    now = 0.0
+    monkeypatch.setattr(storage, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(storage, "MAX_SESSION_PREFIX_KEYS", 1)
+    stats = storage._WarmupStats()
+    page = object()
+    store = SimpleNamespace(page_publication=lambda key: page)
+    stats.skip()
+    stats.completed(store, [1], [page], None, now, 64)
+    before = stats.sequence
+    stats.completed(store, [1, 2], [page, page], [page, page], now, 64)
+    assert list(stats.pending) == [2]
+    stats.observe_read(store, [2], [page], before)
+    assert list(stats.pending) == [2]
+    now = storage.CACHE_SESSION_TTL
+    stats.observe_read(store, [2], [page], stats.sequence)
+    assert stats.totals["skipped"] == stats.totals["errors"] == 1
+    assert stats.totals["read_pages"] == 2 and not stats.pending
+    assert stats.totals["reread_pages"] == 0
+
+
+@pytest.mark.asyncio
+async def test_disabled_diagnostics_still_warm(monkeypatch):
+    backend, _ = mock_lmcache_backend(monkeypatch)
+    monkeypatch.setattr(storage.inference_diagnostics, "ENABLED", False)
+    actor = XavierHistoryCacheActor(backend)
+    ns, key = "a" * 64, "1" * 64
+    actor.configure_pages(ns, 4096)
+    try:
+        actor.put(ns, [key], [bytes(4096)])
+        actor.bind_cache_session(session(), [key])
+        actor.update_cache_session(session("waiting", 1))
+        await actor._session_warmup
+        assert actor._warmup_stats is None
+        assert actor.get_stats()["backend_stats"]["l2_hits"] == 1
+    finally:
+        await actor.__pre_destroy__()
+
+
+@pytest.mark.asyncio
 async def test_opaque_lmcache_restore_exceeds_ram_and_reconciles_eviction(monkeypatch):
     backend, storages = mock_lmcache_backend(monkeypatch, cpu_bytes=4096)
     actor = XavierHistoryCacheActor(backend)

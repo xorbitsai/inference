@@ -44,6 +44,22 @@ def cache_group(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_cache_resume_has_one_reporting_registry(cache_group):
+    owner, tracker, _, _ = cache_group
+    cache = SimpleNamespace(
+        get_cache_sessions=AsyncMock(return_value={}),
+        update_cache_session=AsyncMock(return_value=True),
+    )
+    owner._xavier_cache_mapping["model"] = cache
+    session = dict(id="agent", phase="active", revision=2)
+    update = dict(session, diagnostic_id="a" * 32)
+    assert await owner.update_cache_session("model", update)
+    tracker.update_cache_session.assert_awaited_once_with(update)
+    cache.update_cache_session.assert_awaited_once_with(session)
+    assert "diagnostic_id" in update
+
+
+@pytest.mark.asyncio
 async def test_cache_updates_reuse_capability_but_forward_every_revision(cache_group):
     owner, tracker, lookup, probe = cache_group
     description = await owner.describe_running_model("model")

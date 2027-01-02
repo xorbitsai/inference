@@ -125,7 +125,10 @@ class XavierHistoryCacheActor(LMCacheReplicaActor, CanonicalFragments):
             1, min(self._store.capacity, 16 * 1024**2 // (self._page_elements * 2))
         )
         for offset in range(0, len(keys), batch_size):
-            pages = await super().get(namespace, keys[offset : offset + batch_size])
+            pages = await self._get_backend_pages(
+                self._keys(namespace, keys[offset : offset + batch_size]),
+                prefix_only=True,
+            )
             for page in pages:
                 if page is None:
                     return result
@@ -151,8 +154,8 @@ class XavierHistoryCacheActor(LMCacheReplicaActor, CanonicalFragments):
         # must not retain an optimistic directory entry that skips its rewrite.
         present: list[bool] = []
         for start in range(0, len(keys), self._store.capacity):
-            pages = await super().get(
-                namespace, keys[start : start + self._store.capacity]
+            pages = await self._get_backend_pages(
+                storage_keys[start : start + self._store.capacity], verify=True
             )
             present.extend(page is not None for page in pages)
         return present

@@ -1517,6 +1517,10 @@ class LMCacheSnapshotBackend(KVSnapshotStore):
                 self._known.move_to_end(key)
         return ready
 
+    def page_publication(self, key: int) -> Optional[object]:
+        """Opaque identity for diagnostics, without touching eviction order."""
+        return self._known.get(key)
+
     async def scale_in_presence(self, keys: List[int]) -> List[bool]:
         publications = {key: self._known[key] for key in keys if key in self._known}
         if not publications:

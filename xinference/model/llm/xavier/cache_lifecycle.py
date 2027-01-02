@@ -138,6 +138,29 @@ class CacheSessionRegistry:
                 and phase != previous[1]
             ):
                 return False
+            if (
+                phase == "active"
+                and previous[1] == "waiting"
+                and revision == previous[0] + 1
+                and "diagnostic_id" in session
+            ):
+                from .... import inference_diagnostics
+
+                if inference_diagnostics.ENABLED:
+                    bounds = self.wait_windows.get(session_id)
+                    arrival = "untimed"
+                    if bounds is not None:
+                        start, end = bounds
+                        arrival = (
+                            "early"
+                            if now < start
+                            else "late" if now > end else "within"
+                        )
+                    inference_diagnostics.record(
+                        "cache_resume",
+                        inference_id=session["diagnostic_id"],
+                        window=arrival,
+                    )
         # A retry or heartbeat extends the TTL, never the estimated return.
         if previous is None or revision > previous[0]:
             if phase == "waiting" and session.get("expected_wait_ms") is not None:
