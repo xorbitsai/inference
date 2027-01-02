@@ -518,7 +518,8 @@ class DeepSeekOCRModel(OCRModel):
                 - test_compress: Whether to test compression ratio (default: False)
                 - save_results: Whether to save results (default: False)
                 - save_dir: Directory to save results
-                - eval_mode: Whether to use evaluation mode (default: False)
+                - eval_mode: Whether the model returns the text instead of printing
+                  it (default: True, or False with ``save_results=True``)
 
         Returns:
             OCR results as dict or list of dicts
@@ -531,7 +532,9 @@ class DeepSeekOCRModel(OCRModel):
         test_compress = kwargs.pop("test_compress", False)
         save_results = kwargs.pop("save_results", False)
         save_dir = kwargs.pop("save_dir", None)
-        eval_mode = kwargs.pop("eval_mode", False)
+        # Without eval_mode, the model only prints its text. It has to be off for the
+        # model to write the result files itself.
+        eval_mode = kwargs.pop("eval_mode", not save_results)
 
         # Smart detection: Check if this should be a visualization request
         # Visualization is triggered when:
