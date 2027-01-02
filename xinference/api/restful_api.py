@@ -20,6 +20,7 @@ import inspect
 import ipaddress
 import json
 import logging
+import math
 import multiprocessing
 import os
 import pprint
@@ -65,12 +66,16 @@ from fastapi import (
     Response,
     UploadFile,
 )
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.utils import is_body_allowed_for_status_code
 from PIL import Image
 from python_multipart.exceptions import MultipartParseError
 from sse_starlette.sse import EventSourceResponse
 from starlette.background import BackgroundTask
 from starlette.datastructures import UploadFile as StarletteUploadFile
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.formparsers import MultiPartException, MultiPartParser
 from starlette.requests import ClientDisconnect
 from starlette.responses import PlainTextResponse, StreamingResponse
@@ -458,6 +463,25 @@ async def _read_json(request: Request) -> Any:
         return await request.json()
     except RecursionError:
         raise ValueError("Request body must be valid JSON") from None
+
+
+def _json_safe_errors(value: Any) -> Any:
+    """Replace NaN and Infinity so a validation error can be sent as JSON.
+
+    Python's JSON decoder accepts ``NaN`` and ``Infinity``, and validation
+    errors repeat the rejected value. Serializing that error failed with
+    "Out of range float values are not JSON compliant", so the client got a
+    500 instead of the 422.
+    """
+    if isinstance(value, float) and not math.isfinite(value):
+        if math.isnan(value):
+            return "NaN"
+        return "Infinity" if value > 0 else "-Infinity"
+    if isinstance(value, dict):
+        return {key: _json_safe_errors(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe_errors(item) for item in value]
+    return value
 
 
 async def _read_json_object(request: Request) -> dict:
@@ -3114,6 +3138,26 @@ class RESTfulAPI(CancelMixin):
                 logger.exception(
                     "Failed to initialise OpenTelemetry — continuing without OTEL."
                 )
+
+        @self._app.exception_handler(RequestValidationError)
+        async def validation_exception_handler(
+            request: Request, exc: RequestValidationError
+        ):
+            return JSONResponse(
+                status_code=422,
+                content={"detail": _json_safe_errors(jsonable_encoder(exc.errors()))},
+            )
+
+        @self._app.exception_handler(StarletteHTTPException)
+        async def http_exception_handler(request: Request, exc: StarletteHTTPException):
+            headers = getattr(exc, "headers", None)
+            if not is_body_allowed_for_status_code(exc.status_code):
+                return Response(status_code=exc.status_code, headers=headers)
+            return JSONResponse(
+                status_code=exc.status_code,
+                content={"detail": _json_safe_errors(exc.detail)},
+                headers=headers,
+            )
 
         @self._app.exception_handler(500)
         async def internal_exception_handler(request: Request, exc: Exception):
