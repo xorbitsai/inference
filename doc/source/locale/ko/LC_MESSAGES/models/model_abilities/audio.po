@@ -1318,3 +1318,7 @@ msgstr ""
 " 48 kHz 스테레오를 유지합니다. PCM은 좌우 채널을 교차 배치한 부호 있는 16비트 리틀 엔디언 샘플을 사용합니다. "
 "``stream=true`` 로 설정하면 Producer가 곡을 생성하면서 오디오를 디코딩합니다. 청크를 순서대로 하나의 파일에 "
 "기록하세요."
+
+#: ../../source/models/model_abilities/audio.rst:52
+msgid "The transcription and translation APIs also accept the ``text``, ``srt`` and ``vtt`` response formats, and return plain text or subtitles for them. Subtitles need segment timestamps. If the model doesn't return any, the request fails with HTTP 400."
+msgstr "음성 인식 및 번역 API는 ``text``, ``srt``, ``vtt`` 응답 형식도 지원하며 일반 텍스트 또는 자막을 반환합니다. 자막에는 구간별 타임스탬프가 필요합니다. 모델이 이를 반환하지 않으면 요청이 HTTP 400 오류로 실패합니다."

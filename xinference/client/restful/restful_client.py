@@ -1303,6 +1303,9 @@ class RESTfulAudioModelHandle(RESTfulModelHandle):
                 f"Failed to transcribe the audio, detail: {_get_error_string(response)}"
             )
 
+        if response_format in ("text", "srt", "vtt"):
+            return response.text
+
         response_data = response.json()
         return response_data
 
@@ -1365,6 +1368,9 @@ class RESTfulAudioModelHandle(RESTfulModelHandle):
             raise RuntimeError(
                 f"Failed to translate the audio, detail: {_get_error_string(response)}"
             )
+
+        if response_format in ("text", "srt", "vtt"):
+            return response.text
 
         response_data = response.json()
         return response_data

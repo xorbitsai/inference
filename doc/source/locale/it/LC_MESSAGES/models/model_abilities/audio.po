@@ -1451,3 +1451,7 @@ msgstr ""
 " a 48 kHz. Il formato PCM alterna i campioni dei due canali a 16 bit con "
 "segno in ordine little-endian. Con ``stream=true``, Producer decodifica "
 "l’audio mentre genera il brano. Scrivi i blocchi in ordine in un unico file."
+
+#: ../../source/models/model_abilities/audio.rst:52
+msgid "The transcription and translation APIs also accept the ``text``, ``srt`` and ``vtt`` response formats, and return plain text or subtitles for them. Subtitles need segment timestamps. If the model doesn't return any, the request fails with HTTP 400."
+msgstr "Le API di trascrizione e traduzione accettano anche i formati di risposta ``text``, ``srt`` e ``vtt`` e restituiscono testo semplice o sottotitoli. I sottotitoli richiedono riferimenti temporali per ogni segmento. Se il modello non li restituisce, la richiesta fallisce con HTTP 400."

@@ -149,10 +149,57 @@ async def test_unsupported_whisper_granularities_are_rejected(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("method", PATHS)
 async def test_unsupported_whisper_response_format_is_rejected(audio_client, method):
-    response = await _post(audio_client.client, method, None, "srt")
+    response = await _post(audio_client.client, method, None, "xml")
 
     assert response.status_code == 400
-    assert response.json() == {"detail": "Unsupported response format: srt"}
+    assert response.json() == {"detail": "Unsupported response format: xml"}
+    audio_client.report_error.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method", PATHS)
+@pytest.mark.parametrize(
+    "response_format,model_format,expected",
+    [
+        ("text", "json", "Hello there."),
+        ("srt", "verbose_json", "1\n00:00:00,000 --> 00:00:01,500\nHello there.\n"),
+        (
+            "vtt",
+            "verbose_json",
+            "WEBVTT\n\n00:00:00.000 --> 00:00:01.500\nHello there.\n",
+        ),
+    ],
+)
+async def test_text_and_subtitles_are_built_from_json(
+    audio_client, method, response_format, model_format, expected
+):
+    model_method = getattr(audio_client.model, method)
+    model_method.side_effect = None
+    model_method.return_value = json.dumps(
+        {
+            "text": "Hello there.",
+            "segments": [{"start": 0.0, "end": 1.5, "text": " Hello there."}],
+        }
+    )
+
+    response = await _post(audio_client.client, method, None, response_format)
+
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"] == "text/plain; charset=utf-8"
+    assert response.text == expected
+    assert model_method.call_args.kwargs["response_format"] == model_format
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method", PATHS)
+async def test_subtitles_need_segment_timestamps(audio_client, method):
+    model_method = getattr(audio_client.model, method)
+
+    response = await _post(audio_client.client, method, ["word"], "srt")
+
+    assert response.status_code == 400
+    assert response.json() == {"detail": "srt only supports segment timestamps"}
+    model_method.assert_not_awaited()
     audio_client.report_error.assert_not_awaited()
 
 
