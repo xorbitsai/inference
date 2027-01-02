@@ -834,3 +834,127 @@ async def test_audio_batcher_survives_model_serialization(factory):
         assert len(model._model.calls) == 1
     finally:
         await _shutdown(model)
+
+
+def test_typed_batch_key_preserves_nested_types_and_dict_order():
+    from ..batch import typed_batch_key
+
+    assert typed_batch_key({"a": 1, "b": 2}) == typed_batch_key({"b": 2, "a": 1})
+    assert hash(typed_batch_key({"a": 1, "b": 2})) == hash(
+        typed_batch_key({"b": 2, "a": 1})
+    )
+    distinct = [
+        typed_batch_key({"a": 1}),
+        typed_batch_key({"a": True}),
+        typed_batch_key({"a": 1.0}),
+        typed_batch_key({"a": [1, 2]}),
+        typed_batch_key({"a": (1, 2)}),
+        typed_batch_key({"a": {1, "x"}}),
+        typed_batch_key({"a": {True, "x"}}),
+        typed_batch_key({"a": frozenset({1, "x"})}),
+        typed_batch_key({1: "a", "b": 2}),
+        typed_batch_key({True: "a", "b": 2}),
+    ]
+    assert len(set(distinct)) == len(distinct)
+    with pytest.raises(TypeError):
+        hash(typed_batch_key({"extra": bytearray(b"x")}))
+
+
+@pytest.mark.asyncio
+async def test_qwen_separates_equal_valued_options_of_different_types():
+    model = _qwen("Qwen3-TTS-VoiceDesign", request_batch_size=8)
+    cases = [
+        ("top_k", 1),
+        ("top_k", True),
+        ("temperature", 1),
+        ("temperature", 1.0),
+        ("stop", [1, 2]),
+        ("stop", (1, 2)),
+        ("meta", {"a": 1}),
+        ("meta", {"a": True}),
+    ]
+    try:
+        await asyncio.gather(
+            *[
+                model.async_speech(
+                    str(idx), "Vivian", response_format="wav", **{name: value}
+                )
+                for idx, (name, value) in enumerate(cases)
+            ]
+        )
+        assert len(model._model.calls) == len(cases)
+        observed = {
+            (name, type(call[name]), repr(call[name]))
+            for call in model._model.calls
+            for name in ("top_k", "temperature", "stop", "meta")
+            if name in call
+        }
+        expected = {(name, type(value), repr(value)) for name, value in cases}
+        assert observed == expected
+    finally:
+        await _shutdown(model)
+
+
+@pytest.mark.asyncio
+async def test_mlx_separates_equal_valued_options_of_different_types():
+    model = _mlx("Qwen3-TTS-12Hz-0.6B-CustomVoice", request_batch_size=8)
+    cases = [
+        ("max_tokens", 1),
+        ("max_tokens", True),
+        ("temperature", 1),
+        ("temperature", 1.0),
+        ("verbose", 1),
+        ("verbose", True),
+    ]
+    try:
+        await asyncio.gather(
+            *[
+                model.async_speech(
+                    str(idx), "Vivian", response_format="wav", **{name: value}
+                )
+                for idx, (name, value) in enumerate(cases)
+            ]
+        )
+        assert len(model._model.calls) == len(cases)
+        observed = {
+            int(texts[0]): (
+                cases[int(texts[0])][0],
+                type(kwargs[cases[int(texts[0])][0]]),
+                repr(kwargs[cases[int(texts[0])][0]]),
+            )
+            for texts, kwargs in model._model.calls
+        }
+        expected = {
+            idx: (name, type(value), repr(value))
+            for idx, (name, value) in enumerate(cases)
+        }
+        assert observed == expected
+    finally:
+        await _shutdown(model)
+
+
+@pytest.mark.asyncio
+async def test_whisper_separates_equal_valued_temperatures_of_different_types():
+    model = _whisper(request_batch_size=4)
+    temperatures = [1, 1.0, True]
+    try:
+        await asyncio.gather(
+            *[
+                model.async_transcriptions(
+                    f"item-{idx}".encode(), language="en", temperature=temperature
+                )
+                for idx, temperature in enumerate(temperatures)
+            ]
+        )
+        assert len(model._model.calls) == len(temperatures)
+        observed = {
+            (
+                type(kwargs["generate_kwargs"]["temperature"]),
+                repr(kwargs["generate_kwargs"]["temperature"]),
+            )
+            for _, kwargs in model._model.calls
+        }
+        expected = {(type(value), repr(value)) for value in temperatures}
+        assert observed == expected
+    finally:
+        await _shutdown(model)

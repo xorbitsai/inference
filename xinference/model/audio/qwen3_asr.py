@@ -17,6 +17,7 @@ import logging
 import os
 import tempfile
 from collections import defaultdict, deque
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, List, Optional, Tuple
 
 from xoscar import extensible
@@ -27,8 +28,9 @@ from ...device_utils import (
     get_device_preferred_dtype,
     is_device_available,
 )
-from ...utils import dependency_import_guard, make_hashable
+from ...utils import dependency_import_guard
 from ..batch import BatchMixin, BatchRequestError
+from .batch import typed_batch_key
 from .vllm import transcription_language
 
 if TYPE_CHECKING:
@@ -230,19 +232,28 @@ class Qwen3ASRModel(BatchMixin):
             }
         )
 
+        results_with_indices = []
         for index, (args, kwargs) in enumerate(zip(args_list, kwargs_list)):
-            if kwargs:
-                raise TypeError("Qwen3-ASR internal batch call expects positional args")
-            audio, language, response_format, transcription_kwargs = args
-            key = make_hashable(transcription_kwargs)
-            group = grouped[key]
+            try:
+                if kwargs:
+                    raise TypeError(
+                        "Qwen3-ASR internal batch call expects positional args"
+                    )
+                audio, language, response_format, transcription_kwargs = args
+                if not isinstance(transcription_kwargs, Mapping):
+                    raise TypeError("Qwen3-ASR transcription_kwargs must be a mapping")
+                key = typed_batch_key(transcription_kwargs)
+                group = grouped[key]
+            except Exception as error:
+                results_with_indices.append((index, BatchRequestError(error)))
+                continue
             group["audios"].append(audio)
             group["languages"].append(language)
             group["response_formats"].append(response_format)
-            group["transcription_kwargs"] = transcription_kwargs
+            if group["transcription_kwargs"] is None:
+                group["transcription_kwargs"] = transcription_kwargs
             group["indices"].append(index)
 
-        results_with_indices = []
         pending_groups = deque(grouped.values())
         while pending_groups:
             group = pending_groups.popleft()
